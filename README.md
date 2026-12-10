@@ -77,32 +77,49 @@
 
 ---
 
-## 6. 4인 역할 분배 (1차 MVP · GPU 노트북 2대 기준)
+## 6. 4인 역할 분배 및 작업 디렉터리 (GPU 노트북 2대 기준)
 
-| 담당                     | 할당 장비           | 1차 MVP 핵심 역할                                                                                      | 2차 고도화 확장                                               |
-| :----------------------- | :------------------ | :----------------------------------------------------------------------------------------------------- | :------------------------------------------------------------ |
-| **A (시뮬레이션)** | GPU 노트북 1 (PC A) | 오픈소스 RL 보행 구동, 평지·나무·고열 USD 씬, OmniGraph Bridge, 2D 탑뷰 맵·`rosbag2` 배포         | 산악 험지, 주변 에셋 온도 라벨링, 갈퀴 굴착 물리, 험지 RL     |
-| **B (비전·탐지)** | 일반 노트북         | `thermal_sim_node`, `hotspot_detector_node`(OpenCV+3D 좌표), 스냅샷 캡처, `web_video_server`     | 2단계 지중/노출 탐지, YOLO 파인튜닝, 동적 알고리즘 전환       |
-| **C (Nav2·통합)** | GPU 노트북 2 (PC B) | `depthimage_to_laserscan`, Nav2 오픈소스 주행·회피 튜닝, 단순 `mission_manager`, PC B 통합 Launch | `APPROACH·EXCAVATE·VERIFY` FSM, `NavigateToPose` 연동   |
-| **D (웹·브리지)** | 개인 PC             | 간단 FastAPI(REST/WS), SQLite + 로컬 스토리지, Next.js UI, `api_bridge_node` + Mock 스크립트         | TSP·ㄹ자 경로 추천, 알고리즘 전환 UI, 굴착 전/후 스냅샷 뷰어 |
+| 담당자 | 역할 | 할당 장비 | 작업 디렉터리 | 1차 MVP 핵심 역할 | 2차 고도화 확장 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **전원 (공통)** | 문서 · 계약 | 공통 | `docs/` | `INTERFACE_SPEC.md` 동결, 3-PC 유선 LAN·DDS 연동 | 통합 테스트, 트러블슈팅, 예외처리, 시연·발표 |
+| **유성민 (A)** | 시뮬레이션 | GPU 노트북 1 (PC A) | `isaac_sim/` | 오픈소스 RL 보행 구동, 평지·나무·고열 USD 씬, OmniGraph Bridge, 2D 탑뷰 맵·`rosbag2` 배포 | 산악 험지, 주변 에셋 온도 라벨링, 갈퀴 굴착 물리, 험지 RL |
+| **송세진 (B)** | 비전 · 탐지 | 일반 노트북 | `ros2_ws/src/ember_vision/` | `thermal_sim_node`, `hotspot_detector_node`(OpenCV+3D 좌표), 스냅샷 캡처, `web_video_server` | 2단계 지중/노출 탐지, YOLO 파인튜닝, 동적 알고리즘 전환 |
+| **이소은 (C)** | Nav2 · 통합 | GPU 노트북 2 (PC B) | `ros2_ws/src/ember_navigation/`<br>`ros2_ws/src/ember_mission/` | `depthimage_to_laserscan`, Nav2 오픈소스 주행·회피 튜닝, 단순 `mission_manager`, PC B 통합 Launch | `APPROACH·EXCAVATE·VERIFY` FSM, `NavigateToPose` 연동 |
+| **나연수 (D)** | 웹 · 브리지 | 개인 PC | `ros2_ws/src/ember_bridge/`<br>`web/backend/`<br>`web/frontend/` | 간단 FastAPI(REST/WS), SQLite + 로컬 스토리지, Next.js UI, `api_bridge_node` + Mock 스크립트 | TSP·ㄹ자 경로 추천, 알고리즘 전환 UI, 굴착 전/후 스냅샷 뷰어 |
 
 ---
 
-## 7. 권장 디렉터리 구조
+## 7. 디렉터리 구조
 
 ```text
 .
-├── docs/
+├── docs/                       # [공통] 기획·명세·일정 문서 및 다이어그램
 │   ├── PRD.md                  # 제품 요구사항 정의서
 │   ├── INTERFACE_SPEC.md       # 4인 공통 ROS 2 / REST / WS / DB 인터페이스 명세서
-│   └── images/                 # 아키텍처 및 기능 플로우 다이어그램
-├── isaac_sim/                  # [A] USD 씬, OmniGraph 설정, 보행 실행 스크립트, 2D 탑뷰 맵
+│   └── images/                 # 아키텍처, 기능 플로우, 개발 일정 타임라인 이미지
+├── isaac_sim/                  # [유성민] USD 씬, OmniGraph 설정, 보행·굴착 스크립트, 2D 탑뷰 맵
 ├── ros2_ws/src/
-│   ├── ember_vision/           # [B] thermal_sim_node, hotspot_detector_node
-│   ├── ember_navigation/       # [C] nav2_params.yaml, depthimage_to_laserscan, launch
-│   ├── ember_mission/          # [C] mission_manager_node
-│   └── ember_bridge/           # [D] api_bridge_node
+│   ├── ember_vision/           # [송세진] thermal_sim_node, hotspot_detector_node, YOLO 추론
+│   ├── ember_navigation/       # [이소은] nav2_params.yaml, depthimage_to_laserscan, 통합 launch
+│   ├── ember_mission/          # [이소은] mission_manager_node (1차/2차 FSM)
+│   └── ember_bridge/           # [나연수] api_bridge_node
 └── web/
-    ├── backend/                # [D] FastAPI, SQLite, 로컬 스냅샷 저장소, mock_bridge.py
-    └── frontend/               # [D] Next.js (TypeScript + Tailwind CSS)
+    ├── backend/                # [나연수] FastAPI, SQLite, 로컬 스냅샷 저장소, mock_bridge.py
+    └── frontend/               # [나연수] Next.js (TypeScript + Tailwind CSS)
 ```
+
+> **협업 원칙:** 각자 담당 디렉터리 중심으로 작업해 Git 충돌을 최소화하며, 대용량 파일(`rosbag2`, 대용량 `.usd` 에셋, 학습 이미지, YOLO `.pt` 가중치 등)은 Git 대신 유선 LAN/공유 폴더로 전달합니다.
+
+---
+
+## 8. 개발 일정 및 타임라인 (11일 · 4명)
+
+| 기간 | 단계 | 핵심 목표 |
+| :--- | :--- | :--- |
+| **금~토 (1~2일차)** | 1차 MVP 구현 및 통합 | `INTERFACE_SPEC.md` 동결, 4인 병렬 구현 후 1차 6단계 E2E 완주 (`v1-mvp`) |
+| **일~화 (3~5일차)** | 2차 고도화 구현 | 산악 험지·2단계 잔불·갈퀴 굴착·2차 FSM·TSP/ㄹ자·알고리즘 전환·RL/YOLO 파인튜닝 |
+| **수~목 (6~7일차)** | 통합 · 트러블슈팅 · 예외처리 | 3-PC 실연동 9단계 풀사이클 검증, 예외처리 완료 및 코드 동결 (`v2-final`) |
+| **금~일 (8~10일차)** | 시연 및 발표 준비 | 연속 리허설, 비상용 백업 영상 확보, 발표 자료(PPT) 제작 및 최종 점검 |
+| **월 (11일차)** | 발표 | 최종 발표 및 라이브 시연 |
+
+![개발 일정 타임라인](docs/images/개발_일정_타임라인.png)

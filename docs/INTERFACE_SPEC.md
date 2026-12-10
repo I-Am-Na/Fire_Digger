@@ -1,0 +1,754 @@
+# INTERFACE SPEC: Fire_Digger 통합 인터페이스 명세서
+
+- **문서 버전:** v1.0 (SSOT — Single Source of Truth)
+- **작성일:** 2026-12-10
+- **기준 문서:** [PRD.md](./PRD.md)
+- **목적:** 3-PC 유선 LAN 분산 환경(GPU PC A · GPU PC B · 개인 PC)에서 4인 병렬 개발 시 ROS 2 토픽/액션/서비스, HTTP MJPEG, WebSocket, REST API, SQLite 스키마 및 데이터 타입을 단일 계약으로 동결합니다.
+
+---
+
+## 0. 전역 규약 (Global Conventions)
+
+### 0.1 환경 및 네트워크 상수
+
+| 항목 | 표준 값 / 환경변수 | 비고 |
+| :--- | :--- | :--- |
+| **ROS 2 배포판 / RMW** | ROS 2 Jazzy / `rmw_fastrtps_cpp` (Fast DDS) | PC A · PC B 동일 적용 |
+| **ROS Domain ID** | `ROS_DOMAIN_ID=42` | 유선 LAN 내 PC A ↔ PC B 동일 값 필수 |
+| **시뮬레이션 시간** | `use_sim_time:=true` | PC B 전 노드(Nav2 포함) 필수 적용 |
+| **FastAPI Backend** | `http://<WEB_IP>:8000` / `ws://<WEB_IP>:8000` | 개인 PC |
+| **Next.js Frontend** | `http://<WEB_IP>:3000` | 개인 PC |
+| **MJPEG Server** | `http://<PC_B_IP>:8080` | PC B (`web_video_server`) |
+
+### 0.2 좌표계 및 TF 트리 규약 (REP-103 / REP-105)
+
+```text
+map  ──(static identity: 0 0 0 0 0 0)──▶  odom  ──(Isaac Sim GT)──▶  base_link  ──(static)──▶  camera_link  ──(static)──▶  camera_optical_frame
+```
+
+| 프레임 | 축 정의 | 발행 주체 | 비고 |
+| :--- | :--- | :--- | :--- |
+| `map` | X 전방, Y 좌측, Z 상방 (단위: m) | PC B `static_tf` | 1·2차 공통 `map == odom` 항등 변환 |
+| `odom` | 시뮬레이션 World 원점 기준 (단위: m) | PC A Isaac Sim | Ground-Truth Odometry 기준 |
+| `base_link` | 로봇 본체 중심 (X 전방, Y 좌측, Z 상방) | PC A Isaac Sim | 로봇 포즈 및 Nav2 기준 프레임 |
+| `camera_link` | 전방 카메라 장착 위치 (X 전방, Y 좌측, Z 상방) | PC A Isaac Sim | 물리 마운트 프레임 |
+| `camera_optical_frame` | **Z 전방, X 우측, Y 하방** (표준 Optical Frame) | PC A Isaac Sim | `/camera/rgb`, `/camera/depth`, `/camera/semantic`, `/camera/camera_info`의 `header.frame_id` 고정 |
+
+- **전 구간 좌표 통일 원칙:** ROS 2, WebSocket, REST API, SQLite에 저장·전달되는 **모든 2D/3D 좌표 `(x, y, z)`는 `map`(= Sim World) 좌표계, 단위 미터(`float`, m)** 로 통일합니다.
+- **각도(`yaw`) 단위:** 라디안(`float`, rad, 범위 $[-\pi, \pi]$), 반시계 방향 양수(ROS 표준).
+- **World ↔ 2D 맵 픽셀 변환:** 프론트엔드 렌더링 레이어에서만 `GET /api/map` 메타데이터를 사용해 변환합니다.
+  - $\text{px} = \frac{x - \text{origin\_x}}{\text{resolution}}$
+  - $\text{py} = \text{height\_px} - \frac{y - \text{origin\_y}}{\text{resolution}}$
+  - *(역변환)* $x = \text{origin\_x} + \text{px} \cdot \text{resolution}$, $y = \text{origin\_y} + (\text{height\_px} - \text{py}) \cdot \text{resolution}$
+
+### 0.3 공통 Enum 및 데이터 타입
+
+모든 계층(Python Pydantic / ROS 2 JSON / TypeScript / SQLite)은 아래 문자열 Enum과 타입을 정확히 일치시킵니다.
+
+| 타입명 | 허용 값 / 구조 | 설명 |
+| :--- | :--- | :--- |
+| `MissionStatus` | `"RUNNING"` \| `"COMPLETED"` \| `"STOPPED"` \| `"FAILED"` | DB 및 REST 미션 생명주기 상태 |
+| `MissionState` | **1차:** `"IDLE"` \| `"PATROL"`<br>**2차:** `"APPROACH"` \| `"EXCAVATE"` \| `"VERIFY"` | `mission_manager_node` 실시간 FSM 상태 |
+| `MissionEndReason` | `null` \| `"COMPLETED"` \| `"STOPPED"` \| `"FAILED"` | `IDLE` 복귀 시 종료 사유 (진행 중엔 `null`) |
+| `EmberStage` | `"suspect"` \| `"confirmed"` | 1차는 `"confirmed"`만 사용, 2차는 1차 의심(`"suspect"`) → 굴착 후 재검증(`"confirmed"`) |
+| `VisionAlgorithm` | `"opencv"` \| `"yolo"` | 1차 기본값 `"opencv"`, 2차 동적 전환 |
+| `MissionCommandType` | `"START"` \| `"STOP"` | `/mission/command` 제어 명령 |
+| `Waypoint` | `{ "x": float, "y": float, "yaw": float \| null }` | `yaw`가 `null`이면 로봇 진행 방향 자동 적용 |
+| `Timestamp (ISO 8601)` | `string` (UTC, 예: `"2026-12-10T12:34:56.789Z"`) | HTTP / WS / SQLite 공통 타임스탬프 |
+
+### 0.4 QoS 정책 및 `web_video_server` 호환 규약
+
+1. **PC A → PC B 센서 토픽:** 대역폭 보호를 위해 전부 `SensorDataQoS` (`BEST_EFFORT`, `VOLATILE`, `KEEP_LAST(5)`).
+2. **PC B 내부 가공·제어 토픽:** `/camera/thermal_fake`, `/ember/detected`, `/mission/*`, `/vision/*`는 **`RELIABLE`** 통일.
+3. **`web_video_server`의 `/camera/rgb` QoS 불일치 방지 규약:**
+   - `/camera/rgb`는 `BEST_EFFORT`로 수신되므로, `web_video_server`가 기본 `RELIABLE` 구독 시 영상이 나오지 않을 수 있습니다.
+   - **표준 대응:** PC B 통합 Launch에서 `web_video_server`가 `BEST_EFFORT` 구독을 지원하도록 설정(또는 쿼리 `&qos_profile=sensor_data`)합니다. 만약 설치된 `web_video_server` 빌드에서 `BEST_EFFORT` 구독이 실패할 경우, PC B에서 `topic_tools relay`로 `/camera/rgb`를 `RELIABLE` QoS의 `/camera/rgb_reliable`로 릴레이하고 프론트엔드 환경변수(`NEXT_PUBLIC_RGB_STREAM_TOPIC`)만 전환합니다.
+
+---
+
+## 1. GPU PC A (Isaac Sim) ↔ GPU PC B (ROS 2) — Fast DDS
+
+모든 카메라 센서는 **`640×480 @ 10~15Hz`**, `BEST_EFFORT`(SensorDataQoS), `frame_id: "camera_optical_frame"`으로 통일합니다.
+
+### 1.1 인터페이스 요약
+
+| 단계 | 데이터 내용 | 방향 | 방식 | 인터페이스명 | ROS 2 메시지 / 액션 타입 | 주기 | QoS |
+| :---: | :--- | :---: | :---: | :--- | :--- | :---: | :---: |
+| 1차 | 시뮬레이션 동기화 시간 | A → B | Topic | `/clock` | `rosgraph_msgs/msg/Clock` | Sim Step | `BEST_EFFORT` |
+| 1차 | 전방 RGB 영상 | A → B | Topic | `/camera/rgb` | `sensor_msgs/msg/Image` | 10~15Hz | `BEST_EFFORT` |
+| 1차 | 전방 Depth(거리) 맵 | A → B | Topic | `/camera/depth` | `sensor_msgs/msg/Image` | 10~15Hz | `BEST_EFFORT` |
+| 1차 | 시맨틱 라벨 마스크 (픽셀별 클래스 ID) | A → B | Topic | `/camera/semantic` | `sensor_msgs/msg/Image` | 10~15Hz | `BEST_EFFORT` |
+| 1차 | 시맨틱 클래스 ID ↔ 라벨명 매핑 | A → B | Topic | `/camera/semantic_labels` | `std_msgs/msg/String` (JSON) | 1Hz (또는 Latch) | `RELIABLE` + `TRANSIENT_LOCAL` |
+| 1차 | 카메라 내부 파라미터 (초점거리 등) | A → B | Topic | `/camera/camera_info` | `sensor_msgs/msg/CameraInfo` | 10~15Hz | `BEST_EFFORT` |
+| 1차 | 로봇 Ground-Truth 위치·속도 | A → B | Topic | `/odom` | `nav_msgs/msg/Odometry` | 30~50Hz | `BEST_EFFORT` |
+| 1차 | 동적/정적 좌표계 변환 트리 | A → B | Topic | `/tf`, `/tf_static` | `tf2_msgs/msg/TFMessage` | 30~50Hz / Latch | `RELIABLE` (`tf_static`: `TRANSIENT_LOCAL`) |
+| 1차 | 로봇 선속도·각속도 주행 명령 | B → A | Topic | `/cmd_vel` | `geometry_msgs/msg/Twist` | 10~20Hz | `RELIABLE` |
+| 2차 | 지중 잔불 토양 굴착 요청·피드백·완료 | B ↔ A | Action | `/excavate_ember` | `ember_interfaces/action/ExcavateEmber` | On-Demand | Action Default (`RELIABLE`) |
+
+### 1.2 센서 인코딩 및 페이로드 상세 규약
+
+- **`/camera/rgb`** (`sensor_msgs/msg/Image`)
+  - `encoding`: `"rgb8"` (640×480×3, uint8)
+  - `header.frame_id`: `"camera_optical_frame"`
+- **`/camera/depth`** (`sensor_msgs/msg/Image`)
+  - `encoding`: `"32FC1"` (640×480, float32, 단위: **meter**)
+  - 유효 거리 외 픽셀은 `NaN` 또는 `inf`가 포함될 수 있으므로 수신 노드(`hotspot_detector_node`, `depthimage_to_laserscan`)에서 반드시 `np.isfinite` 및 `[0.15, 15.0]` 범위 필터링 수행.
+- **`/camera/semantic`** (`sensor_msgs/msg/Image`)
+  - `encoding`: `"32SC1"` (640×480, int32 — 픽셀별 시맨틱 클래스 ID)
+  - *(주의)* Isaac Sim `ROS2CameraHelper` 출력이 `16UC1`인 경우에도 PC B에서 `cv_bridge`로 `int32` 캐스팅하여 호환하되, 기본 규격은 `32SC1`로 고정.
+- **`/camera/semantic_labels`** (`std_msgs/msg/String`, JSON)
+  - Isaac Sim 씬 로드 시 생성되는 클래스 ID ↔ 시맨틱 라벨 매핑 사전.
+  - **표준 시맨틱 클래스명 규약:**
+    - 1차 필수: `"exposed_ember"` (지상 노출 고열 열원), `"tree"`, `"ground"`
+    - 2차 추가: `"buried_ember_zone"` (지중 잔불 주변 온도 확산 에셋), `"soil_cover"` (굴착 대상 상부 토양/낙엽)
+  ```json
+  {
+    "0": { "class": "UNLABELLED" },
+    "1": { "class": "ground" },
+    "2": { "class": "tree" },
+    "3": { "class": "exposed_ember" },
+    "4": { "class": "buried_ember_zone" },
+    "5": { "class": "soil_cover" }
+  }
+  ```
+- **`/cmd_vel`** (`geometry_msgs/msg/Twist`)
+  - 4족 보행 안전 범위(1차 평지 권장): `linear.x` $\in [-0.5, 0.8]$ m/s, `linear.y` $\in [-0.3, 0.3]$ m/s, `angular.z` $\in [-0.8, 0.8]$ rad/s.
+
+### 1.3 [2차] 커스텀 Action 정의: `ember_interfaces/action/ExcavateEmber.action`
+
+패키지 위치: `ros2_ws/src/ember_interfaces/action/ExcavateEmber.action`
+
+```ros2
+# Goal: 굴착 목표 지점 (map 프레임 기준)
+string mission_id
+geometry_msgs/Point target_point    # 의심 열원 World 3D 좌표 (m)
+float32 dig_depth_m                 # 목표 굴착 깊이 (기본값 0.15)
+float32 timeout_sec                 # 최대 허용 시간 (기본값 15.0)
+---
+# Result: 굴착 완료 결과
+bool success                        # 굴착 동작 정상 완료 여부
+string message                      # 상태 요약 또는 실패 사유
+float32 elapsed_sec                 # 소요 시간 (초)
+---
+# Feedback: 굴착 진행률
+string phase                        # "POSITIONING" | "DIGGING" | "RETRACTING"
+float32 progress                    # 0.0 ~ 1.0
+```
+
+---
+
+## 2. GPU PC B 내부 노드 간 통신 — Fast DDS (로컬)
+
+### 2.1 인터페이스 요약
+
+| 단계 | 데이터 내용 | 방향 | 방식 | 인터페이스명 | ROS 2 타입 | QoS |
+| :---: | :--- | :---: | :---: | :--- | :--- | :---: |
+| 1차 | `map → odom` 정적 항등 TF | `static_tf` → Nav2 | Topic | `/tf_static` | `tf2_msgs/msg/TFMessage` (`0 0 0 0 0 0 map odom`) | `RELIABLE` + `TRANSIENT_LOCAL` |
+| 1차 | Depth 변환 2D 장애물 스캔 | `depth2scan` → Nav2 | Topic | `/scan` | `sensor_msgs/msg/LaserScan` | `BEST_EFFORT` |
+| 1차 | 가상 열화상 영상 (`COLORMAP_INFERNO`) | `thermal_sim` → `detector`, `video` | Topic | `/camera/thermal_fake` | `sensor_msgs/msg/Image` (`bgr8`) | `RELIABLE` |
+| 1차 | 탐지 열원 3D 좌표·온도·스냅샷 경로 | `detector` → `mission`, `bridge` | Topic | `/ember/detected` | `std_msgs/msg/String` (JSON) | `RELIABLE` |
+| 1차 | 미션 제어 + 웨이포인트 통합 명령 | `bridge` → `mission` | Topic | `/mission/command` | `std_msgs/msg/String` (JSON) | `RELIABLE` |
+| 1차 | 현재 미션 FSM 상태 + 종료 사유 | `mission` → `bridge`, `detector` | Topic | `/mission/state` | `std_msgs/msg/String` (JSON) | `RELIABLE` + `TRANSIENT_LOCAL` |
+| 1차 | 다중 웨이포인트 자율주행 실행 | `mission` ↔ Nav2 | Action | `/follow_waypoints` | `nav2_msgs/action/FollowWaypoints` | Action Default |
+| 2차 | 의심 지점 전면 정밀 접근 | `mission` ↔ Nav2 | Action | `/navigate_to_pose` | `nav2_msgs/action/NavigateToPose` | Action Default |
+| 2차 | 굴착 전/후 스냅샷 촬영 및 2차 재검증 | `mission` ↔ `detector` | Service | `/vision/capture_verify` | `ember_interfaces/srv/CaptureVerify` | Service Default |
+| 2차 | 탐지 알고리즘 런타임 전환 요청 | `bridge` → `detector` | Topic | `/vision/set_algorithm` | `std_msgs/msg/String` (JSON) | `RELIABLE` |
+| 2차 | 탐지 알고리즘 전환 완료 피드백 | `detector` → `bridge` | Topic | `/vision/algorithm_status` | `std_msgs/msg/String` (JSON) | `RELIABLE` + `TRANSIENT_LOCAL` |
+
+*(참고: Nav2 Global Costmap에 `rolling_window: true`를 사용하면 정적 `/map` 없이 동작합니다. 2D 장애물 지도를 정적으로 올릴 경우에만 `map_server` → Nav2의 `/map` (`nav_msgs/msg/OccupancyGrid`)을 추가합니다.)*
+
+### 2.2 가상 열화상 및 온도 산출 규약 (`thermal_sim_node` → `hotspot_detector_node`)
+
+- `/camera/thermal_fake`: `encoding: "bgr8"`, `640×480`, `COLORMAP_INFERNO` 적용.
+- **가상 온도 매핑 기준 (시뮬레이션 규격):**
+  - 배경(`ground`, `tree`, `UNLABELLED`): 18 ~ 28 °C (픽셀 강도 20~50)
+  - 2차 1차 의심 구역(`buried_ember_zone`, 가우시안 블러 적용): 55 ~ 95 °C (픽셀 강도 110~170)
+  - 노출 고열 열원(`exposed_ember`): 220 ~ 380 °C (픽셀 강도 220~255)
+  - `hotspot_detector_node`는 컨투어 내 최대 밝기(또는 semantic 클래스별 매핑 테이블)를 `max_temp_c` (`float`, °C)로 환산해 보고합니다.
+
+### 2.3 토픽 JSON 페이로드 상세 스키마
+
+#### 1) `/ember/detected` (`detector` → `mission`, `bridge`)
+- **동작 규약:**
+  - `hotspot_detector_node`는 `/mission/state`를 구독하여 `state == "PATROL"`일 때만 자동 탐지를 수행하며, **새로운 `mission_id`로 미션이 시작되면 내부 중복 제거 좌표 캐시를 초기화**합니다.
+  - 1차 MVP: 지상 노출 고열 탐지 시 `stage: "confirmed"`로 즉시 발행 (`before_*_path`는 `null`).
+  - 2차 고도화: 순찰 중 의심 구역 탐지 시 `stage: "suspect"` 발행 → `mission_manager`가 접근·굴착 후 `/vision/capture_verify` 호출 → 재검증 확정 시 `detector`가 `stage: "confirmed"` (`before_*_path`, `after_*_path` 포함)로 발행.
+  - `rgb_path` / `thermal_path`는 PC B 로컬 임시 디렉터리(`/tmp/fire_digger_snapshots/...`) 절대 경로이며, `api_bridge_node`가 이 파일을 읽어 Backend로 멀티파트 업로드합니다.
+
+```json
+{
+  "mission_id": "m_20261210_214500_a1b2",
+  "stage": "confirmed",
+  "x": 12.45,
+  "y": -3.20,
+  "z": 0.12,
+  "max_temp_c": 318.4,
+  "confidence": 0.94,
+  "algorithm": "opencv",
+  "rgb_path": "/tmp/fire_digger_snapshots/m_20261210_214500_a1b2_1765370700_rgb.jpg",
+  "thermal_path": "/tmp/fire_digger_snapshots/m_20261210_214500_a1b2_1765370700_thermal.jpg",
+  "before_rgb_path": null,
+  "before_thermal_path": null,
+  "detected_at": "2026-12-10T12:45:00.123Z"
+}
+```
+
+| 필드 | 타입 | 필수 | 비고 |
+| :--- | :--- | :---: | :--- |
+| `mission_id` | `string` | O | 현재 진행 중인 미션 ID |
+| `stage` | `EmberStage` | O | `"suspect"` (2차 1차탐지) \| `"confirmed"` (1차 탐지 / 2차 굴착 후 확정) |
+| `x`, `y`, `z` | `float` | O | `map` 프레임 기준 World 3D 좌표 (m) |
+| `max_temp_c` | `float` | O | 추정 최고 온도 (°C) |
+| `confidence` | `float` | O | 탐지 신뢰도 (`0.0` ~ `1.0`, OpenCV는 면적/강도 정규화 값) |
+| `algorithm` | `VisionAlgorithm` | O | `"opencv"` \| `"yolo"` |
+| `rgb_path` | `string` | O | 확정 시점(2차는 굴착 후) RGB 스냅샷 로컬 경로 (`suspect` 시 `null` 허용) |
+| `thermal_path` | `string` | O | 확정 시점(2차는 굴착 후) 열화상 스냅샷 로컬 경로 (`suspect` 시 `null` 허용) |
+| `before_rgb_path` | `string \| null` | X (2차) | 굴착 전 RGB 스냅샷 로컬 경로 (1차는 `null`) |
+| `before_thermal_path` | `string \| null` | X (2차) | 굴착 전 열화상 스냅샷 로컬 경로 (1차는 `null`) |
+| `detected_at` | `string` (ISO 8601) | O | 탐지 시각 (UTC) |
+
+#### 2) `/mission/command` (`bridge` → `mission`)
+```json
+{
+  "mission_id": "m_20261210_214500_a1b2",
+  "command": "START",
+  "waypoints": [
+    { "x": 5.0, "y": 2.0, "yaw": null },
+    { "x": 12.0, "y": -3.0, "yaw": 1.57 }
+  ]
+}
+```
+- `command: "STOP"`일 때 `waypoints`는 빈 배열 `[]`로 전송합니다.
+
+#### 3) `/mission/state` (`mission` → `bridge`, `detector`)
+```json
+{
+  "mission_id": "m_20261210_214500_a1b2",
+  "state": "PATROL",
+  "reason": null,
+  "current_waypoint_index": 1,
+  "total_waypoints": 4,
+  "updated_at": "2026-12-10T12:45:10.500Z"
+}
+```
+- `state`가 `"IDLE"`로 전이될 때 직전 미션의 종료 사유를 `reason`에 담아 발행합니다 (`"COMPLETED"` | `"STOPPED"` | `"FAILED"`). 초기 부팅 직후 `IDLE`일 때는 `mission_id: null`, `reason: null`.
+
+#### 4) [2차] `/vision/set_algorithm` (`bridge` → `detector`) & `/vision/algorithm_status` (`detector` → `bridge`)
+```json
+// /vision/set_algorithm
+{
+  "algorithm": "yolo"
+}
+
+// /vision/algorithm_status
+{
+  "algorithm": "yolo",
+  "ready": true,
+  "message": "YOLO model loaded successfully"
+}
+```
+
+### 2.4 [2차] 커스텀 Service 정의: `ember_interfaces/srv/CaptureVerify.srv`
+
+패키지 위치: `ros2_ws/src/ember_interfaces/srv/CaptureVerify.srv`
+
+- **흐름 규약 (역할 분리):**
+  1. `APPROACH` 완료 직후(굴착 전): `mission_manager`가 `mode="BEFORE_EXCAVATE"`로 호출 → `detector`가 현재 RGB/열화상 스냅샷을 `before_*_path`로 저장하고 응답.
+  2. `EXCAVATE` 완료 직후(`VERIFY`): `mission_manager`가 `mode="AFTER_EXCAVATE"`로 호출 → `detector`가 노출 고열 재검증 + `after` 스냅샷 저장 → **`verified == true`이면 `detector`가 직전 `before_*_path`와 `after` 경로를 묶어 `/ember/detected` (`stage: "confirmed"`) 토픽으로 발행**합니다.
+  3. 이를 통해 `api_bridge_node`는 1차/2차 구분 없이 `/ember/detected` 구독만으로 Backend 업로드를 일원화합니다.
+
+```ros2
+# Request
+string mission_id
+string mode                         # "BEFORE_EXCAVATE" | "AFTER_EXCAVATE"
+geometry_msgs/Point suspect_point   # 1차 의심 지점 World 좌표 (m)
+---
+# Response
+bool success                        # 서비스 실행 성공 여부
+bool verified                       # AFTER_EXCAVATE 시 노출 잔불 최종 확정 여부 (BEFORE 시 false)
+float32 max_temp_c                  # 측정 최고 온도 (°C)
+string rgb_path                     # 촬영된 RGB 스냅샷 로컬 경로
+string thermal_path                 # 촬영된 열화상 스냅샷 로컬 경로
+string message                      # 상세 로그 또는 실패 사유
+```
+
+---
+
+## 3. GPU PC B → 개인 PC (Frontend) — HTTP MJPEG
+
+| 단계 | 데이터 내용 | 방향 | 방식 | URL | 비고 |
+| :---: | :--- | :---: | :---: | :--- | :--- |
+| 1차 | 실시간 RGB 영상 스트림 | PC B → Front | HTTP GET | `http://<PC_B_IP>:8080/stream?topic=/camera/rgb&type=mjpeg&quality=70` | 0.4절 QoS 규약 준수 |
+| 1차 | 실시간 가상 열화상 스트림 | PC B → Front | HTTP GET | `http://<PC_B_IP>:8080/stream?topic=/camera/thermal_fake&type=mjpeg&quality=80` | `RELIABLE` 토픽 직접 구독 |
+
+- **프론트엔드 구현 규약:** `<img src={...} />` 태그로 직접 바인딩하며, 스트림 끊김(`onError`) 시 3초 간격 자동 재연결(cache-busting 쿼리 추가) 및 "영상 신호 대기 중" 플레이스홀더를 표시합니다.
+
+---
+
+## 4. GPU PC B (`api_bridge_node`) ↔ 개인 PC (FastAPI Backend)
+
+### 4.1 인터페이스 요약
+
+| 단계 | 데이터 내용 | 방향 | 방식 | 엔드포인트 / 이벤트 `type` |
+| :---: | :--- | :---: | :---: | :--- |
+| 1차 | ROS 브리지 생존 확인 (Heartbeat, 2초 주기) | PC B → Back | WS | `ws://<WEB_IP>:8000/ws/ros` (`heartbeat`) |
+| 1차 | 로봇 실시간 위치 $(x, y, \text{yaw})$ (5~10Hz) | PC B → Back | WS | `ws://<WEB_IP>:8000/ws/ros` (`robot_pose`) |
+| 1차 | 미션 FSM 상태 변경 + 종료 사유 | PC B → Back | WS | `ws://<WEB_IP>:8000/ws/ros` (`mission_state`) |
+| 1차 | 확정 웨이포인트 배열 및 순찰 시작 명령 | Back → PC B | WS | `ws://<WEB_IP>:8000/ws/ros` (`mission_start`) |
+| 1차 | 긴급 정지 / 미션 취소 명령 | Back → PC B | WS | `ws://<WEB_IP>:8000/ws/ros` (`mission_stop`) |
+| 1차 | 확정 열원 3D 좌표·온도 + 스냅샷 파일 업로드 | PC B → Back | REST | `POST /api/embers` (`multipart/form-data`) |
+| 2차 | 1차 지중 잔불 의심 지점 임시 마커 알림 | PC B → Back | WS | `ws://<WEB_IP>:8000/ws/ros` (`suspect_detected`) |
+| 2차 | 탐지 알고리즘 전환 명령 (`opencv`/`yolo`) | Back → PC B | WS | `ws://<WEB_IP>:8000/ws/ros` (`set_algorithm`) |
+| 2차 | 탐지 알고리즘 전환 완료 알림 | PC B → Back | WS | `ws://<WEB_IP>:8000/ws/ros` (`algorithm_changed`) |
+
+### 4.2 WebSocket 공통 Envelope (`ws://<WEB_IP>:8000/ws/ros`)
+
+모든 WS 메시지는 아래 Envelope 구조를 따릅니다.
+
+```json
+{
+  "type": "<event_type>",
+  "timestamp": "2026-12-10T12:45:00.123Z",
+  "payload": { ... }
+}
+```
+
+- **연결 상태 관리:** Backend는 `/ws/ros` 연결 시 `ros_connected = true`, 연결 해제 또는 6초 이상 `heartbeat` 미수신 시 `ros_connected = false`로 갱신하고 즉시 `/ws/client`로 `ros_status` 이벤트를 브로드캐스트합니다.
+
+#### PC B → Backend 이벤트 `payload`
+
+1. **`heartbeat`** (2초 주기)
+   ```json
+   { "node": "api_bridge_node", "sim_time_sec": 142.35 }
+   ```
+2. **`robot_pose`** (5~10Hz 다운샘플링)
+   ```json
+   { "x": 4.12, "y": 1.85, "yaw": 0.42 }
+   ```
+3. **`mission_state`** (상태 변경 시 즉시)
+   ```json
+   {
+     "mission_id": "m_20261210_214500_a1b2",
+     "state": "IDLE",
+     "reason": "COMPLETED",
+     "current_waypoint_index": 4,
+     "total_waypoints": 4
+   }
+   ```
+   - Backend는 `state == "IDLE"`이고 `reason`이 `"COMPLETED"` / `"STOPPED"` / `"FAILED"`이면 DB `missions.status`와 `ended_at`을 갱신합니다.
+4. **`suspect_detected`** *(2차, `stage == "suspect"` 수신 시)*
+   ```json
+   {
+     "mission_id": "m_20261210_214500_a1b2",
+     "x": 12.45,
+     "y": -3.20,
+     "z": 0.12,
+     "max_temp_c": 78.5,
+     "confidence": 0.81
+   }
+   ```
+5. **`algorithm_changed`** *(2차)*
+   ```json
+   { "algorithm": "yolo", "ready": true, "message": "YOLO model loaded" }
+   ```
+
+#### Backend → PC B 이벤트 `payload`
+
+1. **`mission_start`**
+   ```json
+   {
+     "mission_id": "m_20261210_214500_a1b2",
+     "waypoints": [
+       { "x": 5.0, "y": 2.0, "yaw": null },
+       { "x": 12.0, "y": -3.0, "yaw": 1.57 }
+     ]
+   }
+   ```
+2. **`mission_stop`**
+   ```json
+   { "mission_id": "m_20261210_214500_a1b2" }
+   ```
+3. **`set_algorithm`** *(2차)*
+   ```json
+   { "algorithm": "yolo" }
+   ```
+
+### 4.3 REST 업로드: `POST /api/embers` (`multipart/form-data`)
+
+`api_bridge_node`가 `/ember/detected` (`stage == "confirmed"`)를 수신하면 로컬 경로의 JPEG 파일을 읽어 아래 폼 필드로 업로드합니다.
+
+| 필드명 | 타입 | 필수 | 설명 |
+| :--- | :--- | :---: | :--- |
+| `mission_id` | `string` (Form) | O | 소속 미션 ID |
+| `x`, `y`, `z` | `float` (Form) | O | World 3D 좌표 (m) |
+| `max_temp_c` | `float` (Form) | O | 추정 최고 온도 (°C) |
+| `confidence` | `float` (Form) | X | 탐지 신뢰도 (기본값 `1.0`) |
+| `algorithm` | `VisionAlgorithm` (Form) | X | `"opencv"` \| `"yolo"` (기본값 `"opencv"`) |
+| `detected_at` | `string` (Form, ISO 8601) | X | 미전달 시 서버 시각 사용 |
+| `rgb_file` | `UploadFile` (`image/jpeg`) | O | 확정 시점(2차는 굴착 후) RGB 이미지 |
+| `thermal_file` | `UploadFile` (`image/jpeg`) | O | 확정 시점(2차는 굴착 후) 열화상 이미지 |
+| `before_rgb_file` | `UploadFile` (`image/jpeg`) | X (2차) | 굴착 전 RGB 이미지 |
+| `before_thermal_file` | `UploadFile` (`image/jpeg`) | X (2차) | 굴착 전 열화상 이미지 |
+
+- **성공 응답 (`201 Created`):** Backend는 DB + 로컬 파일 저장 완료 후 아래 객체를 반환하고, 동일 객체로 `/ws/client`에 `ember_confirmed`를 브로드캐스트합니다.
+  ```json
+  {
+    "id": 7,
+    "mission_id": "m_20261210_214500_a1b2",
+    "x": 12.45,
+    "y": -3.20,
+    "z": 0.12,
+    "max_temp_c": 318.4,
+    "confidence": 0.94,
+    "algorithm": "opencv",
+    "rgb_url": "/static/snapshots/m_20261210_214500_a1b2_7_rgb.jpg",
+    "thermal_url": "/static/snapshots/m_20261210_214500_a1b2_7_thermal.jpg",
+    "before_rgb_url": null,
+    "before_thermal_url": null,
+    "detected_at": "2026-12-10T12:45:00.123Z"
+  }
+  ```
+- **에러 응답:** `404 Not Found` (존재하지 않는 `mission_id`), `422 Unprocessable Entity` (필드 누락/타입 오류).
+
+---
+
+## 5. 개인 PC 내부 (Frontend ↔ FastAPI Backend)
+
+### 5.1 인터페이스 요약
+
+| 단계 | 데이터 내용 | 방향 | 방식 | 엔드포인트 / 이벤트 |
+| :---: | :--- | :---: | :---: | :--- |
+| 1차 | 새로고침 시 초기 시스템 상태 동기화 | Front → Back | REST | `GET /api/system/status` |
+| 1차 | 2D 탑뷰 맵 이미지 및 World↔픽셀 변환 메타 조회 | Front → Back | REST | `GET /api/map` |
+| 1차 | 미션 생성 및 순찰 시작 | Front → Back | REST | `POST /api/missions` |
+| 1차 | 진행 중인 미션 중지 요청 | Front → Back | REST | `POST /api/missions/{mission_id}/stop` |
+| 1차 | 과거 미션 목록 및 상태 조회 | Front → Back | REST | `GET /api/missions` |
+| 1차 | 특정 미션의 확정 열원 목록 조회 | Front → Back | REST | `GET /api/missions/{mission_id}/embers` |
+| 1차 | 저장된 스냅샷 이미지 파일 조회 | Front → Back | REST | `GET /static/snapshots/{filename}` |
+| 1차 | 실시간 상태·위치·마커·ROS 연결 여부 푸시 | Back → Front | WS | `ws://<WEB_IP>:8000/ws/client` (`ros_status`, `robot_pose`, `mission_state`, `ember_confirmed`) |
+| 2차 | 다중 지점 TSP 최단 순회 경로 계산 | Front → Back | REST | `POST /api/path/optimize-tsp` |
+| 2차 | 드래그 구역 ㄹ자(Boustrophedon) 경로 생성 | Front → Back | REST | `POST /api/path/generate-coverage` |
+| 2차 | 탐지 알고리즘 전환 요청 (`opencv`/`yolo`) | Front → Back | REST | `POST /api/vision/algorithm` |
+| 2차 | 의심 지점 임시 마커·알고리즘 전환 완료 푸시 | Back → Front | WS | `ws://<WEB_IP>:8000/ws/client` (`suspect_detected`, `algorithm_changed`) |
+
+### 5.2 REST API 상세 스키마
+
+공통 에러 응답 포맷: `{ "detail": "에러 사유 메시지" }`
+
+#### 1) `GET /api/system/status` (1차)
+- **Response (`200 OK`):**
+  ```json
+  {
+    "ros_connected": true,
+    "active_mission_id": "m_20261210_214500_a1b2",
+    "fsm_state": "PATROL",
+    "algorithm": "opencv",
+    "algorithm_ready": true,
+    "robot_pose": { "x": 4.12, "y": 1.85, "yaw": 0.42 },
+    "active_waypoints": [
+      { "x": 5.0, "y": 2.0, "yaw": null }
+    ]
+  }
+  ```
+
+#### 2) `GET /api/map` (1차)
+- **Response (`200 OK`):**
+  ```json
+  {
+    "image_url": "/static/maps/topview_map.png",
+    "width_px": 1000,
+    "height_px": 1000,
+    "resolution": 0.05,
+    "origin_x": -25.0,
+    "origin_y": -25.0
+  }
+  ```
+  - `origin_x`, `origin_y`: 이미지 **좌하단(bottom-left)** 픽셀의 Sim World 좌표 (m). `resolution`: 1픽셀당 미터(m/px).
+
+#### 3) `POST /api/missions` (1차)
+- **Request Body:**
+  ```json
+  {
+    "waypoints": [
+      { "x": 5.0, "y": 2.0, "yaw": null },
+      { "x": 12.0, "y": -3.0, "yaw": 1.57 }
+    ]
+  }
+  ```
+- **Response (`201 Created`):**
+  ```json
+  {
+    "id": "m_20261210_214500_a1b2",
+    "status": "RUNNING",
+    "waypoints": [
+      { "x": 5.0, "y": 2.0, "yaw": null },
+      { "x": 12.0, "y": -3.0, "yaw": 1.57 }
+    ],
+    "created_at": "2026-12-10T12:45:00.000Z",
+    "ended_at": null
+  }
+  ```
+- **에러:**
+  - `400 Bad Request`: `waypoints`가 비어 있음.
+  - `409 Conflict`: 이미 `RUNNING` 상태인 미션이 존재함.
+  - `503 Service Unavailable`: `ros_connected == false` (PC B 브리지 미연결).
+
+#### 4) `POST /api/missions/{mission_id}/stop` (1차)
+- **Response (`200 OK`):** `{ "mission_id": "m_20261210_214500_a1b2", "requested": true }`
+- **에러:** `404 Not Found` (미션 없음), `409 Conflict` (이미 종료된 미션), `503 Service Unavailable` (ROS 미연결).
+
+#### 5) `GET /api/missions` (1차)
+- **Query Params (선택):** `?limit=20&offset=0`
+- **Response (`200 OK`):** 최신순(`created_at DESC`) 배열.
+  ```json
+  {
+    "missions": [
+      {
+        "id": "m_20261210_214500_a1b2",
+        "status": "COMPLETED",
+        "waypoints": [ { "x": 5.0, "y": 2.0, "yaw": null } ],
+        "ember_count": 3,
+        "created_at": "2026-12-10T12:45:00.000Z",
+        "ended_at": "2026-12-10T12:49:12.000Z"
+      }
+    ]
+  }
+  ```
+
+#### 6) `GET /api/missions/{mission_id}/embers` (1차)
+- **Response (`200 OK`):** `4.3`의 열원 객체 배열 `{ "embers": [ ... ] }`.
+
+#### 7) [2차] `POST /api/path/optimize-tsp`
+- **Request Body:** (World m 좌표)
+  ```json
+  {
+    "start": { "x": 0.0, "y": 0.0 },
+    "points": [
+      { "x": 10.0, "y": 5.0 },
+      { "x": 3.0, "y": -4.0 },
+      { "x": 8.0, "y": -2.0 }
+    ],
+    "return_to_start": false
+  }
+  ```
+- **Response (`200 OK`):**
+  ```json
+  {
+    "waypoints": [
+      { "x": 3.0, "y": -4.0, "yaw": null },
+      { "x": 8.0, "y": -2.0, "yaw": null },
+      { "x": 10.0, "y": 5.0, "yaw": null }
+    ],
+    "total_distance_m": 18.42
+  }
+  ```
+
+#### 8) [2차] `POST /api/path/generate-coverage`
+- **Request Body:** (드래그 사각형 영역, World m 좌표)
+  ```json
+  {
+    "min_x": 2.0,
+    "min_y": -5.0,
+    "max_x": 12.0,
+    "max_y": 5.0,
+    "lane_spacing_m": 2.0,
+    "start": { "x": 0.0, "y": 0.0 }
+  }
+  ```
+- **Response (`200 OK`):**
+  ```json
+  {
+    "waypoints": [
+      { "x": 2.0, "y": -5.0, "yaw": null },
+      { "x": 12.0, "y": -5.0, "yaw": null },
+      { "x": 12.0, "y": -3.0, "yaw": null },
+      { "x": 2.0, "y": -3.0, "yaw": null }
+    ],
+    "total_distance_m": 62.0
+  }
+  ```
+
+#### 9) [2차] `POST /api/vision/algorithm`
+- **Request Body:** `{ "algorithm": "yolo" }`
+- **Response (`202 Accepted`):** `{ "algorithm": "yolo", "status": "PENDING" }` *(실제 전환 완료는 WS `algorithm_changed`로 푸시)*
+- **에러:** `503 Service Unavailable` (ROS 미연결).
+
+### 5.3 WebSocket 푸시 (`ws://<WEB_IP>:8000/ws/client`)
+
+`4.2`와 동일한 `{ "type", "timestamp", "payload" }` Envelope 사용.
+
+| 단계 | `type` | `payload` 구조 |
+| :---: | :--- | :--- |
+| 1차 | `ros_status` | `{ "ros_connected": bool }` |
+| 1차 | `robot_pose` | `{ "x": float, "y": float, "yaw": float }` |
+| 1차 | `mission_state` | `{ "mission_id": string \| null, "state": MissionState, "reason": MissionEndReason, "current_waypoint_index": int, "total_waypoints": int }` |
+| 1차 | `ember_confirmed` | `4.3` `POST /api/embers` 응답 객체와 동일 (`id`, `mission_id`, `x`, `y`, `z`, `max_temp_c`, `confidence`, `algorithm`, `rgb_url`, `thermal_url`, `before_rgb_url`, `before_thermal_url`, `detected_at`) |
+| 2차 | `suspect_detected` | `{ "mission_id": string, "x": float, "y": float, "z": float, "max_temp_c": float, "confidence": float }` |
+| 2차 | `algorithm_changed` | `{ "algorithm": VisionAlgorithm, "ready": bool, "message": string }` |
+
+---
+
+## 6. 개인 PC 내부 (FastAPI Backend ↔ DB & Storage)
+
+### 6.1 SQLite 스키마 (DDL)
+
+DB 파일 경로: `web/backend/data/fire_digger.db`
+
+```sql
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS missions (
+    id              TEXT PRIMARY KEY,               -- 예: m_20261210_214500_a1b2
+    status          TEXT NOT NULL CHECK (status IN ('RUNNING', 'COMPLETED', 'STOPPED', 'FAILED')),
+    waypoints_json  TEXT NOT NULL,                  -- JSON 문자열: Waypoint[]
+    created_at      TEXT NOT NULL,                  -- ISO 8601 UTC
+    ended_at        TEXT                            -- ISO 8601 UTC (진행 중 NULL)
+);
+
+CREATE TABLE IF NOT EXISTS embers (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    mission_id          TEXT NOT NULL,
+    x                   REAL NOT NULL,              -- World X (m)
+    y                   REAL NOT NULL,              -- World Y (m)
+    z                   REAL NOT NULL,              -- World Z (m)
+    max_temp_c          REAL NOT NULL,              -- 추정 최고 온도 (°C)
+    confidence          REAL NOT NULL DEFAULT 1.0,  -- 탐지 신뢰도 (0.0 ~ 1.0)
+    algorithm           TEXT NOT NULL DEFAULT 'opencv' CHECK (algorithm IN ('opencv', 'yolo')),
+    rgb_url             TEXT NOT NULL,              -- /static/snapshots/..._rgb.jpg
+    thermal_url         TEXT NOT NULL,              -- /static/snapshots/..._thermal.jpg
+    before_rgb_url      TEXT,                       -- [2차] 굴착 전 RGB (1차 NULL)
+    before_thermal_url  TEXT,                       -- [2차] 굴착 전 열화상 (1차 NULL)
+    detected_at         TEXT NOT NULL,              -- ISO 8601 UTC
+    FOREIGN KEY (mission_id) REFERENCES missions(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_embers_mission_id ON embers(mission_id);
+CREATE INDEX IF NOT EXISTS idx_missions_created_at ON missions(created_at DESC);
+```
+
+### 6.2 로컬 파일 저장소 규약
+
+- **스냅샷 저장 디렉터리:** `web/backend/static/snapshots/`
+- **정적 맵 디렉터리:** `web/backend/static/maps/topview_map.png` (PC A가 `isaac_sim/`에서 추출해 공유)
+- **파일명 규칙:** `{mission_id}_{ember_id}_{type}.jpg`
+  - `type` 값: `rgb` | `thermal` | *(2차)* `before_rgb` | `before_thermal`
+- **FastAPI 정적 마운트:** `app.mount("/static", StaticFiles(directory="static"), name="static")`
+
+---
+
+## 7. TypeScript 공유 타입 레퍼런스 (`web/frontend/src/types/api.ts`)
+
+```ts
+export type MissionStatus = "RUNNING" | "COMPLETED" | "STOPPED" | "FAILED";
+export type MissionState = "IDLE" | "PATROL" | "APPROACH" | "EXCAVATE" | "VERIFY";
+export type MissionEndReason = "COMPLETED" | "STOPPED" | "FAILED" | null;
+export type VisionAlgorithm = "opencv" | "yolo";
+
+export interface Waypoint {
+  x: number;
+  y: number;
+  yaw: number | null;
+}
+
+export interface RobotPose {
+  x: number;
+  y: number;
+  yaw: number;
+}
+
+export interface MapMeta {
+  image_url: string;
+  width_px: number;
+  height_px: number;
+  resolution: number;
+  origin_x: number;
+  origin_y: number;
+}
+
+export interface Mission {
+  id: string;
+  status: MissionStatus;
+  waypoints: Waypoint[];
+  ember_count?: number;
+  created_at: string;
+  ended_at: string | null;
+}
+
+export interface Ember {
+  id: number;
+  mission_id: string;
+  x: number;
+  y: number;
+  z: number;
+  max_temp_c: number;
+  confidence: number;
+  algorithm: VisionAlgorithm;
+  rgb_url: string;
+  thermal_url: string;
+  before_rgb_url: string | null;
+  before_thermal_url: string | null;
+  detected_at: string;
+}
+
+export interface SystemStatus {
+  ros_connected: boolean;
+  active_mission_id: string | null;
+  fsm_state: MissionState;
+  algorithm: VisionAlgorithm;
+  algorithm_ready: boolean;
+  robot_pose: RobotPose | null;
+  active_waypoints: Waypoint[];
+}
+
+export type ClientWsMessage =
+  | { type: "ros_status"; timestamp: string; payload: { ros_connected: boolean } }
+  | { type: "robot_pose"; timestamp: string; payload: RobotPose }
+  | {
+      type: "mission_state";
+      timestamp: string;
+      payload: {
+        mission_id: string | null;
+        state: MissionState;
+        reason: MissionEndReason;
+        current_waypoint_index: number;
+        total_waypoints: number;
+      };
+    }
+  | { type: "ember_confirmed"; timestamp: string; payload: Ember }
+  | {
+      type: "suspect_detected";
+      timestamp: string;
+      payload: {
+        mission_id: string;
+        x: number;
+        y: number;
+        z: number;
+        max_temp_c: number;
+        confidence: number;
+      };
+    }
+  | {
+      type: "algorithm_changed";
+      timestamp: string;
+      payload: { algorithm: VisionAlgorithm; ready: boolean; message: string };
+    };
+```
+
+---
+
+## 8. 담당자별 인터페이스 준수 체크리스트 (Day 1 검증 기준)
+
+- **[A] 시뮬레이션 (`isaac_sim/`):**
+  - `/camera/rgb`(`rgb8`), `/camera/depth`(`32FC1`, m), `/camera/semantic`(`32SC1`), `/camera/camera_info` 모두 `frame_id: "camera_optical_frame"`, `640×480 @ 10~15Hz`, `BEST_EFFORT` 확인
+  - `/camera/semantic_labels` JSON 발행 및 `"exposed_ember"` 라벨 포함 확인
+  - `topview_map.png` + `origin_x`, `origin_y`, `resolution` 메타값 D에게 전달
+- **[B] 비전 (`ember_vision/`):**
+  - `/camera/thermal_fake`를 `RELIABLE` + `bgr8`로 발행하고 `web_video_server`에서 `/camera/rgb`와 함께 정상 송출 확인
+  - `/mission/state` 구독해 신규 `mission_id` 진입 시 중복 제거 캐시 초기화 확인
+  - `/ember/detected` JSON에 `max_temp_c`, `confidence`, `algorithm`, 로컬 스냅샷 경로 모두 포함 확인
+- **[C] 주행·미션 (`ember_navigation/`, `ember_mission/`):**
+  - `static_transform_publisher`로 `0 0 0 0 0 0 map odom` 발행 및 전 노드 `use_sim_time:=true` 적용 확인
+  - `/mission/command` (`START`/`STOP`) 수신 → `/follow_waypoints` 실행 → 완료/취소/실패 시 `/mission/state`에 `reason` 포함해 `IDLE` 발행 확인
+- **[D] 웹·브리지 (`ember_bridge/`, `web/`):**
+  - `mock_bridge.py`로 `/ws/ros` + `POST /api/embers`를 시뮬레이션해 PC A/B 없이 웹 대시보드 E2E 선행 검증
+  - 모든 REST/WS 좌표를 World(m)로 처리하고 `GET /api/map` 메타로 픽셀 변환 일치 확인
