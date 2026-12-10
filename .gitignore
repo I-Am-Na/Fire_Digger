@@ -1,0 +1,120 @@
+# ==============================================================================
+# Fire_Digger .gitignore
+# Stack: Isaac Sim / ROS 2 Jazzy / OpenCV & YOLO / FastAPI + SQLite / Next.js
+# ==============================================================================
+
+# ------------------------------------------------------------------------------
+# 1. AI Agent Harness, Skills & Local Agent State
+# (팀에서 공유할 스킬/규칙이 생기면 해당 항목을 예외(!경로)로 열어 사용하세요)
+# ------------------------------------------------------------------------------
+.agent/
+.agents/
+.antigravity/
+.gemini/
+.claude/
+.codex/
+.cursor/
+.opencode/
+.windsurf/
+.skills/
+CLAUDE.local.md
+AGENTS.local.md
+GEMINI.local.md
+.mcp.json
+
+# ------------------------------------------------------------------------------
+# 2. OS & Editor / IDE
+# ------------------------------------------------------------------------------
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*.swo
+*~
+.vscode/
+.idea/
+*.iml
+
+# ------------------------------------------------------------------------------
+# 3. Environment Variables & Secrets
+# ------------------------------------------------------------------------------
+.env
+.env.*
+!.env.example
+
+# ------------------------------------------------------------------------------
+# 4. ROS 2 (Jazzy / colcon / rosbag2)
+# ------------------------------------------------------------------------------
+ros2_ws/build/
+ros2_ws/install/
+ros2_ws/log/
+build/
+install/
+log/
+rosbag2_*/
+*.bag
+*.db3
+*.mcap
+
+# ------------------------------------------------------------------------------
+# 5. NVIDIA Isaac Sim / Isaac Lab / RL / YOLO
+# ------------------------------------------------------------------------------
+isaac_sim/**/logs/
+isaac_sim/**/outputs/
+*.usd.bak
+*.usda.bak
+*.usdc.bak
+runs/
+wandb/
+events.out.tfevents.*
+*.pt
+*.pth
+*.onnx
+*.engine
+*.ckpt
+
+# ------------------------------------------------------------------------------
+# 6. Python (ROS 2 nodes, Vision, FastAPI)
+# ------------------------------------------------------------------------------
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# ------------------------------------------------------------------------------
+# 7. SQLite DB & Local Snapshot Storage (Runtime Data)
+# ------------------------------------------------------------------------------
+*.db
+*.sqlite
+*.sqlite3
+*.sqlite3-journal
+*.sqlite3-wal
+*.sqlite3-shm
+web/backend/data/
+web/backend/storage/
+web/backend/snapshots/
+web/backend/uploads/
+
+# ------------------------------------------------------------------------------
+# 8. Next.js / Node.js (Frontend)
+# ------------------------------------------------------------------------------
+node_modules/
+.next/
+out/
+.turbo/
+.vercel/
+*.tsbuildinfo
+next-env.d.ts
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
