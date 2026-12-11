@@ -1,0 +1,49 @@
+# fake_sim_test.launch.py 공통 파라미터: fake_sim_node와 depth_avoid_nav_node가 같은 카메라 정의(/**)를 공유한다.
+# depth_avoid_nav.yaml 위에 덮어써지며, 나무 배치·시작 위치·자동 목표는 config/scenarios/*.yaml에서 지정.
+# 카메라를 15° 아래로 기울여 3D 투영·바닥 제거 로직까지 폐루프로 검증한다.
+/**:
+  ros__parameters:
+    half_length: 0.55
+    half_width: 0.25
+    max_depth: 15.0
+    camera_names: [front, back, left, right]
+    cameras:
+      front:
+        depth_topic: /spot/front/depth
+        info_topic: /spot/front/camera_info
+        xyz: [0.45, 0.0, 0.05]
+        rpy: [0.0, 0.26, 0.0]
+      back:
+        depth_topic: /spot/back/depth
+        info_topic: /spot/back/camera_info
+        xyz: [-0.45, 0.0, 0.05]
+        rpy: [0.0, 0.26, 3.14159]
+      left:
+        depth_topic: /spot/left/depth
+        info_topic: /spot/left/camera_info
+        xyz: [0.0, 0.15, 0.05]
+        rpy: [0.0, 0.26, 1.5708]
+      right:
+        depth_topic: /spot/right/depth
+        info_topic: /spot/right/camera_info
+        xyz: [0.0, -0.15, 0.05]
+        rpy: [0.0, 0.26, -1.5708]
+
+fake_sim_node:
+  ros__parameters:
+    physics_rate: 100.0
+    camera_rate: 15.0
+    odom_rate: 50.0
+    base_height: 0.5
+    cmd_timeout: 0.5
+    vel_time_constant: 0.15
+    tree_height: 6.0
+    image_width: 160
+    image_height: 120
+    hfov_deg: 90.0
+    depth_noise_std: 0.01
+    nan_ratio: 0.01
+
+depth_avoid_nav_node:
+  ros__parameters:
+    pixel_stride: 2                  # 160x120 → 80x60 점

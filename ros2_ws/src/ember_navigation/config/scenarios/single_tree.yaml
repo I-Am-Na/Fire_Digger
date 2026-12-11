@@ -1,0 +1,15 @@
+# 시나리오 single_tree: 출발점(0,0)과 목표(8,0) 직선 위 x=4 에 나무 1그루.
+# 기대: 약 2 m 앞에서 AVOID로 부드럽게 우회 → GO_TO_GOAL 복귀 → ARRIVED. 충돌 0회.
+fake_sim_node:
+  ros__parameters:
+    initial_x: 0.0
+    initial_y: 0.0
+    initial_yaw: 0.0
+    trees_x: [4.0]
+    trees_y: [0.0]
+    trees_r: [0.3]
+
+depth_avoid_nav_node:
+  ros__parameters:
+    goal_x: 8.0
+    goal_y: 0.0
