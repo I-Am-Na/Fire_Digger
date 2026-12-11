@@ -109,6 +109,7 @@ web/backend/uploads/
 # 8. React (Vite) / Node.js (Frontend)
 # ------------------------------------------------------------------------------
 node_modules/
+.vite/
 .next/
 out/
 .turbo/
