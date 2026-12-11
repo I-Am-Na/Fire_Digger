@@ -42,7 +42,7 @@ colcon test --packages-select ember_navigation && colcon test-result --verbose
 ## 가짜 시뮬레이터로 주행 확인 (Isaac Sim 불필요)
 
 ```bash
-export ROS_DOMAIN_ID=120          # 로컬 테스트 전용 (팀 공용 42와 분리)
+export ROS_DOMAIN_ID=120          # 로컬 테스트 전용 (팀 공용 116과 분리)
 ros2 launch ember_navigation fake_sim_test.launch.py scenario:=single_tree rviz:=true
 #   single_tree, dead_end: 시나리오 파일의 목표로 자동 출발
 #   forest: 자동 목표 없음 → 아래처럼 웨이포인트 액션 전송
@@ -58,7 +58,7 @@ ros2 param set /fake_sim_node publish_cameras false   # 센서 끊김 → 즉시
 
 RViz 상단의 `2D Goal Pose` 도구로 목표를 찍어도 됩니다.
 
-## Isaac Sim 연동 (PC B, `ROS_DOMAIN_ID=42`)
+## Isaac Sim 연동 (PC B, `ROS_DOMAIN_ID=116`)
 
 1. `config/depth_avoid_nav.yaml`의 `camera_names`와 `cameras.*`(depth/info 토픽, `xyz`, `rpy`)를 실제 값으로 바꿉니다.
    `rpy`는 base_link 기준 camera_link(X 전방) 자세이며, 아래로 숙인 카메라는 pitch를 양수로 넣습니다.

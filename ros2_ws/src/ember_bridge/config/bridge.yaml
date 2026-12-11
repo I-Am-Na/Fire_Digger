@@ -1,0 +1,25 @@
+# ember_bridge (api_bridge_node) 기본 파라미터 설정.
+# 연동: PC B ROS 토픽(/odom, /mission/*, /ember/detected, /vision/*) ↔ 개인 PC FastAPI(/ws/ros, POST /api/embers).
+# 실행 시 backend_http_url을 개인 PC LAN IP(예: http://192.168.0.20:8000)로 지정한다.
+api_bridge_node:
+  ros__parameters:
+    use_sim_time: true
+
+    # 개인 PC FastAPI 주소 (backend_ws_url을 비우면 backend_http_url에서 /ws/ros 자동 유도)
+    backend_http_url: http://127.0.0.1:8000
+    backend_ws_url: ""
+
+    # 주기 및 재연결·업로드 설정 (INTERFACE_SPEC 4.1·4.2절)
+    heartbeat_period_sec: 2.0
+    pose_rate_hz: 8.0
+    reconnect_delay_sec: 2.0
+    upload_timeout_sec: 10.0
+    upload_retries: 3
+
+    # ROS 2 토픽명 (INTERFACE_SPEC 1.1·2.1절)
+    odom_topic: /odom
+    mission_state_topic: /mission/state
+    mission_command_topic: /mission/command
+    ember_detected_topic: /ember/detected
+    set_algorithm_topic: /vision/set_algorithm
+    algorithm_status_topic: /vision/algorithm_status

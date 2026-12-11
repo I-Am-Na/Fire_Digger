@@ -3,12 +3,12 @@
 
 thermal_sim_node:
   ros__parameters:
-    seg_topic: /camera/semantic_segmentation
+    seg_topic: /camera/semantic
     labels_topic: /camera/semantic_labels
     depth_topic: /camera/depth
     camera_info_topic: /camera/camera_info
     thermal_topic: /thermal/image_raw
-    color_topic: /thermal/image_color
+    color_topic: /camera/thermal_fake
     thermal_info_topic: /thermal/camera_info
 
     ambient_c: 15.0

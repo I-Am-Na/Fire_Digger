@@ -96,8 +96,13 @@ class ThermalSimulator:
                 return LabelRule('exposed', p.exposed_delta_k, p.min_blur_px)
             blur = max(p.min_blur_px, p.blur_px_per_cm * cover)
             return LabelRule('buried', buried_surface_delta(cover), blur)
-        if label == 'hotspot_exposed':
+        if label in ('hotspot_exposed', 'exposed_ember'):
             return LabelRule('exposed', p.exposed_delta_k, p.min_blur_px)
+        if label == 'buried_ember_zone':
+            if p.dug_all or label in p.dug_labels:
+                return LabelRule('exposed', p.exposed_delta_k, p.min_blur_px)
+            blur = max(p.min_blur_px, p.blur_px_per_cm * p.default_cover_cm)
+            return LabelRule('buried', buried_surface_delta(p.default_cover_cm), blur)
         if label == 'rock':
             d = p.rock_day_delta_k if p.time_of_day == 'day' else p.rock_night_delta_k
             return LabelRule('fixed', d, 1.0)
