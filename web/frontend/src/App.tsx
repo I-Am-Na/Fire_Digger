@@ -43,6 +43,18 @@ interface EventLogItem {
 const MAX_TRAIL_POINTS = 250;
 const MAX_EVENT_LOGS = 40;
 
+/** 동일 미션의 조회 결과와 WS로 선행 수신된 열원을 ID 기준으로 중복 없이 병합한다. */
+function mergeMissionEmbers(missionId: string, fetched: Ember[], existing: Ember[]): Ember[] {
+  const byId = new Map<number, Ember>();
+  for (const e of fetched) {
+    if (e.mission_id === missionId) byId.set(e.id, e);
+  }
+  for (const e of existing) {
+    if (e.mission_id === missionId) byId.set(e.id, e);
+  }
+  return Array.from(byId.values()).sort((a, b) => b.id - a.id);
+}
+
 export default function App() {
   const [mapMeta, setMapMeta] = useState<MapMeta | null>(null);
   const [rosConnected, setRosConnected] = useState(false);
@@ -73,6 +85,15 @@ export default function App() {
   const activeMissionIdRef = useRef<string | null>(null);
   activeMissionIdRef.current = activeMissionId;
 
+  // REST 응답 ↔ WS 실시간 이벤트 간 역전 방지용 세대 카운터
+  const wsMissionSeqRef = useRef(0);
+  const wsRosSeqRef = useRef(0);
+  const wsPoseSeqRef = useRef(0);
+  const bootstrapSeqRef = useRef(0);
+  const bootstrapFailedRef = useRef(false);
+  const emberFetchSeqRef = useRef(0);
+  const historyReqSeqRef = useRef(0);
+
   const appendLog = useCallback((level: EventLogItem["level"], message: string) => {
     const item: EventLogItem = {
       id: logSeqRef.current++,
@@ -93,8 +114,34 @@ export default function App() {
     }
   }, []);
 
-  // 초기 부트스트랩 및 새로고침 상태 복구
+  // 다른 탭/클라이언트에서 시작된 활성 미션의 경로·열원을 동기화한다.
+  const syncActiveMissionData = useCallback(async (missionId: string) => {
+    const fetchSeq = ++emberFetchSeqRef.current;
+    try {
+      const [status, fetchedEmbers] = await Promise.all([
+        getSystemStatus(),
+        getMissionEmbers(missionId),
+      ]);
+      if (fetchSeq !== emberFetchSeqRef.current || activeMissionIdRef.current !== missionId) {
+        return;
+      }
+      if (status.active_mission_id === missionId) {
+        setLiveWaypoints(status.active_waypoints);
+        setTotalWaypoints(status.active_waypoints.length);
+      }
+      setLiveEmbers((prev) => mergeMissionEmbers(missionId, fetchedEmbers, prev));
+    } catch {
+      // 일시적 조회 실패는 다음 이벤트나 수동 새로고침에서 복구
+    }
+  }, []);
+
+  // 초기 부트스트랩 및 새로고침/재연결 상태 복구
   const bootstrapState = useCallback(async () => {
+    const bootSeq = ++bootstrapSeqRef.current;
+    const startMissionSeq = wsMissionSeqRef.current;
+    const startRosSeq = wsRosSeqRef.current;
+    const startPoseSeq = wsPoseSeqRef.current;
+
     try {
       const [status, meta, missionList] = await Promise.all([
         getSystemStatus(),
@@ -102,28 +149,53 @@ export default function App() {
         getMissions(30, 0),
       ]);
 
+      if (bootSeq !== bootstrapSeqRef.current) return;
+
+      bootstrapFailedRef.current = false;
       setMapMeta(meta);
-      setRosConnected(status.ros_connected);
-      setFsmState(status.fsm_state);
-      setActiveMissionId(status.active_mission_id);
-      setCurrentWaypointIndex(status.current_waypoint_index);
-      setRobotPose(status.robot_pose);
       setMissions(missionList);
 
-      if (status.active_mission_id) {
-        setLiveWaypoints(status.active_waypoints);
-        setTotalWaypoints(status.active_waypoints.length);
-        const activeEmbers = await getMissionEmbers(status.active_mission_id);
-        setLiveEmbers(activeEmbers);
-        appendLog(
-          "info",
-          `진행 중 미션(${status.active_mission_id}) 상태를 복구했습니다 (열원 ${activeEmbers.length}건).`
-        );
-      } else {
-        setTotalWaypoints(0);
+      if (wsRosSeqRef.current === startRosSeq) {
+        setRosConnected(status.ros_connected);
       }
+      if (wsPoseSeqRef.current === startPoseSeq) {
+        setRobotPose(status.robot_pose);
+      }
+
+      // 부트스트랩 도중 최신 WS mission_state가 도착했다면 이전 스냅샷으로 덮어쓰지 않음
+      if (wsMissionSeqRef.current === startMissionSeq) {
+        setFsmState(status.fsm_state);
+        activeMissionIdRef.current = status.active_mission_id;
+        setActiveMissionId(status.active_mission_id);
+        setCurrentWaypointIndex(status.current_waypoint_index);
+
+        if (status.active_mission_id) {
+          const targetMissionId = status.active_mission_id;
+          const fetchSeq = ++emberFetchSeqRef.current;
+          setLiveWaypoints(status.active_waypoints);
+          setTotalWaypoints(status.active_waypoints.length);
+
+          const activeEmbers = await getMissionEmbers(targetMissionId);
+          if (
+            bootSeq === bootstrapSeqRef.current &&
+            fetchSeq === emberFetchSeqRef.current &&
+            activeMissionIdRef.current === targetMissionId
+          ) {
+            setLiveEmbers((prev) => mergeMissionEmbers(targetMissionId, activeEmbers, prev));
+            appendLog(
+              "info",
+              `진행 중 미션(${targetMissionId}) 상태를 복구했습니다 (열원 ${activeEmbers.length}건).`
+            );
+          }
+        } else {
+          setTotalWaypoints(0);
+        }
+      }
+
       setErrorBanner(null);
     } catch (err) {
+      if (bootSeq !== bootstrapSeqRef.current) return;
+      bootstrapFailedRef.current = true;
       const msg =
         err instanceof ApiError
           ? err.detail
@@ -142,6 +214,7 @@ export default function App() {
     (msg: ClientWsMessage) => {
       switch (msg.type) {
         case "ros_status": {
+          wsRosSeqRef.current += 1;
           setRosConnected(msg.payload.ros_connected);
           appendLog(
             msg.payload.ros_connected ? "success" : "warn",
@@ -152,6 +225,7 @@ export default function App() {
           break;
         }
         case "robot_pose": {
+          wsPoseSeqRef.current += 1;
           const pose = msg.payload;
           setRobotPose(pose);
           setRobotTrail((prev) => {
@@ -164,6 +238,7 @@ export default function App() {
           break;
         }
         case "mission_state": {
+          wsMissionSeqRef.current += 1;
           const { mission_id, state, reason, current_waypoint_index, total_waypoints } =
             msg.payload;
           setFsmState(state);
@@ -171,6 +246,7 @@ export default function App() {
           setTotalWaypoints(total_waypoints);
 
           if (state === "IDLE") {
+            activeMissionIdRef.current = null;
             setActiveMissionId(null);
             if (reason) {
               appendLog(
@@ -180,7 +256,13 @@ export default function App() {
               void refreshMissions();
             }
           } else if (mission_id) {
+            const isNewMission = activeMissionIdRef.current !== mission_id;
+            activeMissionIdRef.current = mission_id;
             setActiveMissionId(mission_id);
+            if (isNewMission) {
+              setLiveEmbers((prev) => prev.filter((e) => e.mission_id === mission_id));
+              void syncActiveMissionData(mission_id);
+            }
           }
           break;
         }
@@ -201,14 +283,19 @@ export default function App() {
           break;
       }
     },
-    [appendLog, refreshMissions]
+    [appendLog, refreshMissions, syncActiveMissionData]
   );
 
   const wsState = useControlWebSocket({
     onMessage: handleWsMessage,
-    onReconnect: () => {
-      appendLog("info", "WebSocket 재연결 완료 — 시스템 상태를 재동기화합니다.");
-      void bootstrapState();
+    onConnect: (isReconnect) => {
+      if (isReconnect) {
+        appendLog("info", "WebSocket 재연결 완료 — 시스템 상태를 재동기화합니다.");
+        void bootstrapState();
+      } else if (bootstrapFailedRef.current) {
+        appendLog("info", "백엔드 연결 복구 — 초기 상태를 재동기화합니다.");
+        void bootstrapState();
+      }
     },
   });
 
@@ -231,18 +318,30 @@ export default function App() {
       setErrorBanner("순찰할 웨이포인트를 맵에서 1개 이상 클릭해 지정하세요.");
       return;
     }
+    historyReqSeqRef.current += 1;
+    const missionSeqBeforeCreate = wsMissionSeqRef.current;
+    const waypointsSnapshot = [...liveWaypoints];
+
     setIsBusy(true);
     setErrorBanner(null);
     try {
-      const created = await createMission(liveWaypoints);
-      setActiveMissionId(created.id);
-      setFsmState("PATROL");
-      setCurrentWaypointIndex(0);
-      setTotalWaypoints(created.waypoints.length);
-      setLiveEmbers([]);
-      setRobotTrail(robotPose ? [{ x: robotPose.x, y: robotPose.y }] : []);
+      const created = await createMission(waypointsSnapshot);
+
+      // 응답 대기 중 이미 수신한 새 미션의 열원은 보존하고 이전 미션 열원만 정리
+      setLiveEmbers((prev) => prev.filter((e) => e.mission_id === created.id));
       setViewingMission(null);
       setViewingEmbers([]);
+      setRobotTrail(robotPose ? [{ x: robotPose.x, y: robotPose.y }] : []);
+
+      // 생성 응답보다 최신인 WS mission_state(예: 빠른 COMPLETED)가 없었다면 초기 상태 적용
+      if (wsMissionSeqRef.current === missionSeqBeforeCreate) {
+        activeMissionIdRef.current = created.id;
+        setActiveMissionId(created.id);
+        setFsmState("PATROL");
+        setCurrentWaypointIndex(0);
+        setTotalWaypoints(created.waypoints.length);
+      }
+
       appendLog(
         "success",
         `미션 ${created.id} 순찰 시작 (웨이포인트 ${created.waypoints.length}개).`
@@ -274,8 +373,9 @@ export default function App() {
     }
   };
 
-  // 과거 미션 선택 → 해당 미션의 웨이포인트 & 열원 로드
+  // 과거 미션 선택 → 해당 미션의 웨이포인트 & 열원 로드 (마지막 선택만 반영)
   const handleSelectMission = async (mission: Mission) => {
+    const reqSeq = ++historyReqSeqRef.current;
     if (mission.id === activeMissionIdRef.current) {
       setViewingMission(null);
       setViewingEmbers([]);
@@ -284,11 +384,13 @@ export default function App() {
     }
     try {
       const embers = await getMissionEmbers(mission.id);
+      if (reqSeq !== historyReqSeqRef.current) return;
       setViewingMission(mission);
       setViewingEmbers(embers);
       setActiveTab("embers");
       setErrorBanner(null);
     } catch (err) {
+      if (reqSeq !== historyReqSeqRef.current) return;
       const msg =
         err instanceof ApiError ? err.detail : "선택한 미션의 열원 목록을 불러올 수 없습니다.";
       setErrorBanner(msg);
@@ -296,6 +398,7 @@ export default function App() {
   };
 
   const handleReturnLive = () => {
+    historyReqSeqRef.current += 1;
     setViewingMission(null);
     setViewingEmbers([]);
   };
