@@ -72,10 +72,16 @@ export function TopViewMap({
   const [hoverWorld, setHoverWorld] = useState<Point2D | null>(null);
   const [hoveredEmberId, setHoveredEmberId] = useState<number | null>(null);
   const [mapImageError, setMapImageError] = useState(false);
+  const [mapImageRetryKey, setMapImageRetryKey] = useState(0);
+
+  useEffect(() => {
+    setMapImageError(false);
+    setMapImageRetryKey(0);
+  }, [mapMeta?.image_url]);
 
   const isHistoryMode = viewingMissionId !== null && viewingMissionId !== activeMissionId;
   const isRunning = fsmState !== "IDLE" && activeMissionId !== null;
-  const canEditWaypoints = !isHistoryMode && !isRunning;
+  const canEditWaypoints = !isHistoryMode && !isRunning && !isBusy;
 
   // 마우스 위치에 겹치는 열원 마커 탐색 (원본 이미지 픽셀 좌표 기준)
   const findEmberAtClientPos = useCallback(
@@ -424,14 +430,31 @@ export function TopViewMap({
           >
             {!mapImageError ? (
               <img
-                src={resolveAssetUrl(mapMeta.image_url)}
+                key={`${mapMeta.image_url}-${mapImageRetryKey}`}
+                src={
+                  mapImageRetryKey > 0
+                    ? `${resolveAssetUrl(mapMeta.image_url)}${mapMeta.image_url.includes("?") ? "&" : "?"}_r=${mapImageRetryKey}`
+                    : resolveAssetUrl(mapMeta.image_url)
+                }
                 alt="2D Top-view Map"
+                onLoad={() => setMapImageError(false)}
                 onError={() => setMapImageError(true)}
                 className="pointer-events-none h-full w-full select-none object-fill"
               />
             ) : (
-              <div className="flex h-full w-full items-center justify-center bg-slate-900 text-xs text-slate-500">
-                탑뷰 맵 이미지를 불러올 수 없습니다 ({mapMeta.image_url})
+              <div className="relative z-10 flex h-full w-full flex-col items-center justify-center gap-2 bg-slate-900 px-4 text-center text-xs text-slate-400">
+                <span>탑뷰 맵 이미지를 불러올 수 없습니다 ({mapMeta.image_url})</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMapImageError(false);
+                    setMapImageRetryKey((k) => k + 1);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1 text-xs font-medium text-slate-200 transition hover:bg-slate-700"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  이미지 다시 불러오기
+                </button>
               </div>
             )}
 

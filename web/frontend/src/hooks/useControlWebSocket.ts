@@ -11,20 +11,20 @@ export type WsConnectionState = "connecting" | "connected" | "disconnected";
 
 interface UseControlWebSocketOptions {
   onMessage: (message: ClientWsMessage) => void;
-  onReconnect?: () => void;
+  onConnect?: (isReconnect: boolean) => void;
 }
 
 export function useControlWebSocket({
   onMessage,
-  onReconnect,
+  onConnect,
 }: UseControlWebSocketOptions): WsConnectionState {
   const [wsState, setWsState] = useState<WsConnectionState>("connecting");
   const onMessageRef = useRef(onMessage);
-  const onReconnectRef = useRef(onReconnect);
+  const onConnectRef = useRef(onConnect);
   const hasConnectedOnceRef = useRef(false);
 
   onMessageRef.current = onMessage;
-  onReconnectRef.current = onReconnect;
+  onConnectRef.current = onConnect;
 
   useEffect(() => {
     let active = true;
@@ -46,10 +46,9 @@ export function useControlWebSocket({
       ws.onopen = () => {
         if (!active) return;
         setWsState("connected");
-        if (hasConnectedOnceRef.current) {
-          onReconnectRef.current?.();
-        }
+        const isReconnect = hasConnectedOnceRef.current;
         hasConnectedOnceRef.current = true;
+        onConnectRef.current?.(isReconnect);
       };
 
       ws.onmessage = (event) => {
