@@ -1,0 +1,131 @@
+"""map 좌표계에서 의심 지점을 합치고 상태를 관리한다.
+
+상태: candidate -> suspect -> (inspecting) -> confirmed | cleared
+  candidate : 몇 프레임만 보인 것. min_hits 번 넘게 보이면 suspect 로 승격.
+  confirmed / cleared : 판정이 끝난 지점. 위치를 고정하고, 근처 재탐지는
+                        이 지점에 흡수돼 새 의심 지점이 생기지 않는다.
+"""
+from dataclasses import dataclass
+
+import numpy as np
+
+FINAL_STATES = ('confirmed', 'cleared')
+
+STATE_COLOR = {  # 마커·디버그 영상 색 (r, g, b)
+    'candidate': (0.6, 0.6, 0.6),
+    'suspect': (1.0, 0.85, 0.0),
+    'inspecting': (1.0, 0.5, 0.0),
+    'confirmed': (1.0, 0.0, 0.0),
+    'cleared': (0.0, 0.8, 0.2),
+    'inconclusive': (0.4, 0.5, 1.0),
+}
+DEFAULT_COLOR = (1.0, 1.0, 1.0)
+
+
+def state_from_result(result):
+    """/inspection/result JSON -> 의심 지점의 새 상태 (모르는 값이면 None)."""
+    verdict = result.get('verdict')
+    if verdict in FINAL_STATES:
+        return verdict
+    if verdict == 'inconclusive':
+        return 'suspect'           # 다시 측정할 수 있게 되돌림
+    if verdict is None and result.get('status') == 'inspecting':
+        return 'inspecting'
+    return None
+
+
+@dataclass
+class Suspect:
+    id: int
+    position: np.ndarray
+    hits: int
+    first_seen: float
+    last_seen: float
+    max_dt_k: float
+    last_peak_c: float
+    state: str = 'candidate'
+    last_frame: object = None
+
+    def to_dict(self):
+        return {
+            'id': self.id,
+            'state': self.state,
+            'position': [round(float(x), 3) for x in self.position],
+            'hits': self.hits,
+            'max_dt_k': round(self.max_dt_k, 2),
+            'last_peak_c': round(self.last_peak_c, 2),
+            'first_seen': round(self.first_seen, 3),
+            'last_seen': round(self.last_seen, 3),
+        }
+
+
+class SuspectRegistry:
+    def __init__(self, merge_radius_m=0.5, min_hits=3, candidate_timeout_s=5.0,
+                 position_alpha=0.3):
+        self.merge_radius_m = float(merge_radius_m)
+        self.min_hits = int(min_hits)
+        self.candidate_timeout_s = float(candidate_timeout_s)
+        self.alpha = float(position_alpha)
+        self._items = {}
+        self._next_id = 1
+
+    def configure(self, merge_radius_m=None, min_hits=None, candidate_timeout_s=None):
+        if merge_radius_m is not None:
+            self.merge_radius_m = float(merge_radius_m)
+        if min_hits is not None:
+            self.min_hits = int(min_hits)
+        if candidate_timeout_s is not None:
+            self.candidate_timeout_s = float(candidate_timeout_s)
+
+    def update(self, position, peak_dt_k, peak_c, t, frame=None):
+        """frame: 같은 영상 프레임 표시값. 한 프레임에서 여러 blob 이 같은 지점에
+        붙어도 hit 는 한 번만 센다."""
+        position = np.asarray(position, dtype=np.float64)
+        best, best_d = None, float('inf')
+        for s in self._items.values():
+            d = float(np.linalg.norm(s.position[:2] - position[:2]))  # 수평 거리
+            if d < best_d:
+                best, best_d = s, d
+        if best is not None and best_d <= self.merge_radius_m:
+            if frame is None or best.last_frame != frame:
+                best.hits += 1
+            best.last_frame = frame
+            best.last_seen = t
+            best.max_dt_k = max(best.max_dt_k, float(peak_dt_k))
+            best.last_peak_c = float(peak_c)
+            if best.state not in FINAL_STATES and best.state != 'inspecting':
+                best.position = (1 - self.alpha) * best.position + self.alpha * position
+            if best.state == 'candidate' and best.hits >= self.min_hits:
+                best.state = 'suspect'
+            return best
+        s = Suspect(self._next_id, position, 1, t, t, float(peak_dt_k), float(peak_c),
+                    last_frame=frame)
+        if self.min_hits <= 1:
+            s.state = 'suspect'
+        self._items[s.id] = s
+        self._next_id += 1
+        return s
+
+    def prune(self, t):
+        for s in self._items.values():
+            if s.last_seen > t:      # Isaac stop/play 등으로 시계가 되돌아감
+                s.last_seen = t
+        for sid in [k for k, s in self._items.items()
+                    if s.state == 'candidate' and t - s.last_seen > self.candidate_timeout_s]:
+            del self._items[sid]
+
+    def set_state(self, sid, state):
+        s = self._items.get(int(sid))
+        if s is not None:
+            s.state = state
+        return s
+
+    def get(self, sid):
+        return self._items.get(int(sid))
+
+    def all(self):
+        return list(self._items.values())
+
+    def visible(self):
+        """candidate 를 뺀 목록 (대시보드·미션 관리에 넘길 것)."""
+        return [s for s in self._items.values() if s.state != 'candidate']
