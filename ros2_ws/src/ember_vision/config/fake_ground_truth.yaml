@@ -1,0 +1,5 @@
+# fake_camera_node 장면의 정답 (map 좌표). eval_node 시험용.
+ground_truth:
+  - {label: hotspot_3cm, position: [2.0, 0.3, 0.0]}
+  - {label: rock, position: [2.6, -0.7, 0.0]}
+  - {label: hotspot_1cm, position: [3.5, 0.9, 0.0]}

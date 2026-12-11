@@ -1,0 +1,10 @@
+# 시나리오 forest: 나무 12그루 사이 웨이포인트 순회 (FR-NAV-02: 충돌 없이 3개 이상 완주).
+# 자동 목표 없음 → ros2 run ember_navigation send_waypoints 10,0 17,-1 20,2 로 /follow_waypoints 액션 테스트.
+fake_sim_node:
+  ros__parameters:
+    initial_x: 0.0
+    initial_y: 0.0
+    initial_yaw: 0.0
+    trees_x: [3.0, 5.0, 6.0, 8.0, 10.0, 11.0, 13.0, 15.0, 16.0, 18.0, 12.0, 9.0]
+    trees_y: [0.3, -1.5, 2.0, 0.0, -2.5, 1.5, -0.5, 2.5, -2.0, 0.5, 4.0, -5.0]
+    trees_r: [0.25, 0.3, 0.25, 0.35, 0.3, 0.25, 0.3, 0.3, 0.25, 0.3, 0.3, 0.3]
