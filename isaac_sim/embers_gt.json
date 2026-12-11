@@ -1,0 +1,85 @@
+{
+  "frame": "map",
+  "unit": "m",
+  "seed": 42,
+  "label": "exposed_ember",
+  "temp_range_c": [
+    220,
+    380
+  ],
+  "tree_count_avoided": 0,
+  "embers": [
+    {
+      "id": "Ember_00",
+      "prim_path": "/World/Embers/Ember_00",
+      "x": 2.37,
+      "y": -8.075,
+      "z": 0.042,
+      "radius_m": 0.335,
+      "temp_c": 229
+    },
+    {
+      "id": "Ember_01",
+      "prim_path": "/World/Embers/Ember_01",
+      "x": -3.825,
+      "y": -4.705,
+      "z": 0.046,
+      "radius_m": 0.37,
+      "temp_c": 293
+    },
+    {
+      "id": "Ember_02",
+      "prim_path": "/World/Embers/Ember_02",
+      "x": 4.02,
+      "y": 3.004,
+      "z": 0.055,
+      "radius_m": 0.442,
+      "temp_c": 256
+    },
+    {
+      "id": "Ember_03",
+      "prim_path": "/World/Embers/Ember_03",
+      "x": 6.667,
+      "y": -7.022,
+      "z": 0.053,
+      "radius_m": 0.427,
+      "temp_c": 338
+    },
+    {
+      "id": "Ember_04",
+      "prim_path": "/World/Embers/Ember_04",
+      "x": -1.327,
+      "y": -7.993,
+      "z": 0.059,
+      "radius_m": 0.473,
+      "temp_c": 314
+    },
+    {
+      "id": "Ember_05",
+      "prim_path": "/World/Embers/Ember_05",
+      "x": -4.783,
+      "y": 0.091,
+      "z": 0.058,
+      "radius_m": 0.461,
+      "temp_c": 244
+    },
+    {
+      "id": "Ember_06",
+      "prim_path": "/World/Embers/Ember_06",
+      "x": -8.049,
+      "y": -5.12,
+      "z": 0.056,
+      "radius_m": 0.447,
+      "temp_c": 336
+    },
+    {
+      "id": "Ember_07",
+      "prim_path": "/World/Embers/Ember_07",
+      "x": 7.773,
+      "y": -2.778,
+      "z": 0.044,
+      "radius_m": 0.349,
+      "temp_c": 373
+    }
+  ]
+}
