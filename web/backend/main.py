@@ -7,6 +7,7 @@ docs/INTERFACE_SPEC.md(4·5·6절)에 따라 SQLite DB·로컬 스냅샷·임시
 from __future__ import annotations
 
 import logging
+import math
 import secrets
 import sys
 from contextlib import asynccontextmanager
@@ -24,12 +25,16 @@ from fastapi import (
     Form,
     HTTPException,
     Query,
+    Request,
     UploadFile,
     WebSocket,
     WebSocketDisconnect,
     status,
 )
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 import database
@@ -58,6 +63,17 @@ from schemas import (
 from ws_manager import ConnectionManager
 
 logger = logging.getLogger("fire_digger.api")
+
+
+def _sanitize_json_value(value):
+    """비유한 float(NaN/inf)가 포함된 검증 에러 상세를 JSON 직렬화 가능하게 정규화한다."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)
+    if isinstance(value, dict):
+        return {k: _sanitize_json_value(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_sanitize_json_value(v) for v in value]
+    return value
 
 
 def _generate_mission_id() -> str:
@@ -116,6 +132,22 @@ def create_app(
         allow_headers=["*"],
     )
 
+    @app.exception_handler(RequestValidationError)
+    async def validation_exception_handler(
+        _request: Request,
+        exc: RequestValidationError,
+    ) -> JSONResponse:
+        safe_errors = _sanitize_json_value(exc.errors())
+        return JSONResponse(
+            status_code=422,
+            content={"detail": jsonable_encoder(safe_errors)},
+        )
+
+    app.mount(
+        "/static/snapshots",
+        StaticFiles(directory=str(target_snapshots)),
+        name="snapshots",
+    )
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
     # ------------------------------------------------------------------
@@ -264,6 +296,20 @@ def create_app(
         before_thermal_file: Optional[UploadFile] = File(None),
     ) -> dict:
         """확정 열원 좌표·온도와 스냅샷을 저장하고 /ws/client에 ember_confirmed를 푸시한다."""
+        numeric_fields = {
+            "x": x,
+            "y": y,
+            "z": z,
+            "max_temp_c": max_temp_c,
+            "confidence": confidence,
+        }
+        for field_name, field_val in numeric_fields.items():
+            if not math.isfinite(field_val):
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"Field '{field_name}' must be a finite number",
+                )
+
         mission = database.get_mission(mission_id, db_path=target_db)
         if mission is None:
             raise HTTPException(

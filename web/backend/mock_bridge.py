@@ -151,6 +151,8 @@ class MockBridge:
         self._ws: Any = None
         self._send_lock = asyncio.Lock()
         self._patrol_task: Optional[asyncio.Task[None]] = None
+        self._active_patrol_info: Optional[tuple[str, int, int]] = None
+        self._interrupted_patrol_info: Optional[tuple[str, int, int]] = None
         self._stop_requested = asyncio.Event()
         self._shutdown = asyncio.Event()
 
@@ -229,6 +231,7 @@ class MockBridge:
                 )
             else:
                 logger.error("POST /api/embers failed (%s): %s", resp.status_code, resp.text)
+                raise RuntimeError(f"POST /api/embers failed ({resp.status_code}): {resp.text}")
 
     async def _run_patrol(
         self,
@@ -237,7 +240,7 @@ class MockBridge:
     ) -> None:
         total = len(waypoints)
         current_idx = 0
-        self._stop_requested.clear()
+        self._active_patrol_info = (mission_id, 0, total)
 
         logger.info("Starting mock patrol %s (%d waypoints)", mission_id, total)
         await self._send_ws(
@@ -257,6 +260,7 @@ class MockBridge:
         try:
             for idx, wp in enumerate(waypoints):
                 current_idx = idx
+                self._active_patrol_info = (mission_id, current_idx, total)
                 tx = float(wp["x"])
                 ty = float(wp["y"])
                 tyaw = wp.get("yaw")
@@ -329,6 +333,7 @@ class MockBridge:
                     )
 
             logger.info("Mock patrol %s COMPLETED", mission_id)
+            self._active_patrol_info = None
             await self._send_ws(
                 "mission_state",
                 {
@@ -343,6 +348,7 @@ class MockBridge:
             raise
         except Exception as exc:
             logger.exception("Mock patrol %s FAILED: %s", mission_id, exc)
+            self._active_patrol_info = None
             await self._send_ws(
                 "mission_state",
                 {
@@ -353,6 +359,9 @@ class MockBridge:
                     "total_waypoints": total,
                 },
             )
+        finally:
+            if self._stop_requested.is_set():
+                self._active_patrol_info = None
 
     async def _handle_backend_message(self, raw: str) -> None:
         try:
@@ -379,6 +388,8 @@ class MockBridge:
                 except asyncio.CancelledError:
                     pass
 
+            self._stop_requested.clear()
+            self._interrupted_patrol_info = None
             self._patrol_task = asyncio.create_task(self._run_patrol(mission_id, waypoints))
             return
 
@@ -412,16 +423,31 @@ class MockBridge:
                     self._ws = ws
                     logger.info("Connected to %s", self.ws_url)
 
-                    await self._send_ws(
-                        "mission_state",
-                        {
-                            "mission_id": None,
-                            "state": "IDLE",
-                            "reason": None,
-                            "current_waypoint_index": 0,
-                            "total_waypoints": 0,
-                        },
-                    )
+                    if self._interrupted_patrol_info is not None:
+                        int_mid, int_idx, int_total = self._interrupted_patrol_info
+                        self._interrupted_patrol_info = None
+                        logger.info("Reporting interrupted mission %s as FAILED after reconnect", int_mid)
+                        await self._send_ws(
+                            "mission_state",
+                            {
+                                "mission_id": int_mid,
+                                "state": "IDLE",
+                                "reason": "FAILED",
+                                "current_waypoint_index": int_idx,
+                                "total_waypoints": int_total,
+                            },
+                        )
+                    else:
+                        await self._send_ws(
+                            "mission_state",
+                            {
+                                "mission_id": None,
+                                "state": "IDLE",
+                                "reason": None,
+                                "current_waypoint_index": 0,
+                                "total_waypoints": 0,
+                            },
+                        )
 
                     hb_task = asyncio.create_task(self._heartbeat_loop())
                     pose_task = asyncio.create_task(self._pose_loop())
@@ -433,6 +459,9 @@ class MockBridge:
                         hb_task.cancel()
                         pose_task.cancel()
                         if self._patrol_task is not None and not self._patrol_task.done():
+                            if self._active_patrol_info is not None:
+                                self._interrupted_patrol_info = self._active_patrol_info
+                                self._active_patrol_info = None
                             self._patrol_task.cancel()
                         await asyncio.gather(
                             hb_task,

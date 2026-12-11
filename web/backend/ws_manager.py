@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import time
 from pathlib import Path
 from typing import Any, Optional
@@ -44,10 +45,12 @@ class ConnectionManager:
         self,
         heartbeat_timeout_sec: float = HEARTBEAT_TIMEOUT_SEC,
         heartbeat_check_interval_sec: float = HEARTBEAT_CHECK_INTERVAL_SEC,
+        client_send_timeout_sec: float = 1.0,
         db_path: Path | None = None,
     ) -> None:
         self.heartbeat_timeout_sec = heartbeat_timeout_sec
         self.heartbeat_check_interval_sec = heartbeat_check_interval_sec
+        self.client_send_timeout_sec = min(client_send_timeout_sec, max(0.1, heartbeat_timeout_sec / 2.0))
         self.db_path = db_path
 
         self._ros_ws: Optional[WebSocket] = None
@@ -162,15 +165,16 @@ class ConnectionManager:
 
     async def send_to_ros(self, event_type: str, payload: dict[str, Any]) -> bool:
         """Backend → PC B (/ws/ros)로 표준 Envelope 이벤트를 전송한다."""
-        if not self.ros_connected or self._ros_ws is None:
+        ws = self._ros_ws
+        if not self.ros_connected or ws is None:
             return False
         message = build_envelope(event_type, payload)
         try:
-            await self._ros_ws.send_json(message)
+            await ws.send_json(message)
             return True
         except Exception as exc:
             logger.error("Failed to send %s to /ws/ros: %s", event_type, exc)
-            await self.disconnect_ros(self._ros_ws)
+            await self.disconnect_ros(ws)
             return False
 
     async def broadcast_clients(
@@ -179,18 +183,26 @@ class ConnectionManager:
         payload: dict[str, Any],
         timestamp: Optional[str] = None,
     ) -> None:
-        """연결된 모든 /ws/client 소켓에 표준 Envelope 이벤트를 브로드캐스트한다."""
+        """연결된 모든 /ws/client 소켓에 병렬·타임아웃 제한으로 브로드캐스트한다."""
         if not self._clients:
             return
         message = build_envelope(event_type, payload, timestamp=timestamp)
-        dead_clients: list[WebSocket] = []
-        for client in list(self._clients):
+        clients = list(self._clients)
+
+        async def _send_one(client: WebSocket) -> Optional[WebSocket]:
             try:
-                await client.send_json(message)
+                await asyncio.wait_for(
+                    client.send_json(message),
+                    timeout=self.client_send_timeout_sec,
+                )
+                return None
             except Exception:
-                dead_clients.append(client)
-        for client in dead_clients:
-            self._clients.discard(client)
+                return client
+
+        results = await asyncio.gather(*(_send_one(c) for c in clients))
+        for dead in results:
+            if dead is not None:
+                self._clients.discard(dead)
 
     async def handle_ros_message(self, data: dict[str, Any]) -> None:
         """/ws/ros에서 수신한 이벤트를 해석해 상태·DB를 갱신하고 클라이언트에 중계한다."""
@@ -218,6 +230,9 @@ class ConnectionManager:
                 }
             except (KeyError, TypeError, ValueError):
                 logger.warning("Ignoring invalid robot_pose payload: %s", payload)
+                return
+            if not all(math.isfinite(v) for v in pose.values()):
+                logger.warning("Ignoring non-finite robot_pose payload: %s", payload)
                 return
             self.robot_pose = pose
             await self.broadcast_clients("robot_pose", pose, timestamp=timestamp)
