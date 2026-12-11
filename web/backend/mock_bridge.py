@@ -425,7 +425,6 @@ class MockBridge:
 
                     if self._interrupted_patrol_info is not None:
                         int_mid, int_idx, int_total = self._interrupted_patrol_info
-                        self._interrupted_patrol_info = None
                         logger.info("Reporting interrupted mission %s as FAILED after reconnect", int_mid)
                         await self._send_ws(
                             "mission_state",
@@ -437,6 +436,7 @@ class MockBridge:
                                 "total_waypoints": int_total,
                             },
                         )
+                        self._interrupted_patrol_info = None
                     else:
                         await self._send_ws(
                             "mission_state",

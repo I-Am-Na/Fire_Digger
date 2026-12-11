@@ -6,6 +6,7 @@ FastAPI TestClient를 사용해 docs/INTERFACE_SPEC.md의 모든 1차 계약,
 
 from __future__ import annotations
 
+import asyncio
 import io
 import sqlite3
 import sys
@@ -21,6 +22,7 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 from main import create_app
+from ws_manager import ConnectionManager
 
 
 def _make_jpeg_bytes(color: tuple[int, int, int]) -> bytes:
@@ -325,6 +327,38 @@ def test_non_finite_waypoint_rejected(client: TestClient):
         headers={"Content-Type": "application/json"},
     )
     assert res.status_code == 422
+
+
+def test_deeply_nested_validation_error_returns_422(client: TestClient):
+    nested = "[" * 500 + "1" + "]" * 500
+    res = client.post(
+        "/api/missions",
+        content=f'{{"waypoints":[{{"x":{nested},"y":0}}]}}',
+        headers={"Content-Type": "application/json"},
+    )
+    assert res.status_code == 422
+
+
+def test_broadcast_closes_timed_out_client():
+    class _SlowWebSocket:
+        def __init__(self) -> None:
+            self.closed_code: int | None = None
+
+        async def send_json(self, _data) -> None:
+            await asyncio.sleep(0.5)
+
+        async def close(self, code: int = 1000) -> None:
+            self.closed_code = code
+
+    async def _run() -> None:
+        manager = ConnectionManager(client_send_timeout_sec=0.05)
+        slow_ws = _SlowWebSocket()
+        manager._clients.add(slow_ws)  # type: ignore[arg-type]
+        await manager.broadcast_clients("robot_pose", {"x": 0.0, "y": 0.0, "yaw": 0.0})
+        assert slow_ws not in manager._clients
+        assert slow_ws.closed_code == 1011
+
+    asyncio.run(_run())
 
 
 def test_heartbeat_timeout_and_recovery(fast_hb_client: TestClient):

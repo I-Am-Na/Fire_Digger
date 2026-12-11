@@ -200,9 +200,21 @@ class ConnectionManager:
                 return client
 
         results = await asyncio.gather(*(_send_one(c) for c in clients))
-        for dead in results:
-            if dead is not None:
+        dead_clients = [dead for dead in results if dead is not None]
+        if dead_clients:
+            for dead in dead_clients:
                 self._clients.discard(dead)
+
+            async def _close_one(client: WebSocket) -> None:
+                try:
+                    await asyncio.wait_for(
+                        client.close(code=1011),
+                        timeout=self.client_send_timeout_sec,
+                    )
+                except Exception:
+                    pass
+
+            await asyncio.gather(*(_close_one(c) for c in dead_clients))
 
     async def handle_ros_message(self, data: dict[str, Any]) -> None:
         """/ws/ros에서 수신한 이벤트를 해석해 상태·DB를 갱신하고 클라이언트에 중계한다."""

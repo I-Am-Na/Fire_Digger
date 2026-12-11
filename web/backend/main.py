@@ -13,7 +13,7 @@ import sys
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 _BACKEND_DIR = Path(__file__).resolve().parent
 if str(_BACKEND_DIR) not in sys.path:
@@ -65,15 +65,47 @@ from ws_manager import ConnectionManager
 logger = logging.getLogger("fire_digger.api")
 
 
-def _sanitize_json_value(value):
+_MAX_SANITIZE_DEPTH = 32
+
+
+def _sanitize_json_value(value: Any, *, max_depth: int = _MAX_SANITIZE_DEPTH) -> Any:
     """비유한 float(NaN/inf)가 포함된 검증 에러 상세를 JSON 직렬화 가능하게 정규화한다."""
     if isinstance(value, float) and not math.isfinite(value):
         return str(value)
-    if isinstance(value, dict):
-        return {k: _sanitize_json_value(v) for k, v in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_sanitize_json_value(v) for v in value]
-    return value
+    if not isinstance(value, (dict, list, tuple)):
+        return value
+
+    root: Any = {} if isinstance(value, dict) else []
+    stack: list[tuple[Any, Any, int]] = [(value, root, 0)]
+    while stack:
+        src, dst, depth = stack.pop()
+        if isinstance(src, dict):
+            for k, v in src.items():
+                if isinstance(v, float) and not math.isfinite(v):
+                    dst[k] = str(v)
+                elif isinstance(v, (dict, list, tuple)):
+                    if depth >= max_depth:
+                        dst[k] = "<nested value truncated>"
+                    else:
+                        child: Any = {} if isinstance(v, dict) else []
+                        dst[k] = child
+                        stack.append((v, child, depth + 1))
+                else:
+                    dst[k] = v
+        else:
+            for v in src:
+                if isinstance(v, float) and not math.isfinite(v):
+                    dst.append(str(v))
+                elif isinstance(v, (dict, list, tuple)):
+                    if depth >= max_depth:
+                        dst.append("<nested value truncated>")
+                    else:
+                        child = {} if isinstance(v, dict) else []
+                        dst.append(child)
+                        stack.append((v, child, depth + 1))
+                else:
+                    dst.append(v)
+    return root
 
 
 def _generate_mission_id() -> str:
