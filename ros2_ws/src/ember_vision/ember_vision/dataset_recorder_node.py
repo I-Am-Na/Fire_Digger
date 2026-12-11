@@ -47,7 +47,7 @@ class DatasetRecorderNode(Node):
     def __init__(self):
         super().__init__('dataset_recorder_node')
         dp = self.declare_parameter
-        dp('seg_topic', '/camera/semantic_segmentation')
+        dp('seg_topic', '/camera/semantic')
         dp('labels_topic', '/camera/semantic_labels')
         dp('thermal_topic', '/thermal/image_raw')
         dp('depth_topic', '/camera/depth')

@@ -19,6 +19,7 @@ if str(_PKG_ROOT) not in sys.path:
     sys.path.insert(0, str(_PKG_ROOT))
 
 from ember_bridge.bridge_core import (  # noqa: E402
+    OutboundWsBuffer,
     build_ws_envelope,
     classify_ember_detected,
     derive_ws_url,
@@ -202,3 +203,46 @@ def test_upload_confirmed_ember_against_real_fastapi_backend(tmp_path: Path):
     assert result['x'] == 4.25
     assert result['rgb_url'].startswith('/static/snapshots/m_bridge_e2e_')
     assert result['thermal_url'].startswith('/static/snapshots/m_bridge_e2e_')
+
+
+def test_outbound_ws_buffer_preserves_mission_state_across_poses_and_failures():
+    buf = OutboundWsBuffer(max_events=20)
+    buf.push('mission_state', {
+        'mission_id': 'm_999',
+        'state': 'IDLE',
+        'reason': 'COMPLETED',
+        'current_waypoint_index': 2,
+        'total_waypoints': 2,
+    })
+    # 300개 위치 메시지가 밀려와도 mission_state 종료 이벤트가 제거되지 않음
+    for i in range(300):
+        buf.push('robot_pose', {'x': float(i), 'y': 0.0, 'yaw': 0.0})
+
+    # 신뢰 이벤트(mission_state)가 위치보다 먼저 선택됨
+    nxt = buf.peek_next()
+    assert nxt is not None
+    kind, msg = nxt
+    assert kind == 'event'
+    assert msg['type'] == 'mission_state'
+    assert msg['payload']['reason'] == 'COMPLETED'
+
+    # ws.send() 실패(ack_sent 미호출) 시 동일 메시지가 그대로 유지됨
+    retry_nxt = buf.peek_next()
+    assert retry_nxt is not None
+    assert retry_nxt[1] is msg
+
+    # 전송 성공 확인 후 제거 → 최신 위치(299.0)만 남음
+    buf.ack_sent(kind, msg)
+    pose_nxt = buf.peek_next()
+    assert pose_nxt is not None
+    assert pose_nxt[0] == 'pose'
+    assert pose_nxt[1]['payload']['x'] == 299.0
+    buf.ack_sent(*pose_nxt)
+    assert buf.peek_next() is None
+
+    # 재연결 시 최신 mission_state 자동 재전송
+    buf.on_reconnected()
+    re_nxt = buf.peek_next()
+    assert re_nxt is not None
+    assert re_nxt[1]['type'] == 'mission_state'
+    assert re_nxt[1]['payload']['reason'] == 'COMPLETED'

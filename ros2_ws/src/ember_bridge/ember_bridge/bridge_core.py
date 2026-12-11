@@ -9,6 +9,7 @@ docs/INTERFACE_SPEC.md(2.3, 4.1~4.3절) 계약에 따라 ROS JSON ↔ FastAPI /w
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 from datetime import datetime, timezone
 import json
 import logging
@@ -53,6 +54,68 @@ def build_ws_envelope(
         'timestamp': timestamp or utc_now_iso(),
         'payload': payload,
     }
+
+
+class OutboundWsBuffer:
+    """/ws/ros 송신 버퍼: 최신 robot_pose 합치기 + 신뢰 이벤트 전송 성공 확인 후 제거.
+
+    - robot_pose는 최신 1건으로 덮어써 연결 단절 중에도 mission_state 종료 이벤트를 밀어내지 않는다.
+    - mission_state 등 신뢰 이벤트는 ws.send() 성공 후 ack_sent() 호출 시에만 제거해 유실을 방지한다.
+    - 재연결 시 최신 mission_state가 대기열에 없으면 자동 재전송한다.
+    """
+
+    def __init__(self, max_events: int = 500) -> None:
+        self._max_events = max(10, int(max_events))
+        self._events: deque[dict[str, Any]] = deque()
+        self._latest_pose: dict[str, Any] | None = None
+        self._latest_mission_state: dict[str, Any] | None = None
+
+    def push(
+        self,
+        event_type: str,
+        payload: dict[str, Any],
+        timestamp: str | None = None,
+    ) -> None:
+        msg = build_ws_envelope(event_type, payload, timestamp=timestamp)
+        if event_type == 'robot_pose':
+            self._latest_pose = msg
+            return
+        if event_type == 'mission_state':
+            self._latest_mission_state = msg
+        if len(self._events) >= self._max_events:
+            # 가장 오래된 비-mission_state 이벤트를 우선 제거해 종료 상태 유실을 막는다
+            dropped = False
+            for idx, existing in enumerate(self._events):
+                if existing.get('type') != 'mission_state':
+                    del self._events[idx]
+                    dropped = True
+                    break
+            if not dropped:
+                self._events.popleft()
+        self._events.append(msg)
+
+    def has_pending(self) -> bool:
+        return bool(self._events) or self._latest_pose is not None
+
+    def peek_next(self) -> tuple[str, dict[str, Any]] | None:
+        if self._events:
+            return 'event', self._events[0]
+        if self._latest_pose is not None:
+            return 'pose', self._latest_pose
+        return None
+
+    def ack_sent(self, kind: str, msg: dict[str, Any]) -> None:
+        if kind == 'event' and self._events and self._events[0] is msg:
+            self._events.popleft()
+        elif kind == 'pose' and self._latest_pose is msg:
+            self._latest_pose = None
+
+    def on_reconnected(self) -> None:
+        if self._latest_mission_state is None:
+            return
+        has_ms = any(e.get('type') == 'mission_state' for e in self._events)
+        if not has_ms:
+            self._events.append(self._latest_mission_state)
 
 
 def quaternion_to_yaw(x: float, y: float, z: float, w: float) -> float:
@@ -272,19 +335,22 @@ async def upload_confirmed_ember(
     if not rgb_file.is_file() or not thermal_file.is_file():
         return False, f'Snapshot file missing: rgb={rgb_file.is_file()}, thermal={thermal_file.is_file()}'
 
-    rgb_bytes = rgb_file.read_bytes()
-    thermal_bytes = thermal_file.read_bytes()
+    try:
+        rgb_bytes = rgb_file.read_bytes()
+        thermal_bytes = thermal_file.read_bytes()
 
-    before_rgb_bytes: bytes | None = None
-    before_thermal_bytes: bytes | None = None
-    if spec.get('before_rgb_path'):
-        p = Path(spec['before_rgb_path'])
-        if p.is_file():
-            before_rgb_bytes = p.read_bytes()
-    if spec.get('before_thermal_path'):
-        p = Path(spec['before_thermal_path'])
-        if p.is_file():
-            before_thermal_bytes = p.read_bytes()
+        before_rgb_bytes: bytes | None = None
+        before_thermal_bytes: bytes | None = None
+        if spec.get('before_rgb_path'):
+            p = Path(spec['before_rgb_path'])
+            if p.is_file():
+                before_rgb_bytes = p.read_bytes()
+        if spec.get('before_thermal_path'):
+            p = Path(spec['before_thermal_path'])
+            if p.is_file():
+                before_thermal_bytes = p.read_bytes()
+    except OSError as exc:
+        return False, f'Failed to read snapshot file: {exc}'
 
     form_data = {
         'mission_id': str(spec['mission_id']),
@@ -323,11 +389,15 @@ async def upload_confirmed_ember(
                 if resp.status_code == 201:
                     return True, resp.json()
                 last_err = f'HTTP {resp.status_code}: {resp.text}'
-                # 4xx 클라이언트 오류(404 mission 없음, 422 검증 실패)는 재시도하지 않음
-                if 400 <= resp.status_code < 500:
+                # 서버 도달 후 4xx/500 등은 재시도 시 중복 저장 위험이 있어 502/503/504만 재시도
+                if resp.status_code not in (502, 503, 504):
                     return False, last_err
-            except Exception as exc:  # noqa: BLE001
+            except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+                # 요청이 서버에 도달하기 전 연결 실패만 안전하게 재시도
                 last_err = str(exc)
+            except Exception as exc:  # noqa: BLE001
+                # 응답 유실(ReadTimeout 등) 시 중복 저장 방지를 위해 재시도하지 않음
+                return False, str(exc)
 
             if attempt < attempts:
                 await asyncio.sleep(min(2.0 * attempt, 5.0))

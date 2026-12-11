@@ -11,14 +11,16 @@ def test_thermal_model_spec_label_aliases():
     sim = ThermalSimulator(ThermalParams())
     exposed_rule = sim.rule_for('exposed_ember')
     assert exposed_rule.kind == 'exposed'
-    assert exposed_rule.delta_k == sim.p.exposed_delta_k
+    assert 220.0 <= sim.p.ambient_c + exposed_rule.delta_k <= 380.0
 
     buried_rule = sim.rule_for('buried_ember_zone')
     assert buried_rule.kind == 'buried'
-    assert buried_rule.delta_k > 0.0
+    assert 55.0 <= sim.p.ambient_c + buried_rule.delta_k <= 95.0
 
     sim.p.dug_all = True
-    assert sim.rule_for('buried_ember_zone').kind == 'exposed'
+    dug_rule = sim.rule_for('buried_ember_zone')
+    assert dug_rule.kind == 'exposed'
+    assert 220.0 <= sim.p.ambient_c + dug_rule.delta_k <= 380.0
 
 
 def test_spec_adapter_patrol_gating_and_mission_reset():
@@ -83,3 +85,24 @@ def test_spec_adapter_algorithm_mapping():
     assert ok is False
     assert internal is None
     assert status['ready'] is False
+
+
+def test_spec_adapter_excludes_cleared_and_dedups_same_batch():
+    core = SpecAdapterCore(merge_radius_m=0.5, require_patrol=True)
+    core.on_mission_state({'mission_id': 'm_010', 'state': 'PATROL'})
+    batch = {
+        'frame_id': 'map',
+        'suspects': [
+            {'id': 1, 'state': 'cleared', 'position': [1.0, 1.0, 0.0], 'hits': 5, 'max_dt_k': 20.0, 'last_peak_c': 35.0},
+            {'id': 2, 'state': 'suspect', 'position': [5.0, 0.0, 0.1], 'hits': 4, 'max_dt_k': 260.0, 'last_peak_c': 275.0},
+            {'id': 3, 'state': 'suspect', 'position': [5.3, 0.0, 0.1], 'hits': 4, 'max_dt_k': 260.0, 'last_peak_c': 275.0},
+        ],
+    }
+    fresh = core.collect_new_suspects(batch)
+    # cleared(id=1)는 제외됨
+    assert [x['id'] for x in fresh] == [2, 3]
+
+    # id=2 보고 완료 후 같은 배치의 근접 후보 id=3(거리 0.3m < 0.5m)은 직전 재검사에서 중복 차단
+    assert core.is_duplicate(fresh[0]) is False
+    core.mark_reported(fresh[0])
+    assert core.is_duplicate(fresh[1]) is True

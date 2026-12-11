@@ -59,7 +59,9 @@ class ThermalParams:
     ambient_c: float = 15.0
     time_of_day: str = 'night'          # 'day' | 'night'
     default_cover_cm: float = 3.0
-    exposed_delta_k: float = 150.0      # 드러난 불씨 표면 온도차
+    exposed_delta_k: float = 150.0      # 드러난 불씨 표면 온도차 (기존 hotspot_exposed)
+    spec_exposed_delta_k: float = 265.0  # INTERFACE_SPEC 2.2: exposed_ember 220~380°C (ambient 15°C 기준 ~280°C)
+    spec_buried_delta_k: float = 60.0    # INTERFACE_SPEC 2.2: buried_ember_zone 55~95°C (ambient 15°C 기준 ~75°C)
     rock_day_delta_k: float = 12.0      # 햇볕 받은 바위 (오탐 유도)
     rock_night_delta_k: float = 1.0
     ground_variation_k: float = 0.8     # 지면 불균일 (저주파)
@@ -96,13 +98,15 @@ class ThermalSimulator:
                 return LabelRule('exposed', p.exposed_delta_k, p.min_blur_px)
             blur = max(p.min_blur_px, p.blur_px_per_cm * cover)
             return LabelRule('buried', buried_surface_delta(cover), blur)
-        if label in ('hotspot_exposed', 'exposed_ember'):
+        if label == 'hotspot_exposed':
             return LabelRule('exposed', p.exposed_delta_k, p.min_blur_px)
+        if label == 'exposed_ember':
+            return LabelRule('exposed', p.spec_exposed_delta_k, p.min_blur_px)
         if label == 'buried_ember_zone':
             if p.dug_all or label in p.dug_labels:
-                return LabelRule('exposed', p.exposed_delta_k, p.min_blur_px)
+                return LabelRule('exposed', p.spec_exposed_delta_k, p.min_blur_px)
             blur = max(p.min_blur_px, p.blur_px_per_cm * p.default_cover_cm)
-            return LabelRule('buried', buried_surface_delta(p.default_cover_cm), blur)
+            return LabelRule('buried', p.spec_buried_delta_k, blur)
         if label == 'rock':
             d = p.rock_day_delta_k if p.time_of_day == 'day' else p.rock_night_delta_k
             return LabelRule('fixed', d, 1.0)
