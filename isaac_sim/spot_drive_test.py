@@ -1,6 +1,7 @@
 """Spot 주행 테스트: 현재 열린 맵(BurntForestFloor.usd)에 Spot + 내장 RL 보행 정책(SpotFlatTerrainPolicy)을 올려 주행 확인.
-연동: isaacsim.robot.policy.examples (spot.usd / spot_policy.pt — NVIDIA 에셋 서버, 인터넷 필요). ROS 토픽 없음(/cmd_vel 연동은 다음 단계).
-MODE="keyboard"(방향키·N/M) 또는 "waypoints"(embers_gt.json 잔불 앞 2m 지점, 없으면 사각 경로 자동 주행).
+연동: isaacsim.robot.policy.examples (spot.usd / spot_policy.pt — NVIDIA 에셋 서버, 인터넷 필요).
+MODE="keyboard"(방향키·N/M) | "waypoints"(기본: 사각 경로. USE_EMBER_ROUTE=True면 embers_gt.json 잔불 앞 2m 지점)
+  | "ros"(/cmd_vel geometry_msgs/Twist 구독, RELIABLE, Isaac 내장 rclpy — launch_isaac.sh 로 실행한 Isaac 필요).
 1초마다 위치·자세·명령 대비 속도 로그, 넘어짐(몸통 높이·기울기)·맵 이탈 감지 후 정지, 종료 시 요약 출력. Script Editor 실행 후 Play.
 """
 import asyncio
@@ -8,6 +9,7 @@ import builtins
 import json
 import math
 import os
+import time
 
 import carb
 import numpy as np
@@ -18,7 +20,7 @@ from isaacsim.core.api import World
 from isaacsim.robot.policy.examples.robots import SpotFlatTerrainPolicy
 
 # ---------------- 설정 ----------------
-MODE = "waypoints"                 # "keyboard" | "waypoints"
+MODE = "waypoints"                 # "keyboard" | "waypoints" | "ros"
 SPOT_PATH = "/World/Spot"
 SPAWN_XYZ = (0.0, 0.0, 0.8)        # 명세: odom 원점 = world 원점, yaw 0 에서 시작
 PHYSICS_DT = 1.0 / 500.0           # 정책 학습 조건 (Isaac 예제와 동일)
@@ -28,12 +30,14 @@ EDGE_STOP_M = 0.5                  # 맵 가장자리 0.5m 안쪽에서 정지
 FALL_HEIGHT_M = 0.25               # 몸통 높이가 이보다 낮으면 넘어짐
 FALL_TILT_DEG = 45.0               # 몸통 기울기가 이보다 크면 넘어짐
 LOG_PERIOD_S = 1.0
+INIT_MAX_TRIES = 50                # Play 직후 초기화 재시도 횟수 (물리 스텝 단위, 500Hz 기준 0.1s)
 
 # waypoints 모드
 MAX_VX = 1.0                       # m/s
 MAX_WZ = 1.0                       # rad/s
 ARRIVE_M = 0.4
 APPROACH_GAP_M = 2.0               # 잔불 앞 몇 m 지점을 목표로 할지
+USE_EMBER_ROUTE = False            # False: 잔불 무시하고 사각 경로만 / True: 잔불 앞 경로
 SQUARE_ROUTE = [(5.0, 0.0), (5.0, 5.0), (-5.0, 5.0), (-5.0, -5.0), (5.0, -5.0), (0.0, 0.0)]
 
 # keyboard 모드 (Isaac 예제와 같은 키, 속도만 1.0)
@@ -45,6 +49,10 @@ KEY_MAP = {
     "N": [0.0, 0.0, 1.0], "NUMPAD_7": [0.0, 0.0, 1.0],
     "M": [0.0, 0.0, -1.0], "NUMPAD_9": [0.0, 0.0, -1.0],
 }
+# ros 모드 (INTERFACE_SPEC 1.1/1.2: /cmd_vel, Twist, RELIABLE, 1차 평지 안전 범위)
+CMD_VEL_TOPIC = "/cmd_vel"
+CMD_LIMITS = {"vx": (-0.5, 0.8), "vy": (-0.3, 0.3), "wz": (-0.8, 0.8)}
+CMD_TIMEOUT_S = 0.5                # 이 시간(실제 시간) 동안 명령이 없으면 정지
 GT_PATH = os.path.expanduser("~/rokey3_ws/Fire_Digger/isaac_sim/embers_gt.json")
 
 
@@ -64,6 +72,9 @@ def _wrap(a):
 
 
 def _build_waypoints():
+    if not USE_EMBER_ROUTE:
+        print("[spot_test] 경로: 사각 경로")
+        return list(SQUARE_ROUTE)
     if os.path.exists(GT_PATH):
         with open(GT_PATH) as f:
             embers = json.load(f).get("embers", [])
@@ -103,6 +114,13 @@ class SpotDriveTest:
         self.max_tilt = 0.0
         self._kb_sub = None
         self._tl_sub = None
+        self._ros_node = None
+        self.ros_cmd = np.zeros(3)
+        self.ros_last_rx = 0.0         # 마지막 /cmd_vel 수신 시각 (time.monotonic)
+        self.ros_rx_n = 0
+        self.ros_timed_out = True
+        self.init_fail = 0
+        self._init_failed = False
 
     # ---------- 구성 ----------
     async def setup(self):
@@ -112,6 +130,8 @@ class SpotDriveTest:
         World.clear_instance()
         self.world = World(stage_units_in_meters=1.0, physics_dt=PHYSICS_DT, rendering_dt=RENDERING_DT)
         await self.world.initialize_simulation_context_async()
+        if MODE == "ros" and not self._setup_ros():
+            return                     # rclpy 없음 → Spot·물리 콜백 등록 안 함 (매 스텝 오류 방지)
         self.spot = SpotFlatTerrainPolicy(prim_path=SPOT_PATH, name="Spot", position=np.array(SPAWN_XYZ))
         self.world.add_physics_callback("spot_drive_test", callback_fn=self.on_physics_step)
         tl = omni.timeline.get_timeline_interface()
@@ -123,6 +143,44 @@ class SpotDriveTest:
             self._kb_sub = self._input.subscribe_to_keyboard_events(appwin.get_keyboard(), self._on_key)
         print(f"[spot_test] Spot 배치 완료 ({SPOT_PATH}, MODE={MODE}). Play(▶)를 누르세요.")
 
+    def _setup_ros(self):
+        # Isaac 내장 rclpy (isaacsim.ros2.bridge 확장이 정상 시작돼야 import 가능)
+        try:
+            import rclpy
+            from geometry_msgs.msg import Twist
+            from rclpy.qos import QoSProfile, ReliabilityPolicy
+        except ImportError as e:
+            print(f"[spot_test] rclpy import 실패: {e}\n"
+                  "[spot_test] → Isaac을 끄고 isaac_sim/launch_isaac.sh 로 다시 실행하세요 "
+                  "(로그에 'ROS2 Bridge startup failed'가 없어야 함). 테스트 중단.")
+            return False
+
+        if not rclpy.ok():
+            rclpy.init()
+        self._ros_node = rclpy.create_node("spot_cmd_vel_listener")
+        qos = QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE)
+        self._ros_node.create_subscription(Twist, CMD_VEL_TOPIC, self._on_cmd_vel, qos)
+        print(f"[spot_test] {CMD_VEL_TOPIC} 구독 시작 (ROS_DOMAIN_ID={os.environ.get('ROS_DOMAIN_ID', '미설정=0')})")
+        return True
+
+    def _on_cmd_vel(self, msg):
+        def clip(v, lim):
+            return max(lim[0], min(lim[1], float(v)))
+        self.ros_cmd = np.array([clip(msg.linear.x, CMD_LIMITS["vx"]),
+                                 clip(msg.linear.y, CMD_LIMITS["vy"]),
+                                 clip(msg.angular.z, CMD_LIMITS["wz"])])
+        self.ros_last_rx = time.monotonic()
+        self.ros_rx_n += 1
+
+    def _ros_cmd(self):
+        import rclpy
+        rclpy.spin_once(self._ros_node, timeout_sec=0.0)
+        timed_out = time.monotonic() - self.ros_last_rx > CMD_TIMEOUT_S
+        if timed_out != self.ros_timed_out:
+            self.ros_timed_out = timed_out
+            print(f"[spot_test] /cmd_vel {'끊김 → 정지' if timed_out else '수신 시작'} (누적 {self.ros_rx_n}개)")
+        return np.zeros(3) if timed_out else self.ros_cmd.copy()
+
     def cleanup(self):
         if self.world is not None and self.world.physics_callback_exists("spot_drive_test"):
             self.world.remove_physics_callback("spot_drive_test")
@@ -130,10 +188,15 @@ class SpotDriveTest:
             self._input.unsubscribe_to_keyboard_events(omni.appwindow.get_default_app_window().get_keyboard(), self._kb_sub)
         self._kb_sub = None
         self._tl_sub = None
+        if self._ros_node is not None:
+            self._ros_node.destroy_node()
+            self._ros_node = None
 
     # ---------- 이벤트 ----------
     def _on_play(self, _event):
         self.ready = False
+        self.init_fail = 0
+        self._init_failed = False
 
     def _on_key(self, event, *args, **kwargs):
         name = event.input.name
@@ -164,14 +227,23 @@ class SpotDriveTest:
         return np.array([vx, 0.0, wz])
 
     def on_physics_step(self, step_size):
+        if self._init_failed:
+            return
         if not self.ready:
             try:  # Play 직후 첫 스텝은 physics view가 아직 없을 수 있음 → 다음 스텝에 재시도
                 self.spot.initialize()
                 self.spot.post_reset()
                 self.spot.robot.set_joints_default_state(self.spot.default_pos)
                 self.ready = True
-            except AttributeError:
-                pass
+            except (AttributeError, TypeError) as e:
+                # physics view 미생성(AttributeError) 또는 articulation 못 찾음(TypeError: joint_names None)
+                self.init_fail += 1
+                if self.init_fail == INIT_MAX_TRIES:
+                    print(f"[spot_test] Spot 초기화 {INIT_MAX_TRIES}회 실패 → 중단: {type(e).__name__}: {e}\n"
+                          "[spot_test] → Stop(■) 후 이 스크립트를 다시 실행하고 Play 하세요.")
+                    self.done = True
+                    self.ready = True        # 이후 스텝은 아래 done 처리로 넘어가지 않게 return
+                    self._init_failed = True
             return
         self.t += step_size
         pos, q = self.spot.robot.get_world_pose()
@@ -191,6 +263,8 @@ class SpotDriveTest:
             self.cmd = np.zeros(3)
         elif MODE == "keyboard":
             self.cmd = self.key_cmd.copy()
+        elif MODE == "ros":
+            self.cmd = self._ros_cmd()
         else:
             self.cmd = self._waypoint_cmd(x, y, yaw)
         self.spot.forward(step_size, self.cmd)
