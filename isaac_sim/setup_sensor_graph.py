@@ -1,34 +1,48 @@
-"""임시 로봇(base_link+전면 카메라) + OmniGraph ROS 2 센서 발행 구성. Script Editor 실행 (launch_isaac.sh로 띄운 Isaac).
-발행(INTERFACE_SPEC 1.1/1.2): /camera/rgb·depth·semantic(+semantic_labels)·camera_info (640×480, Sensor Data QoS,
-  frame_id camera_optical_frame), /tf(odom→base_link), /tf_static(base_link→camera_link→camera_optical_frame), /clock.
-AUTO_PATROL: Play 중 base_link를 잔불 근처 경로로 이동(rosbag 녹화용). Spot 적용 시 이 임시 로봇을 대체.
+"""로봇(ROBOT="spot": /World/Spot 몸체 | "temp": 임시 base_link Xform)에 전면 카메라를 달고 OmniGraph ROS 2 센서 발행 구성. Script Editor 실행 (launch_isaac.sh로 띄운 Isaac).
+ROBOT="spot" 순서: spot_goto.py 실행("Spot 배치 완료") → 이 스크립트 → Play. Spot 이동은 spot_goto.py(Shift+클릭·goto)가 담당.
+발행(INTERFACE_SPEC 1.1/1.2): /camera/rgb·depth·semantic·camera_info (640×480, Sensor Data QoS, frame_id camera_optical_frame),
+  /camera/semantic_labels(≈1Hz, RELIABLE+TRANSIENT_LOCAL: 별도 helper CamSemLabels, 보조 이미지 토픽 SEM_LABELS_AUX_TOPIC 함께 발행, 미사용), /tf(odom→base_link, Raw: 포즈 직접 입력), /tf_static(base_link→camera_link→camera_optical_frame, Raw), /clock,
+  /odom(nav_msgs/Odometry, GT, BEST_EFFORT, ODOM_STEP 게이트: 몸체 포즈 차분으로 속도 계산 → ROS2PublishOdometry 입력).
+구독(ROBOT="temp"만): /cmd_vel(Twist, RELIABLE) → CONTROL_MODE="cmd_vel"이면 임시 base_link 운동학 적분 이동(0.5s 무수신 시 정지),
+  CONTROL_MODE="patrol"이면 잔불 근처 자동 순찰(rosbag 녹화용).
 """
 
 import builtins
 import math
+import time
 
 import omni.graph.core as og
 import omni.kit.app
 import omni.timeline
 import omni.usd
 import usdrt.Sdf
-from pxr import Gf, UsdGeom
+from pxr import Gf, Usd, UsdGeom
 
 # ───────── 설정 ─────────
-ODOM_PATH = "/World/odom"                      # 프레임 이름 = prim 이름 (odom)
-BASE_PATH = "/World/base_link"                 # 프레임 이름 base_link
-CAM_LINK_PATH = f"{BASE_PATH}/camera_link"
-CAMERA_PATH = f"{CAM_LINK_PATH}/Camera"
+ROBOT = "spot"                                 # "spot": spot_goto.py / spot_drive_test.py 의 Spot 몸체 | "temp": 임시 Xform 로봇
+ODOM_PATH = "/World/odom"                      # 월드 원점 = odom (= map, 명세 0.2)
+BASE_PATH = "/World/base_link"                 # ROBOT="temp" 임시 로봇 prim
+SPOT_PATH = "/World/Spot"                      # spot_goto.py · spot_drive_test.py 와 동일
+SPOT_BODY_NAME = "body"                        # Spot 몸통 링크 prim 이름 (= base_link 프레임, 몸통 중심)
 GRAPH_PATH = "/World/ROS_SensorGraph"
 EMBER_ROOT = "/World/Embers"
 
 BASE_HEIGHT_M = 0.35                           # 임시값 (로봇 미정)
-CAM_OFFSET_M = (0.30, 0.0, 0.15)               # base_link→camera_link 임시값 (카메라 높이 ≈ 0.5m)
+CAM_OFFSET_M = (0.30, 0.0, 0.15)               # ROBOT="temp" base_link→camera_link 임시값 (카메라 높이 ≈ 0.5m)
+SPOT_CAM_OFFSET_M = (0.45, 0.0, 0.05)          # ROBOT="spot" 몸통 중심→머리 앞 (수평, pitch 0). 자기 몸이 안 찍히는지 확인 후 조정
 RES = (640, 480)                               # INTERFACE_SPEC
 FOCAL_MM = 12.0                                # 임시값 (hFOV ≈ 82°, 명세 미정)
+# 프레임 기준 주기. Spot World(rendering_dt 0.02)는 렌더 프레임이 다를 수 있음 → ros2 topic hz 실측 후 조정
 FRAME_SKIP = 3                                 # 렌더 60fps 기준 15Hz → ros2 topic hz 로 실측 후 조정 (10~15Hz)
+ODOM_STEP = 2                                  # 렌더 60fps 기준 30Hz → ros2 topic hz 로 실측 후 조정 (30~50Hz)
+SEM_LABELS_FRAME_SKIP = 59                     # /camera/semantic_labels 렌더 60fps 기준 ≈1Hz (명세 1Hz 또는 Latch)
+# CameraHelper 는 이미지·labels 에 같은 QoS 를 써서, labels 전용 helper 가 내는 이미지는 보조 토픽으로 보냄 (Isaac이 앞 '_' 를 빼서 실제로는 숨겨지지 않음)
+SEM_LABELS_AUX_TOPIC = "/_fire_digger/semantic_labels_aux"
 
-AUTO_PATROL = True
+CONTROL_MODE = "cmd_vel"                       # ROBOT="temp"만: "cmd_vel": PC B /cmd_vel 로 이동 | "patrol": 자동 순찰(rosbag 녹화용)
+CMD_VEL_TOPIC = "/cmd_vel"
+CMD_LIMITS = {"vx": (-0.5, 0.8), "vy": (-0.3, 0.3), "wz": (-0.8, 0.8)}   # spot_drive_test.py 와 동일 (1차 평지 안전 범위)
+CMD_TIMEOUT_S = 0.5                            # 이 시간(실제 시간) 동안 명령이 없으면 정지
 PATROL_SPEED_MPS = 0.5                         # /cmd_vel 안전범위 이내
 APPROACH_DIST_M = 2.0                          # 각 잔불 앞 정지점 거리
 
@@ -42,18 +56,42 @@ def _set_matrix(prim, m):
     xf.AddTransformOp().Set(m)
 
 
+def _find_spot_body(stage):
+    root = stage.GetPrimAtPath(SPOT_PATH)
+    if not root.IsValid():
+        return None
+    for p in Usd.PrimRange(root):
+        if p.GetName() == SPOT_BODY_NAME:
+            return p
+    return None
+
+
 def _build_robot(stage):
+    """odom prim + 로봇 몸체(base_link) + camera_link/Camera 구성. (base_path, camera_path, cam_offset) 또는 None."""
     u = 1.0 / UsdGeom.GetStageMetersPerUnit(stage)
     for p in (BASE_PATH, ODOM_PATH):
         if stage.GetPrimAtPath(p).IsValid():
             stage.RemovePrim(p)
-    UsdGeom.Xform.Define(stage, ODOM_PATH)     # 월드 원점 = odom (= map, 명세 0.2)
-    base = UsdGeom.Xform.Define(stage, BASE_PATH)
-    _set_matrix(base.GetPrim(), Gf.Matrix4d().SetTranslate(Gf.Vec3d(0, 0, BASE_HEIGHT_M * u)))
-    link = UsdGeom.Xform.Define(stage, CAM_LINK_PATH)
-    _set_matrix(link.GetPrim(), Gf.Matrix4d().SetTranslate(Gf.Vec3d(*[v * u for v in CAM_OFFSET_M])))
+    UsdGeom.Xform.Define(stage, ODOM_PATH)
+    if ROBOT == "spot":
+        body = _find_spot_body(stage)
+        if body is None:
+            print(f"[sensor_graph] 중단: {SPOT_PATH} 아래 '{SPOT_BODY_NAME}' prim 없음 → spot_goto.py 를 먼저 실행"
+                  f"(\"Spot 배치 완료\" 확인)한 뒤 다시 실행하세요.")
+            return None
+        base_path, offset = str(body.GetPath()), SPOT_CAM_OFFSET_M
+    else:
+        base = UsdGeom.Xform.Define(stage, BASE_PATH)
+        _set_matrix(base.GetPrim(), Gf.Matrix4d().SetTranslate(Gf.Vec3d(0, 0, BASE_HEIGHT_M * u)))
+        base_path, offset = BASE_PATH, CAM_OFFSET_M
+    cam_link_path = f"{base_path}/camera_link"
+    if stage.GetPrimAtPath(cam_link_path).IsValid():
+        stage.RemovePrim(cam_link_path)
+    link = UsdGeom.Xform.Define(stage, cam_link_path)
+    _set_matrix(link.GetPrim(), Gf.Matrix4d().SetTranslate(Gf.Vec3d(*[v * u for v in offset])))
 
-    cam = UsdGeom.Camera.Define(stage, CAMERA_PATH)
+    camera_path = f"{cam_link_path}/Camera"
+    cam = UsdGeom.Camera.Define(stage, camera_path)
     cam.CreateFocalLengthAttr(FOCAL_MM)
     cam.CreateHorizontalApertureAttr(20.955)
     cam.CreateVerticalApertureAttr(20.955 * RES[1] / RES[0])
@@ -64,9 +102,10 @@ def _build_robot(stage):
                       -1, 0, 0, 0,
                       0, 0, 0, 1)
     _set_matrix(cam.GetPrim(), rot)
+    return base_path, camera_path, offset
 
 
-def _build_graph():
+def _build_graph(camera_path, cam_offset):
     if omni.usd.get_context().get_stage().GetPrimAtPath(GRAPH_PATH).IsValid():
         omni.usd.get_context().get_stage().RemovePrim(GRAPH_PATH)
     keys = og.Controller.Keys
@@ -78,12 +117,18 @@ def _build_graph():
         ("Context", "isaacsim.ros2.bridge.ROS2Context"),
         ("SimTime", "isaacsim.core.nodes.IsaacReadSimulationTime"),
         ("SensorQoS", "isaacsim.ros2.bridge.ROS2QoSProfile"),
+        ("LabelsQoS", "isaacsim.ros2.bridge.ROS2QoSProfile"),
+        ("CamSemLabels", "isaacsim.ros2.bridge.ROS2CameraHelper"),   # /camera/semantic_labels 전용 (QoS 분리)
         ("Clock", "isaacsim.ros2.bridge.ROS2PublishClock"),
         ("RenderProduct", "isaacsim.core.nodes.IsaacCreateRenderProduct"),
         ("CamInfo", "isaacsim.ros2.bridge.ROS2CameraInfoHelper"),
-        ("TFOdomBase", "isaacsim.ros2.bridge.ROS2PublishTransformTree"),
-        ("TFBaseCam", "isaacsim.ros2.bridge.ROS2PublishTransformTree"),
+        ("TFOdomBase", "isaacsim.ros2.bridge.ROS2PublishRawTransformTree"),   # 포즈는 _start_odom 이 매 프레임 입력
+        ("TFBaseCam", "isaacsim.ros2.bridge.ROS2PublishRawTransformTree"),
         ("TFCamOptical", "isaacsim.ros2.bridge.ROS2PublishRawTransformTree"),
+        ("OdomGate", "isaacsim.core.nodes.IsaacSimulationGate"),
+        ("PubOdom", "isaacsim.ros2.bridge.ROS2PublishOdometry"),
+        ("SubCmdVel", "isaacsim.ros2.bridge.ROS2SubscribeTwist"),
+        ("CmdVelCount", "omni.graph.action.Counter"),        # 새 메시지 수신 횟수 → 무수신 타임아웃 판단용
     ] + [(n, "isaacsim.ros2.bridge.ROS2CameraHelper") for n, _, _ in cam_nodes]
 
     connect = [
@@ -100,8 +145,17 @@ def _build_graph():
         ("RenderProduct.outputs:execOut", "CamInfo.inputs:execIn"),
         ("RenderProduct.outputs:renderProductPath", "CamInfo.inputs:renderProductPath"),
         ("SensorQoS.outputs:qosProfile", "CamInfo.inputs:qosProfile"),
+        ("Tick.outputs:tick", "OdomGate.inputs:execIn"),
+        ("OdomGate.outputs:execOut", "PubOdom.inputs:execIn"),
+        ("SimTime.outputs:simulationTime", "PubOdom.inputs:timeStamp"),
+        ("SensorQoS.outputs:qosProfile", "PubOdom.inputs:qosProfile"),
+        ("Tick.outputs:tick", "SubCmdVel.inputs:execIn"),
+        ("SubCmdVel.outputs:execOut", "CmdVelCount.inputs:execIn"),   # qosProfile 미연결 = 기본 RELIABLE
+        ("RenderProduct.outputs:execOut", "CamSemLabels.inputs:execIn"),
+        ("RenderProduct.outputs:renderProductPath", "CamSemLabels.inputs:renderProductPath"),
+        ("LabelsQoS.outputs:qosProfile", "CamSemLabels.inputs:qosProfile"),
     ]
-    for n in ("Clock", "CamInfo", "TFOdomBase", "TFBaseCam", "TFCamOptical") + tuple(c[0] for c in cam_nodes):
+    for n in ("Clock", "CamSemLabels", "CamInfo", "TFOdomBase", "TFBaseCam", "TFCamOptical", "PubOdom", "SubCmdVel") + tuple(c[0] for c in cam_nodes):
         connect.append(("Context.outputs:context", f"{n}.inputs:context"))
     for n, _, _ in cam_nodes:
         connect += [
@@ -113,18 +167,25 @@ def _build_graph():
     values = [
         ("Context.inputs:useDomainIDEnvVar", True),          # launch_isaac.sh 의 ROS_DOMAIN_ID=116
         ("SensorQoS.inputs:createProfile", "Sensor Data"),    # BEST_EFFORT, VOLATILE, KEEP_LAST(5)
+        ("LabelsQoS.inputs:createProfile", "Custom"),         # 명세 1.2: RELIABLE + TRANSIENT_LOCAL (Latch)
+        ("LabelsQoS.inputs:history", "keepLast"),
+        ("LabelsQoS.inputs:depth", 1),
+        ("LabelsQoS.inputs:reliability", "reliable"),
+        ("LabelsQoS.inputs:durability", "transientLocal"),
         ("Clock.inputs:topicName", "clock"),
-        ("RenderProduct.inputs:cameraPrim", [usdrt.Sdf.Path(CAMERA_PATH)]),
+        ("RenderProduct.inputs:cameraPrim", [usdrt.Sdf.Path(camera_path)]),
         ("RenderProduct.inputs:width", RES[0]),
         ("RenderProduct.inputs:height", RES[1]),
         ("CamInfo.inputs:topicName", "/camera/camera_info"),
         ("CamInfo.inputs:frameId", "camera_optical_frame"),
         ("CamInfo.inputs:frameSkipCount", FRAME_SKIP),
-        ("TFOdomBase.inputs:parentPrim", [usdrt.Sdf.Path(ODOM_PATH)]),
-        ("TFOdomBase.inputs:targetPrims", [usdrt.Sdf.Path(BASE_PATH)]),
+        ("TFOdomBase.inputs:parentFrameId", "odom"),
+        ("TFOdomBase.inputs:childFrameId", "base_link"),
         ("TFOdomBase.inputs:topicName", "tf"),
-        ("TFBaseCam.inputs:parentPrim", [usdrt.Sdf.Path(BASE_PATH)]),
-        ("TFBaseCam.inputs:targetPrims", [usdrt.Sdf.Path(CAM_LINK_PATH)]),
+        ("TFBaseCam.inputs:parentFrameId", "base_link"),
+        ("TFBaseCam.inputs:childFrameId", "camera_link"),
+        ("TFBaseCam.inputs:translation", [float(v) for v in cam_offset]),
+        ("TFBaseCam.inputs:rotation", [0.0, 0.0, 0.0, 1.0]),
         ("TFBaseCam.inputs:topicName", "tf_static"),
         ("TFBaseCam.inputs:staticPublisher", True),
         ("TFCamOptical.inputs:parentFrameId", "camera_link"),
@@ -133,6 +194,12 @@ def _build_graph():
         ("TFCamOptical.inputs:translation", [0.0, 0.0, 0.0]),
         ("TFCamOptical.inputs:topicName", "tf_static"),
         ("TFCamOptical.inputs:staticPublisher", True),
+        ("OdomGate.inputs:step", ODOM_STEP),
+        ("PubOdom.inputs:topicName", "/odom"),
+        ("PubOdom.inputs:odomFrameId", "odom"),
+        ("PubOdom.inputs:chassisFrameId", "base_link"),
+        ("PubOdom.inputs:publishRawVelocities", True),   # _start_odom 이 base_link 기준 속도를 직접 넣음
+        ("SubCmdVel.inputs:topicName", CMD_VEL_TOPIC),
     ]
     for n, typ, topic in cam_nodes:
         values += [
@@ -142,8 +209,13 @@ def _build_graph():
             (f"{n}.inputs:frameSkipCount", FRAME_SKIP),
         ]
     values += [
-        ("CamSemantic.inputs:enableSemanticLabels", True),
-        ("CamSemantic.inputs:semanticLabelsTopicName", "/camera/semantic_labels"),
+        ("CamSemantic.inputs:enableSemanticLabels", False),  # labels 는 CamSemLabels 가 발행 (QoS 분리)
+        ("CamSemLabels.inputs:type", "semantic_segmentation"),
+        ("CamSemLabels.inputs:topicName", SEM_LABELS_AUX_TOPIC),
+        ("CamSemLabels.inputs:frameId", "camera_optical_frame"),
+        ("CamSemLabels.inputs:frameSkipCount", SEM_LABELS_FRAME_SKIP),
+        ("CamSemLabels.inputs:enableSemanticLabels", True),
+        ("CamSemLabels.inputs:semanticLabelsTopicName", "/camera/semantic_labels"),
     ]
 
     og.Controller.edit(
@@ -169,11 +241,11 @@ def _patrol_points(stage):
     return [(p[0], p[1]) for p in pts] + [(0.0, 0.0)]
 
 
-def _start_patrol(stage):
+def _start_patrol(stage, mode):
     old = getattr(builtins, "_fire_digger_patrol_sub", None)
     if old is not None:
         old.unsubscribe()
-    if not AUTO_PATROL:
+    if mode != "patrol":
         builtins._fire_digger_patrol_sub = None
         return
     pts = _patrol_points(stage)
@@ -203,15 +275,152 @@ def _start_patrol(stage):
     builtins._fire_digger_patrol_sub = (
         omni.kit.app.get_app().get_update_event_stream().create_subscription_to_pop(on_update)
     )
-    print(f"[sensor_graph] AUTO_PATROL 경로 {len(pts)}점: {[(round(x, 1), round(y, 1)) for x, y in pts]}")
+    print(f"[sensor_graph] patrol 경로 {len(pts)}점: {[(round(x, 1), round(y, 1)) for x, y in pts]}")
+
+
+# ───────── /cmd_vel 구동 (임시 base_link 운동학 적분) ─────────
+def _start_cmd_vel(stage, mode):
+    """SubCmdVel 출력(base_link 기준 vx, vy, wz)을 매 프레임 적분해 base_link 를 평면 이동.
+    CmdVelCount 가 늘지 않은 채 CMD_TIMEOUT_S 가 지나면 정지. Spot 적용 시 spot_drive_test.py ros 모드로 대체."""
+    old = getattr(builtins, "_fire_digger_cmd_vel_sub", None)
+    if old is not None:
+        old.unsubscribe()
+    builtins._fire_digger_cmd_vel_sub = None
+    if mode != "cmd_vel":
+        return
+    u = 1.0 / UsdGeom.GetStageMetersPerUnit(stage)
+    timeline = omni.timeline.get_timeline_interface()
+    base = stage.GetPrimAtPath(BASE_PATH)
+    lin_attr = og.Controller.attribute(f"{GRAPH_PATH}/SubCmdVel.outputs:linearVelocity")
+    ang_attr = og.Controller.attribute(f"{GRAPH_PATH}/SubCmdVel.outputs:angularVelocity")
+    cnt_attr = og.Controller.attribute(f"{GRAPH_PATH}/CmdVelCount.outputs:count")
+    st = {"x": 0.0, "y": 0.0, "yaw": 0.0, "count": None, "last_rx": 0.0, "active": False, "n": 0}
+
+    def clip(v, lim):
+        return max(lim[0], min(lim[1], float(v)))
+
+    def on_update(e):
+        if not timeline.is_playing() or not base.IsValid():
+            return
+        count = og.Controller.get(cnt_attr) or 0
+        if st["count"] is not None and count != st["count"]:
+            st["last_rx"] = time.monotonic()
+            st["n"] += 1
+        st["count"] = count
+        active = time.monotonic() - st["last_rx"] <= CMD_TIMEOUT_S
+        if active != st["active"]:
+            st["active"] = active
+            print(f"[sensor_graph] {CMD_VEL_TOPIC} {'수신 시작' if active else '끊김 → 정지'} (누적 {st['n']}개)")
+        if not active:
+            return
+        lin, ang = og.Controller.get(lin_attr), og.Controller.get(ang_attr)
+        vx, vy = clip(lin[0], CMD_LIMITS["vx"]), clip(lin[1], CMD_LIMITS["vy"])
+        wz = clip(ang[2], CMD_LIMITS["wz"])
+        dt = min(e.payload.get("dt", 1 / 60), 0.1)
+        c, s = math.cos(st["yaw"]), math.sin(st["yaw"])
+        st["x"] += (vx * c - vy * s) * dt
+        st["y"] += (vx * s + vy * c) * dt
+        st["yaw"] = math.atan2(math.sin(st["yaw"] + wz * dt), math.cos(st["yaw"] + wz * dt))
+        m = Gf.Matrix4d().SetRotate(Gf.Rotation(Gf.Vec3d(0, 0, 1), math.degrees(st["yaw"])))
+        m.SetTranslateOnly(Gf.Vec3d(st["x"] * u, st["y"] * u, BASE_HEIGHT_M * u))
+        _set_matrix(base, m)
+
+    builtins._fire_digger_cmd_vel_sub = (
+        omni.kit.app.get_app().get_update_event_stream().create_subscription_to_pop(on_update)
+    )
+    print(f"[sensor_graph] {CMD_VEL_TOPIC} 구독 대기 (RELIABLE, 제한 {CMD_LIMITS}, 타임아웃 {CMD_TIMEOUT_S}s)")
+
+
+# ───────── /odom 입력 갱신 (GT 포즈 + 포즈 차분 속도) ─────────
+def _spot_pose():
+    """spot_goto / spot_drive_test 의 Spot 몸체 월드 포즈 (물리 값). odom = 월드 원점이므로 그대로 odom 기준."""
+    for name in ("_fire_digger_spot_goto", "_fire_digger_spot_test"):
+        g = getattr(builtins, name, None)
+        if g is None or not getattr(g, "ready", False) or getattr(g, "spot", None) is None:
+            continue
+        try:
+            pos, q = g.spot.robot.get_world_pose()          # m, (w, x, y, z)
+        except Exception:
+            return None
+        rot = Gf.Rotation(Gf.Quatd(float(q[0]), Gf.Vec3d(float(q[1]), float(q[2]), float(q[3]))))
+        return Gf.Vec3d(float(pos[0]), float(pos[1]), float(pos[2])), rot
+    return None
+
+
+def _start_odom(stage, base_path):
+    """몸체(base_link)의 odom 기준 포즈를 매 프레임 읽어 PubOdom · TFOdomBase 입력에 넣는다.
+    spot: 물리 포즈(_spot_pose) / temp: Xform 포즈. 속도는 포즈 차분 (IsaacComputeOdometry 대신, 두 모드 공통)."""
+    old = getattr(builtins, "_fire_digger_odom_sub", None)
+    if old is not None:
+        old.unsubscribe()
+    mpu = UsdGeom.GetStageMetersPerUnit(stage)
+    timeline = omni.timeline.get_timeline_interface()
+    node = f"{GRAPH_PATH}/PubOdom"
+    attrs = {k: og.Controller.attribute(f"{node}.inputs:{k}")
+             for k in ("position", "orientation", "linearVelocity", "angularVelocity")}
+    tf_attrs = {k: og.Controller.attribute(f"{GRAPH_PATH}/TFOdomBase.inputs:{k}") for k in ("translation", "rotation")}
+    st = {"t": None, "pos": None, "rot": None}
+
+    def pose():
+        if ROBOT == "spot":
+            return _spot_pose()
+        chassis = stage.GetPrimAtPath(base_path)
+        odom = stage.GetPrimAtPath(ODOM_PATH)
+        if not chassis.IsValid() or not odom.IsValid():
+            return None
+        cache = UsdGeom.XformCache()
+        # USD 행벡터 규약: odom 기준 = chassis_world * inv(odom_world)
+        m = cache.GetLocalToWorldTransform(chassis) * cache.GetLocalToWorldTransform(odom).GetInverse()
+        xf = Gf.Transform(m)
+        return Gf.Vec3d(xf.GetTranslation()) * mpu, xf.GetRotation()
+
+    def on_update(e):
+        if not timeline.is_playing():
+            st["t"] = None
+            return
+        p = pose()
+        if p is None:
+            return
+        pos, rot = p
+        t = timeline.get_current_time()
+        lin, ang = Gf.Vec3d(0, 0, 0), Gf.Vec3d(0, 0, 0)
+        if st["t"] is not None and t > st["t"]:
+            dt = t - st["t"]
+            inv = rot.GetInverse()
+            lin = inv.TransformDir(pos - st["pos"]) / dt              # base_link 기준 선속도
+            d = rot * st["rot"].GetInverse()                          # 이전→현재 회전 (Gf: a*b = a 후 b → 본체 기준)
+            ang = d.GetAxis() * math.radians(d.GetAngle()) / dt
+        st.update(t=t, pos=pos, rot=rot)
+        q = rot.GetQuat()
+        im = q.GetImaginary()
+        og.Controller.set(attrs["position"], [pos[0], pos[1], pos[2]])
+        og.Controller.set(attrs["orientation"], [im[0], im[1], im[2], q.GetReal()])   # IJKR
+        og.Controller.set(attrs["linearVelocity"], [lin[0], lin[1], lin[2]])
+        og.Controller.set(attrs["angularVelocity"], [ang[0], ang[1], ang[2]])
+        og.Controller.set(tf_attrs["translation"], [pos[0], pos[1], pos[2]])
+        og.Controller.set(tf_attrs["rotation"], [im[0], im[1], im[2], q.GetReal()])
+
+    builtins._fire_digger_odom_sub = (
+        omni.kit.app.get_app().get_update_event_stream().create_subscription_to_pop(on_update)
+    )
 
 
 def main():
     stage = omni.usd.get_context().get_stage()
-    _build_robot(stage)
-    _build_graph()
-    _start_patrol(stage)
-    print(f"[sensor_graph] 완료: {GRAPH_PATH}, 카메라 {CAMERA_PATH}, FRAME_SKIP={FRAME_SKIP}. Play(▶) 시 발행 시작")
+    built = _build_robot(stage)
+    if built is None:
+        return
+    base_path, camera_path, cam_offset = built
+    _build_graph(camera_path, cam_offset)
+    mode = CONTROL_MODE if ROBOT == "temp" else "none"   # Spot 은 spot_goto.py 가 움직임 (/cmd_vel 미사용)
+    _start_patrol(stage, mode)
+    _start_cmd_vel(stage, mode)
+    _start_odom(stage, base_path)
+    print(f"[sensor_graph] 완료: ROBOT={ROBOT}, base_link={base_path}, 카메라 {camera_path} (offset {cam_offset}), "
+          f"FRAME_SKIP={FRAME_SKIP}, CONTROL_MODE={mode}. Play(▶) 시 발행 시작")
+    if ROBOT == "spot":
+        print("[sensor_graph] Spot 이동: 뷰포트 Shift+왼쪽 클릭 또는 builtins._fire_digger_spot_goto.goto(x, y). "
+              "spot_goto.py 를 다시 실행하면 카메라가 지워지므로 이 스크립트도 다시 실행하세요.")
 
 
 main()
