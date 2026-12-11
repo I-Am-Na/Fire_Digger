@@ -1,4 +1,4 @@
-"""현재 지도를 위에서 직교 투영으로 찍어 2D 탑뷰 맵(topview_map.png)과 World↔픽셀 메타(topview_map.json)를 만든다. Script Editor 실행 (Play 불필요).
+"""현재 지도를 위에서 직교 투영으로 찍어 2D 탑뷰 맵(topview_map.png)과 World↔픽셀 메타(map_meta.json)를 만든다. Script Editor 실행 (Play 불필요).
 연동: INTERFACE_SPEC 0.3 변환식 · 6장 GET /api/map (origin_x/y = 이미지 좌하단 World 좌표, resolution m/px) → D(web/backend/static/maps/).
   이미지 위쪽 = +Y, 오른쪽 = +X. px = (x - origin_x) / res, py = height_px - (y - origin_y) / res.
 범위 기본값은 현재 바닥(BurntForestFloor.usd /World/ForestFloor, x·y −10~10m). 지도 크기가 바뀌면 MAP_MIN_M/MAP_MAX_M 수정.
@@ -21,6 +21,7 @@ CAM_PATH = "/World/TopviewMapCam"
 HIDE_PATHS = ["/World/Spot", "/World/base_link"]   # 찍는 동안 숨길 로봇 (끝나면 원래대로)
 OUT_DIR = Path.home() / "rokey3_ws/Fire_Digger/isaac_sim/maps"
 IMAGE_URL = "/static/maps/topview_map.png"         # 명세 GET /api/map image_url
+META_NAME = "map_meta.json"                        # web/backend/config.py MAP_META_PATH 와 같은 이름
 WARMUP_STEPS = 4                    # 재질·조명 로딩 대기
 
 
@@ -90,12 +91,15 @@ async def run():
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     png = OUT_DIR / "topview_map.png"
-    ok_png = _save_png(png, rgb)
+    if not _save_png(png, rgb):
+        # PNG 없이 메타만 갱신하면 기존 PNG와 새 메타가 어긋남 → 메타 기록 중단 (.npy 는 진단용으로 남김)
+        print(f"[topview] 실패: PIL 없음 → PNG 저장 불가. {png}.npy 만 저장했고 {META_NAME} 는 갱신하지 않음.")
+        return
     meta = {"image_url": IMAGE_URL, "width_px": w_px, "height_px": h_px, "resolution": RESOLUTION,
             "origin_x": MAP_MIN_M[0], "origin_y": MAP_MIN_M[1]}
-    (OUT_DIR / "topview_map.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    (OUT_DIR / META_NAME).write_text(json.dumps(meta, indent=2), encoding="utf-8")
 
-    print(f"[topview] 저장: {png if ok_png else str(png) + '.npy (PIL 없음)'}, {OUT_DIR / 'topview_map.json'}")
+    print(f"[topview] 저장: {png}, {OUT_DIR / META_NAME} → 두 파일을 그대로 web/backend/static/maps/ 에 복사")
     print(f"[topview] {w_px}x{h_px}px, resolution {RESOLUTION} m/px, origin ({MAP_MIN_M[0]}, {MAP_MIN_M[1]}), "
           f"범위 x {MAP_MIN_M[0]}~{MAP_MAX_M[0]} y {MAP_MIN_M[1]}~{MAP_MAX_M[1]} m, 이미지 shape {rgb.shape}")
     print("[topview] 확인: 바닥이 이미지 가장자리에 딱 맞는지, 위쪽 = +Y(Isaac 뷰포트 Top 뷰와 같은 방향)인지")
