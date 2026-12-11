@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, FiniteFloat
 
 MissionStatus = Literal["RUNNING", "COMPLETED", "STOPPED", "FAILED"]
 MissionState = Literal["IDLE", "PATROL", "APPROACH", "EXCAVATE", "VERIFY"]
@@ -17,15 +17,15 @@ VisionAlgorithm = Literal["opencv", "yolo"]
 
 
 class Waypoint(BaseModel):
-    x: float
-    y: float
-    yaw: Optional[float] = None
+    x: FiniteFloat
+    y: FiniteFloat
+    yaw: Optional[FiniteFloat] = None
 
 
 class RobotPose(BaseModel):
-    x: float
-    y: float
-    yaw: float
+    x: FiniteFloat
+    y: FiniteFloat
+    yaw: FiniteFloat
 
 
 class MapMeta(BaseModel):

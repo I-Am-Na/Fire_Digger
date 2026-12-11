@@ -36,6 +36,20 @@ def client(tmp_path: Path):
     app = create_app(
         db_path=db_path,
         snapshots_dir=snapshots_dir,
+        heartbeat_timeout_sec=10.0,
+        heartbeat_check_interval_sec=0.5,
+    )
+    with TestClient(app) as tc:
+        yield tc
+
+
+@pytest.fixture()
+def fast_hb_client(tmp_path: Path):
+    db_path = tmp_path / "fire_digger_hb.db"
+    snapshots_dir = tmp_path / "snapshots_hb"
+    app = create_app(
+        db_path=db_path,
+        snapshots_dir=snapshots_dir,
         heartbeat_timeout_sec=0.35,
         heartbeat_check_interval_sec=0.1,
     )
@@ -226,6 +240,28 @@ def test_full_mission_ember_and_ws_flow(client: TestClient):
             assert (snapshots_dir / f"{mission_id}_{ember_id}_rgb.jpg").is_file()
             assert (snapshots_dir / f"{mission_id}_{ember_id}_thermal.jpg").is_file()
 
+            # Verify custom snapshots_dir is served via /static/snapshots/...
+            rgb_get = client.get(ember["rgb_url"])
+            assert rgb_get.status_code == 200
+            assert rgb_get.headers["content-type"].startswith("image/jpeg")
+
+            # Verify non-finite form float is rejected with 422
+            bad_inf = client.post(
+                "/api/embers",
+                data={
+                    "mission_id": mission_id,
+                    "x": "1e400",
+                    "y": "0.0",
+                    "z": "0.1",
+                    "max_temp_c": "300.0",
+                },
+                files={
+                    "rgb_file": ("rgb.jpg", rgb_bytes, "image/jpeg"),
+                    "thermal_file": ("thermal.jpg", thermal_bytes, "image/jpeg"),
+                },
+            )
+            assert bad_inf.status_code == 422
+
             ember_ws = ws_client.receive_json()
             assert ember_ws["type"] == "ember_confirmed"
             assert ember_ws["payload"] == ember
@@ -282,7 +318,17 @@ def test_full_mission_ember_and_ws_flow(client: TestClient):
         assert disc_msg["payload"] == {"ros_connected": False}
 
 
-def test_heartbeat_timeout_and_recovery(client: TestClient):
+def test_non_finite_waypoint_rejected(client: TestClient):
+    res = client.post(
+        "/api/missions",
+        content='{"waypoints":[{"x":1e400,"y":0}]}',
+        headers={"Content-Type": "application/json"},
+    )
+    assert res.status_code == 422
+
+
+def test_heartbeat_timeout_and_recovery(fast_hb_client: TestClient):
+    client = fast_hb_client
     with client.websocket_connect("/ws/client") as ws_client:
         with client.websocket_connect("/ws/ros") as ws_ros:
             assert ws_client.receive_json()["payload"] == {"ros_connected": True}
