@@ -44,7 +44,7 @@ class FakeCameraNode(Node):
         ns = g('ns').rstrip('/')
         self.pub_rgb = self.create_publisher(Image, f'{ns}/rgb', 5)
         self.pub_depth = self.create_publisher(Image, f'{ns}/depth', 5)
-        self.pub_seg = self.create_publisher(Image, f'{ns}/semantic_segmentation', 5)
+        self.pub_seg = self.create_publisher(Image, f'{ns}/semantic', 5)
         self.pub_lab = self.create_publisher(String, f'{ns}/semantic_labels', 5)
         self.pub_info = self.create_publisher(CameraInfo, f'{ns}/camera_info', 5)
 

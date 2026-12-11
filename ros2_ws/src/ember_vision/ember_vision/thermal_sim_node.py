@@ -31,12 +31,12 @@ class ThermalSimNode(Node):
     def __init__(self):
         super().__init__('thermal_sim_node')
         dp = self.declare_parameter
-        dp('seg_topic', '/camera/semantic_segmentation')
+        dp('seg_topic', '/camera/semantic')
         dp('labels_topic', '/camera/semantic_labels')
         dp('depth_topic', '/camera/depth')
         dp('camera_info_topic', '/camera/camera_info')
         dp('thermal_topic', '/thermal/image_raw')
-        dp('color_topic', '/thermal/image_color')
+        dp('color_topic', '/camera/thermal_fake')
         dp('thermal_info_topic', '/thermal/camera_info')
         dp('use_depth_mask', True)
 

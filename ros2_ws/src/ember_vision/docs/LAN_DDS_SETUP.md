@@ -7,7 +7,7 @@ PC A = Isaac Sim (GPU), PC B = ROS 2·Nav2 통합, 내 노트북 = 비전(토요
 ```bash
 # ~/.bashrc 끝에 (모든 PC 동일하게)
 source /opt/ros/jazzy/setup.bash
-export ROS_DOMAIN_ID=42                         # 팀이 정한 번호 하나 (0–101)
+export ROS_DOMAIN_ID=116                        # 팀 공용 Domain ID (INTERFACE_SPEC 0.1)
 export ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET     # Jazzy 기본값이지만 명시
 export RMW_IMPLEMENTATION=rmw_fastrtps_cpp      # Isaac 브리지 기본과 맞춤
 unset ROS_LOCALHOST_ONLY                         # Jazzy 에서 폐기된 옛 변수, 남아 있으면 지움

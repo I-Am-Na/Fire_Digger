@@ -31,6 +31,7 @@ setup(
             'fake_camera_node = ember_vision.fake_camera_node:main',
             'eval_node = ember_vision.eval_node:main',
             'dataset_recorder_node = ember_vision.dataset_recorder_node:main',
+            'vision_spec_adapter_node = ember_vision.vision_spec_adapter_node:main',
         ],
     },
 )

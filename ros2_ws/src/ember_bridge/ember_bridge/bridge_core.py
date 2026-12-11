@@ -1,0 +1,338 @@
+"""api_bridge_node의 ROS 비의존 핵심 변환·직렬화·업로드 로직.
+
+docs/INTERFACE_SPEC.md(2.3, 4.1~4.3절) 계약에 따라 ROS JSON ↔ FastAPI /ws/ros Envelope
+변환, Quaternion→Yaw 변환, 확정 열원 스냅샷 멀티파트 업로드(POST /api/embers)를 수행한다.
+
+설계 의도:
+- rclpy 의존성을 분리해 ROS 2가 없는 개인 PC에서도 pytest로 변환 로직과 백엔드 업로드를 독립 검증한다.
+"""
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timezone
+import json
+import logging
+import math
+from pathlib import Path
+from typing import Any
+
+logger = logging.getLogger('ember_bridge.core')
+
+VALID_FSM_STATES = {'IDLE', 'PATROL', 'APPROACH', 'EXCAVATE', 'VERIFY'}
+VALID_END_REASONS = {'COMPLETED', 'STOPPED', 'FAILED'}
+VALID_ALGORITHMS = {'opencv', 'yolo'}
+
+
+def utc_now_iso() -> str:
+    """UTC 기준 ISO 8601 밀리초 타임스탬프를 반환한다."""
+    return datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%f')[:-3] + 'Z'
+
+
+def derive_ws_url(http_url: str, explicit_ws_url: str = '') -> str:
+    """backend_http_url에서 /ws/ros WebSocket URL을 유도한다."""
+    if explicit_ws_url and explicit_ws_url.strip():
+        return explicit_ws_url.strip()
+    base = http_url.strip().rstrip('/')
+    if base.startswith('https://'):
+        ws_base = 'wss://' + base[len('https://'):]
+    elif base.startswith('http://'):
+        ws_base = 'ws://' + base[len('http://'):]
+    else:
+        ws_base = 'ws://' + base
+    return f'{ws_base}/ws/ros'
+
+
+def build_ws_envelope(
+    event_type: str,
+    payload: dict[str, Any],
+    timestamp: str | None = None,
+) -> dict[str, Any]:
+    """INTERFACE_SPEC 4.2절 표준 WebSocket Envelope을 생성한다."""
+    return {
+        'type': event_type,
+        'timestamp': timestamp or utc_now_iso(),
+        'payload': payload,
+    }
+
+
+def quaternion_to_yaw(x: float, y: float, z: float, w: float) -> float:
+    """ROS 쿼터니언(x, y, z, w)을 [-pi, pi] 범위의 yaw(rad)로 변환한다."""
+    siny_cosp = 2.0 * (w * z + x * y)
+    cosy_cosp = 1.0 - 2.0 * (y * y + z * z)
+    return math.atan2(siny_cosp, cosy_cosp)
+
+
+def format_robot_pose(
+    x: float,
+    y: float,
+    qx: float,
+    qy: float,
+    qz: float,
+    qw: float,
+) -> dict[str, float] | None:
+    """Odometry 위치·자세를 /ws/ros robot_pose 페이로드로 정규화한다."""
+    vals = (float(x), float(y), float(qx), float(qy), float(qz), float(qw))
+    if not all(math.isfinite(v) for v in vals):
+        return None
+    yaw = quaternion_to_yaw(vals[2], vals[3], vals[4], vals[5])
+    if not math.isfinite(yaw):
+        return None
+    return {
+        'x': round(vals[0], 4),
+        'y': round(vals[1], 4),
+        'yaw': round(yaw, 4),
+    }
+
+
+def parse_mission_state_for_ws(raw_json: str) -> dict[str, Any] | None:
+    """/mission/state JSON 문자열을 /ws/ros mission_state 페이로드로 변환한다."""
+    try:
+        data = json.loads(raw_json)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(data, dict):
+        return None
+
+    state = data.get('state')
+    if state not in VALID_FSM_STATES:
+        return None
+
+    mission_id = data.get('mission_id')
+    if mission_id is not None and not isinstance(mission_id, str):
+        mission_id = str(mission_id)
+
+    reason = data.get('reason')
+    if reason not in VALID_END_REASONS:
+        reason = None
+
+    try:
+        current_wp = int(data.get('current_waypoint_index', 0))
+        total_wp = int(data.get('total_waypoints', 0))
+    except (TypeError, ValueError):
+        return None
+
+    return {
+        'mission_id': mission_id,
+        'state': state,
+        'reason': reason,
+        'current_waypoint_index': current_wp,
+        'total_waypoints': total_wp,
+    }
+
+
+def parse_algorithm_status_for_ws(raw_json: str) -> dict[str, Any] | None:
+    """/vision/algorithm_status JSON을 /ws/ros algorithm_changed 페이로드로 변환한다."""
+    try:
+        data = json.loads(raw_json)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    algo = data.get('algorithm')
+    if algo not in VALID_ALGORITHMS:
+        return None
+    return {
+        'algorithm': algo,
+        'ready': bool(data.get('ready', True)),
+        'message': str(data.get('message', '')),
+    }
+
+
+def classify_ember_detected(raw_json: str) -> tuple[str, dict[str, Any] | None]:
+    """/ember/detected JSON을 해석해 ('suspect'|'confirmed'|'ignore', payload)를 반환한다."""
+    try:
+        data = json.loads(raw_json)
+    except json.JSONDecodeError:
+        return 'ignore', None
+    if not isinstance(data, dict):
+        return 'ignore', None
+
+    stage = data.get('stage')
+    mission_id = data.get('mission_id')
+    if not isinstance(mission_id, str) or not mission_id:
+        return 'ignore', None
+
+    try:
+        x = float(data['x'])
+        y = float(data['y'])
+        z = float(data['z'])
+        max_temp_c = float(data['max_temp_c'])
+        confidence = float(data.get('confidence', 1.0))
+    except (KeyError, TypeError, ValueError):
+        return 'ignore', None
+
+    if not all(math.isfinite(v) for v in (x, y, z, max_temp_c, confidence)):
+        return 'ignore', None
+
+    if stage == 'suspect':
+        return 'suspect', {
+            'mission_id': mission_id,
+            'x': x,
+            'y': y,
+            'z': z,
+            'max_temp_c': max_temp_c,
+            'confidence': confidence,
+        }
+
+    if stage == 'confirmed':
+        rgb_path = data.get('rgb_path')
+        thermal_path = data.get('thermal_path')
+        if not isinstance(rgb_path, str) or not rgb_path or not isinstance(thermal_path, str) or not thermal_path:
+            return 'ignore', None
+
+        algo = data.get('algorithm', 'opencv')
+        if algo not in VALID_ALGORITHMS:
+            algo = 'opencv'
+
+        return 'confirmed', {
+            'mission_id': mission_id,
+            'x': x,
+            'y': y,
+            'z': z,
+            'max_temp_c': max_temp_c,
+            'confidence': confidence,
+            'algorithm': algo,
+            'detected_at': data.get('detected_at') or utc_now_iso(),
+            'rgb_path': rgb_path,
+            'thermal_path': thermal_path,
+            'before_rgb_path': data.get('before_rgb_path'),
+            'before_thermal_path': data.get('before_thermal_path'),
+        }
+
+    return 'ignore', None
+
+
+def translate_ws_to_ros(envelope: dict[str, Any]) -> tuple[str, str] | None:
+    """Backend → PC B (/ws/ros) 이벤트를 (대상 ROS 토픽 키, JSON 문자열)로 변환한다.
+
+    반환 토픽 키: 'mission_command' | 'set_algorithm'
+    """
+    if not isinstance(envelope, dict):
+        return None
+    event_type = envelope.get('type')
+    payload = envelope.get('payload')
+    if not isinstance(event_type, str) or not isinstance(payload, dict):
+        return None
+
+    if event_type == 'mission_start':
+        mission_id = payload.get('mission_id')
+        waypoints = payload.get('waypoints')
+        if not isinstance(mission_id, str) or not mission_id or not isinstance(waypoints, list):
+            return None
+        normalized_wps = []
+        for wp in waypoints:
+            if not isinstance(wp, dict) or 'x' not in wp or 'y' not in wp:
+                return None
+            yaw_val = wp.get('yaw')
+            normalized_wps.append({
+                'x': float(wp['x']),
+                'y': float(wp['y']),
+                'yaw': None if yaw_val is None else float(yaw_val),
+            })
+        cmd = {
+            'mission_id': mission_id,
+            'command': 'START',
+            'waypoints': normalized_wps,
+        }
+        return 'mission_command', json.dumps(cmd, ensure_ascii=False)
+
+    if event_type == 'mission_stop':
+        mission_id = payload.get('mission_id')
+        if not isinstance(mission_id, str) or not mission_id:
+            return None
+        cmd = {
+            'mission_id': mission_id,
+            'command': 'STOP',
+            'waypoints': [],
+        }
+        return 'mission_command', json.dumps(cmd, ensure_ascii=False)
+
+    if event_type == 'set_algorithm':
+        algo = payload.get('algorithm')
+        if algo not in VALID_ALGORITHMS:
+            return None
+        return 'set_algorithm', json.dumps({'algorithm': algo}, ensure_ascii=False)
+
+    return None
+
+
+async def upload_confirmed_ember(
+    http_base_url: str,
+    spec: dict[str, Any],
+    *,
+    timeout_sec: float = 10.0,
+    retries: int = 3,
+    client: Any = None,
+) -> tuple[bool, dict[str, Any] | str]:
+    """확정 열원 메타데이터와 로컬 JPEG 스냅샷을 POST /api/embers로 업로드한다."""
+    import httpx
+
+    rgb_file = Path(spec['rgb_path'])
+    thermal_file = Path(spec['thermal_path'])
+    if not rgb_file.is_file() or not thermal_file.is_file():
+        return False, f'Snapshot file missing: rgb={rgb_file.is_file()}, thermal={thermal_file.is_file()}'
+
+    rgb_bytes = rgb_file.read_bytes()
+    thermal_bytes = thermal_file.read_bytes()
+
+    before_rgb_bytes: bytes | None = None
+    before_thermal_bytes: bytes | None = None
+    if spec.get('before_rgb_path'):
+        p = Path(spec['before_rgb_path'])
+        if p.is_file():
+            before_rgb_bytes = p.read_bytes()
+    if spec.get('before_thermal_path'):
+        p = Path(spec['before_thermal_path'])
+        if p.is_file():
+            before_thermal_bytes = p.read_bytes()
+
+    form_data = {
+        'mission_id': str(spec['mission_id']),
+        'x': str(spec['x']),
+        'y': str(spec['y']),
+        'z': str(spec['z']),
+        'max_temp_c': str(spec['max_temp_c']),
+        'confidence': str(spec['confidence']),
+        'algorithm': str(spec['algorithm']),
+        'detected_at': str(spec['detected_at']),
+    }
+
+    files: dict[str, tuple[str, bytes, str]] = {
+        'rgb_file': (rgb_file.name, rgb_bytes, 'image/jpeg'),
+        'thermal_file': (thermal_file.name, thermal_bytes, 'image/jpeg'),
+    }
+    if before_rgb_bytes is not None:
+        files['before_rgb_file'] = (Path(spec['before_rgb_path']).name, before_rgb_bytes, 'image/jpeg')
+    if before_thermal_bytes is not None:
+        files['before_thermal_file'] = (
+            Path(spec['before_thermal_path']).name,
+            before_thermal_bytes,
+            'image/jpeg',
+        )
+
+    url = f"{http_base_url.rstrip('/')}/api/embers"
+    attempts = max(1, int(retries))
+    last_err = ''
+
+    owns_client = client is None
+    http_client = client or httpx.AsyncClient(timeout=timeout_sec)
+    try:
+        for attempt in range(1, attempts + 1):
+            try:
+                resp = await http_client.post(url, data=form_data, files=files)
+                if resp.status_code == 201:
+                    return True, resp.json()
+                last_err = f'HTTP {resp.status_code}: {resp.text}'
+                # 4xx 클라이언트 오류(404 mission 없음, 422 검증 실패)는 재시도하지 않음
+                if 400 <= resp.status_code < 500:
+                    return False, last_err
+            except Exception as exc:  # noqa: BLE001
+                last_err = str(exc)
+
+            if attempt < attempts:
+                await asyncio.sleep(min(2.0 * attempt, 5.0))
+    finally:
+        if owns_client:
+            await http_client.aclose()
+
+    return False, last_err

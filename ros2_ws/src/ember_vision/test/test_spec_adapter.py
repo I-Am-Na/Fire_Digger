@@ -1,0 +1,85 @@
+"""ember_vision ↔ INTERFACE_SPEC.md 경계 어댑터 및 시맨틱 라벨 별칭 단위 테스트.
+
+thermal_model의 exposed_ember/buried_ember_zone 별칭과 vision_spec_adapter_node의
+PATROL 게이팅, 신규 mission_id 캐시 초기화, /ember/detected 스키마, 알고리즘 매핑을 검증한다.
+"""
+from ember_vision.thermal_model import ThermalParams, ThermalSimulator
+from ember_vision.vision_spec_adapter_node import SpecAdapterCore
+
+
+def test_thermal_model_spec_label_aliases():
+    sim = ThermalSimulator(ThermalParams())
+    exposed_rule = sim.rule_for('exposed_ember')
+    assert exposed_rule.kind == 'exposed'
+    assert exposed_rule.delta_k == sim.p.exposed_delta_k
+
+    buried_rule = sim.rule_for('buried_ember_zone')
+    assert buried_rule.kind == 'buried'
+    assert buried_rule.delta_k > 0.0
+
+    sim.p.dug_all = True
+    assert sim.rule_for('buried_ember_zone').kind == 'exposed'
+
+
+def test_spec_adapter_patrol_gating_and_mission_reset():
+    core = SpecAdapterCore(merge_radius_m=0.5, require_patrol=True)
+    suspects = {
+        'frame_id': 'map',
+        'suspects': [
+            {'id': 1, 'state': 'suspect', 'position': [2.0, -1.0, 0.1], 'hits': 4, 'max_dt_k': 150.0, 'last_peak_c': 165.0},
+        ],
+    }
+
+    # IDLE 상태에서는 보고하지 않음
+    assert core.collect_new_suspects(suspects) == []
+
+    # PATROL 진입 시 1회 보고
+    assert core.on_mission_state({'mission_id': 'm_001', 'state': 'PATROL'}) is True
+    fresh = core.collect_new_suspects(suspects)
+    assert len(fresh) == 1
+    payload = core.build_detected_payload(fresh[0], '/tmp/a_rgb.jpg', '/tmp/a_thermal.jpg')
+    core.mark_reported(fresh[0])
+
+    expected_keys = {
+        'mission_id', 'stage', 'x', 'y', 'z', 'max_temp_c', 'confidence',
+        'algorithm', 'rgb_path', 'thermal_path', 'before_rgb_path',
+        'before_thermal_path', 'detected_at',
+    }
+    assert set(payload.keys()) == expected_keys
+    assert payload['mission_id'] == 'm_001'
+    assert payload['stage'] == 'confirmed'
+    assert payload['algorithm'] == 'opencv'
+    assert 0.0 <= payload['confidence'] <= 1.0
+
+    # 동일 미션 내 중복 보고 차단 (동일 ID 및 근접 좌표)
+    assert core.collect_new_suspects(suspects) == []
+    near_dup = {
+        'frame_id': 'map',
+        'suspects': [
+            {'id': 2, 'state': 'suspect', 'position': [2.1, -1.0, 0.1], 'hits': 4, 'max_dt_k': 150.0, 'last_peak_c': 165.0},
+        ],
+    }
+    assert core.collect_new_suspects(near_dup) == []
+
+    # 신규 mission_id 진입 시 캐시 초기화 → 재보고 허용
+    assert core.on_mission_state({'mission_id': 'm_002', 'state': 'PATROL'}) is True
+    assert len(core.collect_new_suspects(suspects)) == 1
+
+
+def test_spec_adapter_algorithm_mapping():
+    core = SpecAdapterCore()
+    ok, internal, status = core.set_algorithm('{"algorithm": "yolo"}')
+    assert ok is True
+    assert internal == 'yolo'
+    assert status['algorithm'] == 'yolo'
+    assert status['ready'] is True
+
+    ok, internal, status = core.set_algorithm('{"algorithm": "opencv"}')
+    assert ok is True
+    assert internal == 'threshold'
+    assert status['algorithm'] == 'opencv'
+
+    ok, internal, status = core.set_algorithm('{"algorithm": "unknown"}')
+    assert ok is False
+    assert internal is None
+    assert status['ready'] is False
