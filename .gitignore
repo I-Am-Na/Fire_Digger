@@ -1,6 +1,6 @@
 # ==============================================================================
 # Fire_Digger .gitignore
-# Stack: Isaac Sim / ROS 2 Jazzy / OpenCV & YOLO / FastAPI + SQLite / Next.js
+# Stack: Isaac Sim / ROS 2 Jazzy / OpenCV & YOLO / FastAPI + SQLite / React (Vite)
 # ==============================================================================
 
 # ------------------------------------------------------------------------------
@@ -102,10 +102,11 @@ htmlcov/
 web/backend/data/
 web/backend/storage/
 web/backend/snapshots/
+web/backend/static/snapshots/
 web/backend/uploads/
 
 # ------------------------------------------------------------------------------
-# 8. Next.js / Node.js (Frontend)
+# 8. React (Vite) / Node.js (Frontend)
 # ------------------------------------------------------------------------------
 node_modules/
 .next/

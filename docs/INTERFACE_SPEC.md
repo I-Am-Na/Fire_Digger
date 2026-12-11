@@ -17,7 +17,7 @@
 | **ROS Domain ID** | `ROS_DOMAIN_ID=42` | 유선 LAN 내 PC A ↔ PC B 동일 값 필수 |
 | **시뮬레이션 시간** | `use_sim_time:=true` | PC B 전 노드(Nav2 포함) 필수 적용 |
 | **FastAPI Backend** | `http://<WEB_IP>:8000` / `ws://<WEB_IP>:8000` | 개인 PC |
-| **Next.js Frontend** | `http://<WEB_IP>:3000` | 개인 PC |
+| **React (Vite) Frontend** | `http://<WEB_IP>:5173` | 개인 PC |
 | **MJPEG Server** | `http://<PC_B_IP>:8080` | PC B (`web_video_server`) |
 
 ### 0.2 좌표계 및 TF 트리 규약 (REP-103 / REP-105)
@@ -62,7 +62,7 @@ map  ──(static identity: 0 0 0 0 0 0)──▶  odom  ──(Isaac Sim GT)�
 2. **PC B 내부 가공·제어 토픽:** `/camera/thermal_fake`, `/ember/detected`, `/mission/*`, `/vision/*`는 **`RELIABLE`** 통일.
 3. **`web_video_server`의 `/camera/rgb` QoS 불일치 방지 규약:**
    - `/camera/rgb`는 `BEST_EFFORT`로 수신되므로, `web_video_server`가 기본 `RELIABLE` 구독 시 영상이 나오지 않을 수 있습니다.
-   - **표준 대응:** PC B 통합 Launch에서 `web_video_server`가 `BEST_EFFORT` 구독을 지원하도록 설정(또는 쿼리 `&qos_profile=sensor_data`)합니다. 만약 설치된 `web_video_server` 빌드에서 `BEST_EFFORT` 구독이 실패할 경우, PC B에서 `topic_tools relay`로 `/camera/rgb`를 `RELIABLE` QoS의 `/camera/rgb_reliable`로 릴레이하고 프론트엔드 환경변수(`NEXT_PUBLIC_RGB_STREAM_TOPIC`)만 전환합니다.
+   - **표준 대응:** PC B 통합 Launch에서 `web_video_server`가 `BEST_EFFORT` 구독을 지원하도록 설정(또는 쿼리 `&qos_profile=sensor_data`)합니다. 만약 설치된 `web_video_server` 빌드에서 `BEST_EFFORT` 구독이 실패할 경우, PC B에서 `topic_tools relay`로 `/camera/rgb`를 `RELIABLE` QoS의 `/camera/rgb_reliable`로 릴레이하고 프론트엔드 환경변수(`VITE_RGB_STREAM_TOPIC`)만 전환합니다.
 
 ---
 
@@ -172,7 +172,7 @@ float32 progress                    # 0.0 ~ 1.0
 - **동작 규약:**
   - `hotspot_detector_node`는 `/mission/state`를 구독하여 `state == "PATROL"`일 때만 자동 탐지를 수행하며, **새로운 `mission_id`로 미션이 시작되면 내부 중복 제거 좌표 캐시를 초기화**합니다.
   - 1차 MVP: 지상 노출 고열 탐지 시 `stage: "confirmed"`로 즉시 발행 (`before_*_path`는 `null`).
-  - 2차 고도화: 순찰 중 의심 구역 탐지 시 `stage: "suspect"` 발행 → `mission_manager`가 접근·굴착 후 `/vision/capture_verify` 호출 → 재검증 확정 시 `detector`가 `stage: "confirmed"` (`before_*_path`, `after_*_path` 포함)로 발행.
+  - 2차 고도화: 순찰 중 의심 구역 탐지 시 `stage: "suspect"` 발행 → `mission_manager`가 접근·굴착 후 `/vision/capture_verify` 호출 → 재검증 확정 시 `detector`가 `stage: "confirmed"` (`before_rgb_path`/`before_thermal_path` 및 확정 `rgb_path`/`thermal_path` 포함)로 발행.
   - `rgb_path` / `thermal_path`는 PC B 로컬 임시 디렉터리(`/tmp/fire_digger_snapshots/...`) 절대 경로이며, `api_bridge_node`가 이 파일을 읽어 Backend로 멀티파트 업로드합니다.
 
 ```json
@@ -254,7 +254,7 @@ float32 progress                    # 0.0 ~ 1.0
 
 - **흐름 규약 (역할 분리):**
   1. `APPROACH` 완료 직후(굴착 전): `mission_manager`가 `mode="BEFORE_EXCAVATE"`로 호출 → `detector`가 현재 RGB/열화상 스냅샷을 `before_*_path`로 저장하고 응답.
-  2. `EXCAVATE` 완료 직후(`VERIFY`): `mission_manager`가 `mode="AFTER_EXCAVATE"`로 호출 → `detector`가 노출 고열 재검증 + `after` 스냅샷 저장 → **`verified == true`이면 `detector`가 직전 `before_*_path`와 `after` 경로를 묶어 `/ember/detected` (`stage: "confirmed"`) 토픽으로 발행**합니다.
+  2. `EXCAVATE` 완료 직후(`VERIFY`): `mission_manager`가 `mode="AFTER_EXCAVATE"`로 호출 → `detector`가 노출 고열 재검증 + 굴착 후 스냅샷 저장 → **`verified == true`이면 `detector`가 직전 `before_rgb_path`/`before_thermal_path`와 굴착 후 `rgb_path`/`thermal_path`를 묶어 `/ember/detected` (`stage: "confirmed"`) 토픽으로 발행**합니다.
   3. 이를 통해 `api_bridge_node`는 1차/2차 구분 없이 `/ember/detected` 구독만으로 Backend 업로드를 일원화합니다.
 
 ```ros2
@@ -442,6 +442,7 @@ string message                      # 상세 로그 또는 실패 사유
     "ros_connected": true,
     "active_mission_id": "m_20261210_214500_a1b2",
     "fsm_state": "PATROL",
+    "current_waypoint_index": 1,
     "algorithm": "opencv",
     "algorithm_ready": true,
     "robot_pose": { "x": 4.12, "y": 1.85, "yaw": 0.42 },
@@ -586,6 +587,8 @@ string message                      # 상세 로그 또는 실패 사유
 | 2차 | `suspect_detected` | `{ "mission_id": string, "x": float, "y": float, "z": float, "max_temp_c": float, "confidence": float }` |
 | 2차 | `algorithm_changed` | `{ "algorithm": VisionAlgorithm, "ready": bool, "message": string }` |
 
+- *(2차 UI 규약)* 프론트엔드는 `ember_confirmed` 수신 또는 `mission_state`가 `"PATROL"` / `"IDLE"`로 복귀 시 현재 표시 중인 임시 의심 마커(`suspect_detected`)를 해제합니다.
+
 ---
 
 ## 6. 개인 PC 내부 (FastAPI Backend ↔ DB & Storage)
@@ -694,6 +697,7 @@ export interface SystemStatus {
   ros_connected: boolean;
   active_mission_id: string | null;
   fsm_state: MissionState;
+  current_waypoint_index: number;
   algorithm: VisionAlgorithm;
   algorithm_ready: boolean;
   robot_pose: RobotPose | null;
