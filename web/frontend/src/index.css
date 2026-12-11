@@ -1,0 +1,33 @@
+/**
+ * Fire_Digger 전역 스타일시트 (Tailwind CSS 엔트리 및 다크 스크롤바 커스텀).
+ * 관제 대시보드 레이아웃의 일관된 다크 테마와 가독성을 제공한다.
+ */
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: #0f172a;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #334155;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #475569;
+}

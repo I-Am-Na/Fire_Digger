@@ -1,0 +1,572 @@
+/**
+ * Fire_Digger 1차 MVP 관제 대시보드 최상위 애플리케이션 컴포넌트 (App).
+ * 초기 상태 복구(GET /api/system/status, /api/map, /api/missions), /ws/client 실시간 동기화,
+ * 미션 생성/중지 제어 및 2D 맵·듀얼 MJPEG·열원 로그·미션 이력 레이아웃을 통합한다.
+ */
+
+import { AlertCircle, Terminal, X } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  ApiError,
+  createMission,
+  getMapMeta,
+  getMissionEmbers,
+  getMissions,
+  getSystemStatus,
+  stopMission,
+} from "./api/client";
+import { EmberLogPanel } from "./components/EmberLogPanel";
+import { EmberModal } from "./components/EmberModal";
+import { MissionHistoryPanel } from "./components/MissionHistoryPanel";
+import { TopBar } from "./components/TopBar";
+import { TopViewMap } from "./components/TopViewMap";
+import { VideoPanel } from "./components/VideoPanel";
+import { useControlWebSocket } from "./hooks/useControlWebSocket";
+import type {
+  ClientWsMessage,
+  Ember,
+  MapMeta,
+  Mission,
+  MissionState,
+  RobotPose,
+  Waypoint,
+} from "./types/api";
+import type { Point2D } from "./utils/coord";
+
+interface EventLogItem {
+  id: number;
+  time: string;
+  level: "info" | "warn" | "error" | "success";
+  message: string;
+}
+
+const MAX_TRAIL_POINTS = 250;
+const MAX_EVENT_LOGS = 40;
+
+/** 동일 미션의 조회 결과와 WS로 선행 수신된 열원을 ID 기준으로 중복 없이 병합한다. */
+function mergeMissionEmbers(missionId: string, fetched: Ember[], existing: Ember[]): Ember[] {
+  const byId = new Map<number, Ember>();
+  for (const e of fetched) {
+    if (e.mission_id === missionId) byId.set(e.id, e);
+  }
+  for (const e of existing) {
+    if (e.mission_id === missionId) byId.set(e.id, e);
+  }
+  return Array.from(byId.values()).sort((a, b) => b.id - a.id);
+}
+
+export default function App() {
+  const [mapMeta, setMapMeta] = useState<MapMeta | null>(null);
+  const [rosConnected, setRosConnected] = useState(false);
+  const [fsmState, setFsmState] = useState<MissionState>("IDLE");
+  const [activeMissionId, setActiveMissionId] = useState<string | null>(null);
+  const [currentWaypointIndex, setCurrentWaypointIndex] = useState(0);
+  const [totalWaypoints, setTotalWaypoints] = useState(0);
+  const [robotPose, setRobotPose] = useState<RobotPose | null>(null);
+  const [robotTrail, setRobotTrail] = useState<Point2D[]>([]);
+
+  // 실시간 편집/진행 중 웨이포인트 및 열원 목록
+  const [liveWaypoints, setLiveWaypoints] = useState<Waypoint[]>([]);
+  const [liveEmbers, setLiveEmbers] = useState<Ember[]>([]);
+
+  // 미션 이력 및 과거 미션 조회 상태
+  const [missions, setMissions] = useState<Mission[]>([]);
+  const [viewingMission, setViewingMission] = useState<Mission | null>(null);
+  const [viewingEmbers, setViewingEmbers] = useState<Ember[]>([]);
+
+  // UI 상호작용 상태
+  const [selectedEmber, setSelectedEmber] = useState<Ember | null>(null);
+  const [isBusy, setIsBusy] = useState(false);
+  const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<"embers" | "missions" | "events">("embers");
+  const [eventLogs, setEventLogs] = useState<EventLogItem[]>([]);
+
+  const logSeqRef = useRef(1);
+  const activeMissionIdRef = useRef<string | null>(null);
+  activeMissionIdRef.current = activeMissionId;
+
+  // REST 응답 ↔ WS 실시간 이벤트 간 역전 방지용 세대 카운터
+  const wsMissionSeqRef = useRef(0);
+  const wsRosSeqRef = useRef(0);
+  const wsPoseSeqRef = useRef(0);
+  const bootstrapSeqRef = useRef(0);
+  const bootstrapFailedRef = useRef(false);
+  const emberFetchSeqRef = useRef(0);
+  const historyReqSeqRef = useRef(0);
+
+  const appendLog = useCallback((level: EventLogItem["level"], message: string) => {
+    const item: EventLogItem = {
+      id: logSeqRef.current++,
+      time: new Date().toLocaleTimeString("ko-KR"),
+      level,
+      message,
+    };
+    setEventLogs((prev) => [item, ...prev].slice(0, MAX_EVENT_LOGS));
+  }, []);
+
+  const refreshMissions = useCallback(async () => {
+    try {
+      const list = await getMissions(30, 0);
+      setMissions(list);
+    } catch (err) {
+      const msg = err instanceof ApiError ? err.detail : "미션 이력 조회에 실패했습니다.";
+      setErrorBanner(msg);
+    }
+  }, []);
+
+  // 다른 탭/클라이언트에서 시작된 활성 미션의 경로·열원을 동기화한다.
+  const syncActiveMissionData = useCallback(async (missionId: string) => {
+    const fetchSeq = ++emberFetchSeqRef.current;
+    try {
+      const [status, fetchedEmbers] = await Promise.all([
+        getSystemStatus(),
+        getMissionEmbers(missionId),
+      ]);
+      if (fetchSeq !== emberFetchSeqRef.current || activeMissionIdRef.current !== missionId) {
+        return;
+      }
+      if (status.active_mission_id === missionId) {
+        setLiveWaypoints(status.active_waypoints);
+        setTotalWaypoints(status.active_waypoints.length);
+      }
+      setLiveEmbers((prev) => mergeMissionEmbers(missionId, fetchedEmbers, prev));
+    } catch {
+      // 일시적 조회 실패는 다음 이벤트나 수동 새로고침에서 복구
+    }
+  }, []);
+
+  // 초기 부트스트랩 및 새로고침/재연결 상태 복구
+  const bootstrapState = useCallback(async () => {
+    const bootSeq = ++bootstrapSeqRef.current;
+    const startMissionSeq = wsMissionSeqRef.current;
+    const startRosSeq = wsRosSeqRef.current;
+    const startPoseSeq = wsPoseSeqRef.current;
+
+    try {
+      const [status, meta, missionList] = await Promise.all([
+        getSystemStatus(),
+        getMapMeta(),
+        getMissions(30, 0),
+      ]);
+
+      if (bootSeq !== bootstrapSeqRef.current) return;
+
+      bootstrapFailedRef.current = false;
+      setMapMeta(meta);
+      setMissions(missionList);
+
+      if (wsRosSeqRef.current === startRosSeq) {
+        setRosConnected(status.ros_connected);
+      }
+      if (wsPoseSeqRef.current === startPoseSeq) {
+        setRobotPose(status.robot_pose);
+      }
+
+      // 부트스트랩 도중 최신 WS mission_state가 도착했다면 이전 스냅샷으로 덮어쓰지 않음
+      if (wsMissionSeqRef.current === startMissionSeq) {
+        setFsmState(status.fsm_state);
+        activeMissionIdRef.current = status.active_mission_id;
+        setActiveMissionId(status.active_mission_id);
+        setCurrentWaypointIndex(status.current_waypoint_index);
+
+        if (status.active_mission_id) {
+          const targetMissionId = status.active_mission_id;
+          const fetchSeq = ++emberFetchSeqRef.current;
+          setLiveWaypoints(status.active_waypoints);
+          setTotalWaypoints(status.active_waypoints.length);
+
+          const activeEmbers = await getMissionEmbers(targetMissionId);
+          if (
+            bootSeq === bootstrapSeqRef.current &&
+            fetchSeq === emberFetchSeqRef.current &&
+            activeMissionIdRef.current === targetMissionId
+          ) {
+            setLiveEmbers((prev) => mergeMissionEmbers(targetMissionId, activeEmbers, prev));
+            appendLog(
+              "info",
+              `진행 중 미션(${targetMissionId}) 상태를 복구했습니다 (열원 ${activeEmbers.length}건).`
+            );
+          }
+        } else {
+          setTotalWaypoints(0);
+        }
+      }
+
+      setErrorBanner(null);
+    } catch (err) {
+      if (bootSeq !== bootstrapSeqRef.current) return;
+      bootstrapFailedRef.current = true;
+      const msg =
+        err instanceof ApiError
+          ? err.detail
+          : "백엔드 서버(포트 8000)에 연결할 수 없습니다.";
+      setErrorBanner(msg);
+      appendLog("error", msg);
+    }
+  }, [appendLog]);
+
+  useEffect(() => {
+    void bootstrapState();
+  }, [bootstrapState]);
+
+  // WebSocket 실시간 메시지 처리
+  const handleWsMessage = useCallback(
+    (msg: ClientWsMessage) => {
+      switch (msg.type) {
+        case "ros_status": {
+          wsRosSeqRef.current += 1;
+          setRosConnected(msg.payload.ros_connected);
+          appendLog(
+            msg.payload.ros_connected ? "success" : "warn",
+            msg.payload.ros_connected
+              ? "ROS 2 브리지가 연결되었습니다."
+              : "ROS 2 브리지 연결이 해제되었습니다."
+          );
+          break;
+        }
+        case "robot_pose": {
+          wsPoseSeqRef.current += 1;
+          const pose = msg.payload;
+          setRobotPose(pose);
+          setRobotTrail((prev) => {
+            const last = prev[prev.length - 1];
+            if (last && Math.hypot(last.x - pose.x, last.y - pose.y) < 0.08) {
+              return prev;
+            }
+            return [...prev, { x: pose.x, y: pose.y }].slice(-MAX_TRAIL_POINTS);
+          });
+          break;
+        }
+        case "mission_state": {
+          wsMissionSeqRef.current += 1;
+          const { mission_id, state, reason, current_waypoint_index, total_waypoints } =
+            msg.payload;
+          setFsmState(state);
+          setCurrentWaypointIndex(current_waypoint_index);
+          setTotalWaypoints(total_waypoints);
+
+          if (state === "IDLE") {
+            activeMissionIdRef.current = null;
+            setActiveMissionId(null);
+            if (reason) {
+              appendLog(
+                reason === "COMPLETED" ? "success" : reason === "FAILED" ? "error" : "warn",
+                `미션 ${mission_id ?? ""} 종료 (${reason}).`
+              );
+              void refreshMissions();
+            }
+          } else if (mission_id) {
+            const isNewMission = activeMissionIdRef.current !== mission_id;
+            activeMissionIdRef.current = mission_id;
+            setActiveMissionId(mission_id);
+            if (isNewMission) {
+              setLiveEmbers((prev) => prev.filter((e) => e.mission_id === mission_id));
+              void syncActiveMissionData(mission_id);
+            }
+          }
+          break;
+        }
+        case "ember_confirmed": {
+          const ember = msg.payload;
+          setLiveEmbers((prev) => {
+            if (prev.some((e) => e.id === ember.id)) return prev;
+            return [ember, ...prev];
+          });
+          appendLog(
+            "warn",
+            `확정 열원 #${ember.id} 탐지 (${ember.max_temp_c.toFixed(1)}°C @ ${ember.x.toFixed(1)}, ${ember.y.toFixed(1)}m)`
+          );
+          void refreshMissions();
+          break;
+        }
+        default:
+          break;
+      }
+    },
+    [appendLog, refreshMissions, syncActiveMissionData]
+  );
+
+  const wsState = useControlWebSocket({
+    onMessage: handleWsMessage,
+    onConnect: (isReconnect) => {
+      if (isReconnect) {
+        appendLog("info", "WebSocket 재연결 완료 — 시스템 상태를 재동기화합니다.");
+        void bootstrapState();
+      } else if (bootstrapFailedRef.current) {
+        appendLog("info", "백엔드 연결 복구 — 초기 상태를 재동기화합니다.");
+        void bootstrapState();
+      }
+    },
+  });
+
+  // 웨이포인트 편집 핸들러
+  const handleAddWaypoint = (wp: Waypoint) => {
+    setLiveWaypoints((prev) => [...prev, wp]);
+  };
+
+  const handleUndoWaypoint = () => {
+    setLiveWaypoints((prev) => prev.slice(0, -1));
+  };
+
+  const handleClearWaypoints = () => {
+    setLiveWaypoints([]);
+  };
+
+  // 미션 시작 (POST /api/missions)
+  const handleStartMission = async () => {
+    if (liveWaypoints.length === 0) {
+      setErrorBanner("순찰할 웨이포인트를 맵에서 1개 이상 클릭해 지정하세요.");
+      return;
+    }
+    historyReqSeqRef.current += 1;
+    const missionSeqBeforeCreate = wsMissionSeqRef.current;
+    const waypointsSnapshot = [...liveWaypoints];
+
+    setIsBusy(true);
+    setErrorBanner(null);
+    try {
+      const created = await createMission(waypointsSnapshot);
+
+      // 응답 대기 중 이미 수신한 새 미션의 열원은 보존하고 이전 미션 열원만 정리
+      setLiveEmbers((prev) => prev.filter((e) => e.mission_id === created.id));
+      setViewingMission(null);
+      setViewingEmbers([]);
+      setRobotTrail(robotPose ? [{ x: robotPose.x, y: robotPose.y }] : []);
+
+      // 생성 응답보다 최신인 WS mission_state(예: 빠른 COMPLETED)가 없었다면 초기 상태 적용
+      if (wsMissionSeqRef.current === missionSeqBeforeCreate) {
+        activeMissionIdRef.current = created.id;
+        setActiveMissionId(created.id);
+        setFsmState("PATROL");
+        setCurrentWaypointIndex(0);
+        setTotalWaypoints(created.waypoints.length);
+      }
+
+      appendLog(
+        "success",
+        `미션 ${created.id} 순찰 시작 (웨이포인트 ${created.waypoints.length}개).`
+      );
+      void refreshMissions();
+    } catch (err) {
+      const msg = err instanceof ApiError ? err.detail : "미션 생성에 실패했습니다.";
+      setErrorBanner(msg);
+      appendLog("error", `미션 시작 실패: ${msg}`);
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  // 미션 긴급 정지 (POST /api/missions/{id}/stop)
+  const handleStopMission = async () => {
+    if (!activeMissionId) return;
+    setIsBusy(true);
+    setErrorBanner(null);
+    try {
+      await stopMission(activeMissionId);
+      appendLog("warn", `미션 ${activeMissionId} 긴급 정지를 요청했습니다.`);
+    } catch (err) {
+      const msg = err instanceof ApiError ? err.detail : "미션 정지 요청에 실패했습니다.";
+      setErrorBanner(msg);
+      appendLog("error", `미션 정지 실패: ${msg}`);
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  // 과거 미션 선택 → 해당 미션의 웨이포인트 & 열원 로드 (마지막 선택만 반영)
+  const handleSelectMission = async (mission: Mission) => {
+    const reqSeq = ++historyReqSeqRef.current;
+    if (mission.id === activeMissionIdRef.current) {
+      setViewingMission(null);
+      setViewingEmbers([]);
+      setActiveTab("embers");
+      return;
+    }
+    try {
+      const embers = await getMissionEmbers(mission.id);
+      if (reqSeq !== historyReqSeqRef.current) return;
+      setViewingMission(mission);
+      setViewingEmbers(embers);
+      setActiveTab("embers");
+      setErrorBanner(null);
+    } catch (err) {
+      if (reqSeq !== historyReqSeqRef.current) return;
+      const msg =
+        err instanceof ApiError ? err.detail : "선택한 미션의 열원 목록을 불러올 수 없습니다.";
+      setErrorBanner(msg);
+    }
+  };
+
+  const handleReturnLive = () => {
+    historyReqSeqRef.current += 1;
+    setViewingMission(null);
+    setViewingEmbers([]);
+  };
+
+  const isHistoryMode = viewingMission !== null && viewingMission.id !== activeMissionId;
+  const displayedWaypoints = isHistoryMode ? viewingMission.waypoints : liveWaypoints;
+  const displayedEmbers = isHistoryMode ? viewingEmbers : liveEmbers;
+  const displayedMissionId = isHistoryMode ? viewingMission.id : activeMissionId;
+
+  return (
+    <div className="flex min-h-screen flex-col bg-slate-950 text-slate-100">
+      <TopBar
+        wsState={wsState}
+        rosConnected={rosConnected}
+        fsmState={fsmState}
+        activeMissionId={activeMissionId}
+        currentWaypointIndex={currentWaypointIndex}
+        totalWaypoints={totalWaypoints}
+        robotPose={robotPose}
+      />
+
+      {/* 에러 알림 배너 */}
+      {errorBanner && (
+        <div className="flex items-center justify-between gap-2 border-b border-rose-500/30 bg-rose-500/15 px-4 py-2 text-xs text-rose-200">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="h-4 w-4 shrink-0 text-rose-400" />
+            <span>{errorBanner}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setErrorBanner(null)}
+            className="rounded p-0.5 text-rose-300 hover:bg-rose-500/20"
+            aria-label="오류 닫기"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+
+      {/* 메인 관제 그리드 (좌: 2D 맵 / 우: 듀얼 MJPEG + 로그·이력 탭) */}
+      <main className="mx-auto grid w-full max-w-[1680px] flex-1 grid-cols-1 gap-3 p-3 lg:grid-cols-12">
+        {/* 좌측 7컬럼: 2D 탑뷰 관제 맵 */}
+        <div className="flex flex-col lg:col-span-7">
+          <TopViewMap
+            mapMeta={mapMeta}
+            rosConnected={rosConnected}
+            fsmState={fsmState}
+            isBusy={isBusy}
+            waypoints={displayedWaypoints}
+            currentWaypointIndex={currentWaypointIndex}
+            robotPose={robotPose}
+            robotTrail={robotTrail}
+            embers={displayedEmbers}
+            viewingMissionId={viewingMission?.id ?? null}
+            activeMissionId={activeMissionId}
+            onAddWaypoint={handleAddWaypoint}
+            onUndoWaypoint={handleUndoWaypoint}
+            onClearWaypoints={handleClearWaypoints}
+            onStartMission={() => void handleStartMission()}
+            onStopMission={() => void handleStopMission()}
+            onReturnLive={handleReturnLive}
+            onSelectEmber={setSelectedEmber}
+          />
+        </div>
+
+        {/* 우측 5컬럼: 듀얼 MJPEG + 열원/이력/시스템 이벤트 패널 */}
+        <div className="flex flex-col gap-3 lg:col-span-5">
+          <VideoPanel />
+
+          {/* 하단 탭 패널 */}
+          <section className="flex min-h-[300px] flex-1 flex-col overflow-hidden rounded-xl border border-slate-800 bg-slate-900/80">
+            <div className="flex border-b border-slate-800 bg-slate-950/50 px-2 pt-2 text-xs font-semibold">
+              <button
+                type="button"
+                onClick={() => setActiveTab("embers")}
+                className={`rounded-t-lg px-3 py-2 transition ${
+                  activeTab === "embers"
+                    ? "border-x border-t border-slate-800 bg-slate-900 text-orange-300"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                열원 로그 ({displayedEmbers.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab("missions")}
+                className={`rounded-t-lg px-3 py-2 transition ${
+                  activeTab === "missions"
+                    ? "border-x border-t border-slate-800 bg-slate-900 text-sky-300"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                미션 이력 ({missions.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab("events")}
+                className={`rounded-t-lg px-3 py-2 transition ${
+                  activeTab === "events"
+                    ? "border-x border-t border-slate-800 bg-slate-900 text-emerald-300"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                시스템 로그 ({eventLogs.length})
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-hidden">
+              {activeTab === "embers" && (
+                <EmberLogPanel
+                  embers={displayedEmbers}
+                  missionId={displayedMissionId}
+                  onSelectEmber={setSelectedEmber}
+                />
+              )}
+              {activeTab === "missions" && (
+                <MissionHistoryPanel
+                  missions={missions}
+                  selectedMissionId={displayedMissionId}
+                  activeMissionId={activeMissionId}
+                  onSelectMission={(m) => void handleSelectMission(m)}
+                  onRefresh={() => void refreshMissions()}
+                />
+              )}
+              {activeTab === "events" && (
+                <div className="flex h-full flex-col">
+                  <div className="flex items-center gap-1.5 border-b border-slate-800 px-3.5 py-2 text-xs font-semibold text-slate-200">
+                    <Terminal className="h-3.5 w-3.5 text-emerald-400" />
+                    <span>실시간 이벤트 로그</span>
+                  </div>
+                  <div className="flex-1 overflow-y-auto p-2.5 font-mono text-[11px]">
+                    {eventLogs.length === 0 ? (
+                      <p className="py-8 text-center text-slate-500">기록된 이벤트가 없습니다.</p>
+                    ) : (
+                      <ul className="space-y-1">
+                        {eventLogs.map((ev) => (
+                          <li
+                            key={ev.id}
+                            className="flex items-start gap-2 rounded bg-slate-950/60 px-2 py-1"
+                          >
+                            <span className="shrink-0 text-slate-500">{ev.time}</span>
+                            <span
+                              className={
+                                ev.level === "error"
+                                  ? "text-rose-400"
+                                  : ev.level === "warn"
+                                    ? "text-amber-300"
+                                    : ev.level === "success"
+                                      ? "text-emerald-300"
+                                      : "text-slate-300"
+                              }
+                            >
+                              {ev.message}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          </section>
+        </div>
+      </main>
+
+      {/* 확정 열원 상세 스냅샷 모달 */}
+      <EmberModal ember={selectedEmber} onClose={() => setSelectedEmber(null)} />
+    </div>
+  );
+}
