@@ -1,0 +1,98 @@
+"""Fire_Digger REST API 및 WebSocket 공통 Pydantic 스키마 정의.
+
+docs/INTERFACE_SPEC.md(0.3, 4.2, 4.3, 5.2, 5.3절)의 Enum·요청·응답 계약을
+FastAPI 라우터와 WS 브로커에서 일관되게 검증하기 위해 사용한다.
+"""
+
+from __future__ import annotations
+
+from typing import Literal, Optional
+
+from pydantic import BaseModel, Field
+
+MissionStatus = Literal["RUNNING", "COMPLETED", "STOPPED", "FAILED"]
+MissionState = Literal["IDLE", "PATROL", "APPROACH", "EXCAVATE", "VERIFY"]
+MissionEndReason = Optional[Literal["COMPLETED", "STOPPED", "FAILED"]]
+VisionAlgorithm = Literal["opencv", "yolo"]
+
+
+class Waypoint(BaseModel):
+    x: float
+    y: float
+    yaw: Optional[float] = None
+
+
+class RobotPose(BaseModel):
+    x: float
+    y: float
+    yaw: float
+
+
+class MapMeta(BaseModel):
+    image_url: str
+    width_px: int
+    height_px: int
+    resolution: float
+    origin_x: float
+    origin_y: float
+
+
+class MissionCreateRequest(BaseModel):
+    waypoints: list[Waypoint] = Field(default_factory=list)
+
+
+class MissionResponse(BaseModel):
+    id: str
+    status: MissionStatus
+    waypoints: list[Waypoint]
+    created_at: str
+    ended_at: Optional[str] = None
+
+
+class MissionListItem(BaseModel):
+    id: str
+    status: MissionStatus
+    waypoints: list[Waypoint]
+    ember_count: int
+    created_at: str
+    ended_at: Optional[str] = None
+
+
+class MissionListResponse(BaseModel):
+    missions: list[MissionListItem]
+
+
+class MissionStopResponse(BaseModel):
+    mission_id: str
+    requested: bool
+
+
+class EmberResponse(BaseModel):
+    id: int
+    mission_id: str
+    x: float
+    y: float
+    z: float
+    max_temp_c: float
+    confidence: float
+    algorithm: VisionAlgorithm
+    rgb_url: str
+    thermal_url: str
+    before_rgb_url: Optional[str] = None
+    before_thermal_url: Optional[str] = None
+    detected_at: str
+
+
+class EmberListResponse(BaseModel):
+    embers: list[EmberResponse]
+
+
+class SystemStatusResponse(BaseModel):
+    ros_connected: bool
+    active_mission_id: Optional[str] = None
+    fsm_state: MissionState = "IDLE"
+    current_waypoint_index: int = 0
+    algorithm: VisionAlgorithm = "opencv"
+    algorithm_ready: bool = True
+    robot_pose: Optional[RobotPose] = None
+    active_waypoints: list[Waypoint] = Field(default_factory=list)
