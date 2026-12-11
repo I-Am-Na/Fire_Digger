@@ -38,7 +38,7 @@
 
 - **GPU PC A (Ubuntu 24.04 / Isaac Sim):** 시뮬레이션 씬, RL 보행, OmniGraph ROS 2 Bridge *(2차: 굴착 Action 서버)*
 - **GPU PC B (Ubuntu 24.04 / ROS 2 Jazzy):** Fast DDS 기반 인식·Nav2 주행·FSM·MJPEG·웹 브리지 *(전 노드 `use_sim_time:=true`)*
-- **개인 PC (OS 무관 / ROS 2 미설치):** FastAPI 백엔드, SQLite DB + 로컬 이미지 저장소, Next.js 프론트엔드
+- **개인 PC (OS 무관 / ROS 2 미설치):** FastAPI 백엔드, SQLite DB + 로컬 이미지 저장소, React (Vite + TS) 프론트엔드
 
 ### 3.2 통신 프로토콜 규격
 
