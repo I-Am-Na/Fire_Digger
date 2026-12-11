@@ -13,7 +13,7 @@
 | :------------------- | :--------------------------------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------- |
 | **지형 및 씬** | 평지 + 나무 장애물 + **지상 노출 고열 라벨**                                             | **산악 험지** + **열원 근처 에셋 온도 라벨 변화** 기반 지중 잔불 (2단계 라벨)                       |
 | **보행 제어**  | 공식 오픈소스 RL 보행 정책 (Unitree Go2 / Spot)                                                | **Isaac Lab PPO 험지 RL 파인튜닝**                                                                        |
-| **주행·회피** | Ground-Truth `/odom`·`/tf` + **Nav2 오픈소스** (`FollowWaypoints`, Local Costmap) | Nav2 순찰 + 의심 지점 정밀 접근(`NavigateToPose`)                                                             |
+| **주행·회피** | Ground-Truth `/odom`·`/tf` + **사방 Depth 국소 회피** (`depth_avoid_nav_node`, `/follow_waypoints`) | Nav2 순찰 + 의심 지점 정밀 접근(`NavigateToPose`) |
 | **잔불 탐지**  | OpenCV 컨투어 기반 노출 고열 탐지 + 3D 좌표 산출                                               | 1차(주변 에셋 온도 변화) → 2차(굴착 후 노출 재검증), **프론트엔드 탐지 알고리즘 동적 전환(OpenCV/YOLO)** |
 | **굴착 동작**  | 생략 *(탐지 및 관제 연동 집중)*                                                              | 본체 전면 갈퀴·블레이드 `/excavate_ember` Action 토양 굴착                                                   |
 | **웹 관제 UI** | 2D 맵 클릭 경로 지정, 로봇 위치·열원 마커, 듀얼 MJPEG 영상, 로그                              | **TSP 최단 경로 / ㄹ자 커버리지 경로 추천**, 알고리즘 전환 UI, **굴착 전/후 스냅샷 비교**           |
@@ -24,8 +24,8 @@
 
 | 장비               | OS / 환경                         | 아키텍처 계층 및 주요 역할                                                                                                                                                                                                                                                                                                |
 | :----------------- | :-------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **GPU PC A** | Ubuntu 24.04Isaac Sim             | • USD 시뮬레이션 씬, 오픈소스 RL 보행 정책 *(2차: 험지 RL, `/excavate_ember` Action)*• OmniGraph ROS 2 Bridge (`/camera/rgb`, `/camera/depth`, `/camera/semantic`, `/camera/camera_info`, `/odom`, `/tf`, `/clock` @ `640×480`, `10~15Hz`, `BEST_EFFORT`)                                      |
-| **GPU PC B** | Ubuntu 24.04ROS 2 Jazzy(Fast DDS) | • `thermal_sim_node` (가상 열화상 생성), `hotspot_detector_node` (탐지 + Depth/TF 3D 좌표·중복 제거)• `depthimage_to_laserscan` + **Nav2** (`FollowWaypoints`, Local Costmap, `use_sim_time:=true`)• `mission_manager_node` (FSM), `web_video_server` (HTTP MJPEG), `api_bridge_node` (WS/REST) |
+| **GPU PC A** | Ubuntu 24.04Isaac Sim             | • USD 시뮬레이션 씬, 오픈소스 RL 보행 정책 *(2차: 험지 RL, `/excavate_ember` Action)*• OmniGraph ROS 2 Bridge (`/camera/rgb`, `/camera/depth`, `/camera/semantic`, `/camera/camera_info`, `/spot/<name>/depth`, `/odom`, `/tf`, `/clock`, `BEST_EFFORT`) |
+| **GPU PC B** | Ubuntu 24.04ROS 2 Jazzy(Fast DDS) | • `thermal_sim_node` (가상 열화상 생성), `hotspot_detector_node` (탐지 + Depth/TF 3D 좌표·중복 제거)• `depth_avoid_nav_node` (사방 Depth 국소 회피 + `/follow_waypoints`, `use_sim_time:=true`) *(2차: Nav2)*• `mission_manager_node` (FSM), `web_video_server` (HTTP MJPEG), `api_bridge_node` (WS/REST) |
 | **개인 PC**  | OS 무관(ROS 2 미설치)             | • **Backend (FastAPI):** REST API, WebSocket 브로커 *(2차: TSP·ㄹ자 경로 추천)*• **DB & Storage:** SQLite DB + 로컬 이미지 저장소 *(외부망 없이 단독 시연)*• **Frontend (React + Vite TS + Tailwind CSS):** 2D 탑뷰 맵 관제 대시보드                                                                 |
 
 <!-- 생성한 아키텍처 다이어그램 경로 연결 -->
@@ -52,7 +52,7 @@
 
 1. **시뮬레이션 시작 (PC A):** 평지·나무 장애물·지상 고열 라벨 스폰 + 오픈소스 RL 보행 초기화
 2. **순찰 경로 지정 및 전송 (개인 PC):** 간단 웹 UI에서 목표 지점 지정 → REST 미션 생성·WS 전송
-3. **Nav2 자율주행 순찰 및 센서 송신 (PC A & B):** Nav2 장애물 회피 주행 + 센서·TF 발행
+3. **자율주행 순찰 및 센서 송신 (PC A & B):** 사방 Depth 국소 회피 주행(`/follow_waypoints` → `/cmd_vel`) + 센서·TF 발행
 4. **지상 고열 열원 감지 및 3D 좌표 산출 (PC B):** OpenCV 가상 열화상 탐지 + Depth·TF World 좌표 변환
 5. **백엔드 전송 및 UI 시각화 (개인 PC):** 열원 3D 좌표·스냅샷 REST 저장 + WS 실시간 맵 마킹
 6. **순찰 계속 및 미션 완료 (개인 PC):** 잔여 웨이포인트 주행 완료 후 `IDLE` 전환
@@ -84,7 +84,7 @@
 | **전원 (공통)** | 문서 · 계약 | 공통 | `docs/` | `INTERFACE_SPEC.md` 동결, 3-PC 유선 LAN·DDS 연동 | 통합 테스트, 트러블슈팅, 예외처리, 시연·발표 |
 | **유성민 (A)** | 시뮬레이션 | GPU 노트북 1 (PC A) | `isaac_sim/` | 오픈소스 RL 보행 구동, 평지·나무·고열 USD 씬, OmniGraph Bridge, 2D 탑뷰 맵·`rosbag2` 배포 | 산악 험지, 주변 에셋 온도 라벨링, 갈퀴 굴착 물리, 험지 RL |
 | **송세진 (B)** | 비전 · 탐지 | 일반 노트북 | `ros2_ws/src/ember_vision/` | `thermal_sim_node`, `hotspot_detector_node`(OpenCV+3D 좌표), 스냅샷 캡처, `web_video_server` | 2단계 지중/노출 탐지, YOLO 파인튜닝, 동적 알고리즘 전환 |
-| **이소은 (C)** | Nav2 · 통합 | GPU 노트북 2 (PC B) | `ros2_ws/src/ember_navigation/`<br>`ros2_ws/src/ember_mission/` | `depthimage_to_laserscan`, Nav2 오픈소스 주행·회피 튜닝, 단순 `mission_manager`, PC B 통합 Launch | `APPROACH·EXCAVATE·VERIFY` FSM, `NavigateToPose` 연동 |
+| **이소은 (C)** | 주행 · 통합 | GPU 노트북 2 (PC B) | `ros2_ws/src/ember_navigation/`<br>`ros2_ws/src/ember_mission/` | `depth_avoid_nav_node` 사방 Depth 국소 회피 + `/follow_waypoints`, 단순 `mission_manager`, PC B 통합 Launch | `APPROACH·EXCAVATE·VERIFY` FSM, `NavigateToPose` 연동 |
 | **나연수 (D)** | 웹 · 브리지 | 개인 PC | `ros2_ws/src/ember_bridge/`<br>`web/backend/`<br>`web/frontend/` | 간단 FastAPI(REST/WS), SQLite + 로컬 스토리지, React UI, `api_bridge_node` + Mock 스크립트 | TSP·ㄹ자 경로 추천, 알고리즘 전환 UI, 굴착 전/후 스냅샷 뷰어 |
 
 ---
@@ -100,7 +100,7 @@
 ├── isaac_sim/                  # [유성민] USD 씬, OmniGraph 설정, 보행·굴착 스크립트, 2D 탑뷰 맵
 ├── ros2_ws/src/
 │   ├── ember_vision/           # [송세진] thermal_sim_node, hotspot_detector_node, YOLO 추론
-│   ├── ember_navigation/       # [이소은] nav2_params.yaml, depthimage_to_laserscan, 통합 launch
+│   ├── ember_navigation/       # [이소은] depth_avoid_nav_node (사방 Depth 국소 회피 + /follow_waypoints), launch
 │   ├── ember_mission/          # [이소은] mission_manager_node (1차/2차 FSM)
 │   └── ember_bridge/           # [나연수] api_bridge_node
 └── web/

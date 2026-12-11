@@ -26,7 +26,7 @@
 | :------------------------ | :----------------------------------------------------------------------------------------------------- | :--------------------------------------------------------------------------- | :------------------------------------ |
 | **시뮬레이션 씬**   | 평지, 나무 등 단순 장애물, 지상 노출 고열 라벨 에셋                                                    | 산악 험지 지형, 지중 잔불 + 주변 에셋 온도 라벨 변화(2단계 라벨)             | 실제 열역학/유체 시뮬레이션           |
 | **로봇 보행·굴착** | 공식 오픈소스 RL 보행 정책 (Go2/Spot), 굴착 생략                                                       | 험지 RL 파인튜닝(Isaac Lab PPO), 전면 갈퀴 `/excavate_ember` 굴착          | 로봇팔 역기구학(IK) 제어              |
-| **측위 및 주행**    | Ground-Truth `/odom`·`/tf`, `depthimage_to_laserscan`, Nav2 `FollowWaypoints` + Local Costmap | Nav2 `NavigateToPose` 의심 지점 정밀 접근 및 순찰 복귀                     | 3D SLAM, LiDAR 센서, GPS              |
+| **측위 및 주행**    | Ground-Truth `/odom`·`/tf`, 사방 Depth 기반 국소 회피(`depth_avoid_nav_node`) + `FollowWaypoints` 액션 | Nav2 `NavigateToPose` 의심 지점 정밀 접근 및 순찰 복귀                     | 3D SLAM, LiDAR 센서, GPS              |
 | **열화상 및 탐지**  | 단일 고열 가상 열화상 + OpenCV 컨투어 + Depth/TF 3D 좌표·중복 제거                                    | 2단계(의심/노출) 열화상 + YOLO 파인튜닝 + **웹 UI 알고리즘 동적 전환** | 실제 물리 열화상 카메라 하드웨어      |
 | **웹 관제·저장**   | 2D 맵 클릭 웨이포인트, 듀얼 MJPEG, 열원 마커·스냅샷, SQLite 로컬 저장                                 | TSP 최단 경로·ㄹ자 커버리지 버튼, 굴착 전/후 스냅샷 비교 뷰어               | 클라우드 DB, 외부망 배포, 로그인/인증 |
 
@@ -37,7 +37,7 @@
 ### 3.1 하드웨어 및 배포 구성 (3-PC 유선 LAN)
 
 - **GPU PC A (Ubuntu 24.04 / Isaac Sim):** 시뮬레이션 씬, RL 보행, OmniGraph ROS 2 Bridge *(2차: 굴착 Action 서버)*
-- **GPU PC B (Ubuntu 24.04 / ROS 2 Jazzy):** Fast DDS 기반 인식·Nav2 주행·FSM·MJPEG·웹 브리지 *(전 노드 `use_sim_time:=true`)*
+- **GPU PC B (Ubuntu 24.04 / ROS 2 Jazzy):** Fast DDS 기반 인식·사방 Depth 국소 회피 주행·FSM·MJPEG·웹 브리지 *(전 노드 `use_sim_time:=true`)*
 - **개인 PC (OS 무관 / ROS 2 미설치):** FastAPI 백엔드, SQLite DB + 로컬 이미지 저장소, React (Vite + TS) 프론트엔드
 
 ### 3.2 통신 프로토콜 규격
@@ -79,9 +79,9 @@
 
 | ID                  | 단계 | 요구사항                                                                                                                                         | 완료 기준 (Acceptance Criteria)                  |
 | :------------------ | :--: | :----------------------------------------------------------------------------------------------------------------------------------------------- | :----------------------------------------------- |
-| **FR-NAV-01** | 1차 | `depthimage_to_laserscan`으로 `/camera/depth`를 `/scan`으로 변환해 Nav2 Local Costmap에 반영한다.                                          | RViz2에서 나무 장애물이 Costmap에 정상 표시      |
-| **FR-NAV-02** | 1차 | Ground-Truth `/odom`·`/tf` 기반으로 Nav2 `FollowWaypoints`를 실행해 장애물을 회피하며 목표 지점을 순회한다.                               | 나무 장애물 충돌 없이 3개 이상 웨이포인트 완주   |
-| **FR-NAV-03** | 1차 | `mission_manager_node`가 `IDLE → PATROL → IDLE` 상태를 관리하고 웹에서 받은 웨이포인트를 Nav2에 전달한다.                                  | 순찰 시작·완료 상태가 웹 대시보드에 실시간 반영 |
+| **FR-NAV-01** | 1차 | 사방 Depth 카메라(`/spot/<name>/depth`)를 360° 폴라 히스토그램으로 투영해 장애물 방향·여유 거리를 산출한다. | RViz2에서 `/avoid/polar`에 나무 장애물 방향·거리가 정상 표시 |
+| **FR-NAV-02** | 1차 | Ground-Truth `/odom`·`/tf` 기반으로 `depth_avoid_nav_node`의 `/follow_waypoints` 액션을 실행해 장애물을 회피하며 목표 지점을 순회한다. | 나무 장애물 충돌 없이 3개 이상 웨이포인트 완주 |
+| **FR-NAV-03** | 1차 | `mission_manager_node`가 `IDLE → PATROL → IDLE` 상태를 관리하고 웹에서 받은 웨이포인트를 `/follow_waypoints` 액션으로 전달한다. | 순찰 시작·완료 상태가 웹 대시보드에 실시간 반영 |
 | **FR-NAV-04** | 2차 | 1차 의심 탐지 시 순찰을 일시 중단하고 `NavigateToPose` 접근 → `/excavate_ember` 굴착 → `VERIFY` 재탐지 → 잔여 경로 재개 FSM을 수행한다. | 9단계 정상 플로우 1사이클 무중단 완주            |
 
 ### 4.4 웹 관제 및 백엔드 (개인 PC)
