@@ -1,7 +1,8 @@
 """Spot 몸체에 회피용 depth 카메라 4대(front/back/left/right)를 달고 /spot/<name>/depth·camera_info 를 ROS 2 로 발행. Script Editor 실행.
 연동: ros2_ws/src/ember_navigation/config/depth_avoid_nav.yaml(C 파트 depth_avoid_nav_node)의 camera_names·cameras.*.xyz/rpy 와 같은 장착 자세.
   depth 32FC1(m, distance_to_image_plane → depth_is_range=false), Sensor Data QoS(BEST_EFFORT), 해상도 RES(기본 320×240, 노드가 camera_info로 처리).
-순서: spot_goto.py → setup_sensor_graph.py(선택, B용 /camera/*) → 이 스크립트 → Play. spot_goto.py 를 다시 실행하면 카메라가 지워지므로 다시 실행.
+순서: spot_goto.py → setup_sensor_graph.py → 이 스크립트 → Play. spot_goto.py 를 다시 실행하면 카메라가 지워지므로 다시 실행.
+  회피 주행(depth_avoid_nav.launch.py)에는 setup_sensor_graph.py 필수(/odom·/clock 발행). depth 토픽만 확인할 때만 생략 가능.
 INTERFACE_SPEC 미등록 토픽(하위 호환 추가) — 스펙 반영 필요. 기존 파일은 바꾸지 않음.
 """
 import math

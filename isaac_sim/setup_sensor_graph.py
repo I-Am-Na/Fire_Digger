@@ -2,7 +2,7 @@
 ROBOT="spot" 순서: spot_goto.py 실행("Spot 배치 완료") → 이 스크립트 → Play. Spot 이동은 spot_goto.py(Shift+클릭·goto)가 담당.
 발행(INTERFACE_SPEC 1.1/1.2): /camera/rgb·depth·semantic·camera_info (640×480, Sensor Data QoS, frame_id camera_optical_frame),
   /camera/semantic_labels(≈1Hz, RELIABLE+TRANSIENT_LOCAL: 별도 helper CamSemLabels, 보조 이미지 토픽 SEM_LABELS_AUX_TOPIC 함께 발행, 미사용), /tf(odom→base_link, Raw: 포즈 직접 입력), /tf_static(base_link→camera_link→camera_optical_frame, Raw), /clock,
-  /odom(nav_msgs/Odometry, GT, BEST_EFFORT, ODOM_STEP 게이트: 몸체 포즈 차분으로 속도 계산 → ROS2PublishOdometry 입력).
+  /odom(nav_msgs/Odometry, GT, BEST_EFFORT, ODOM_STEP 게이트: 몸체 포즈 차분으로 속도 계산 → ROS2PublishOdometry 입력). /odom·/tf(odom→base_link)는 포즈를 읽은 프레임에만 발행(PoseValid).
 구독(ROBOT="temp"만): /cmd_vel(Twist, RELIABLE) → CONTROL_MODE="cmd_vel"이면 임시 base_link 운동학 적분 이동(0.5s 무수신 시 정지),
   CONTROL_MODE="patrol"이면 잔불 근처 자동 순찰(rosbag 녹화용).
 """
@@ -125,6 +125,7 @@ def _build_graph(camera_path, cam_offset):
         ("TFOdomBase", "isaacsim.ros2.bridge.ROS2PublishRawTransformTree"),   # 포즈는 _start_odom 이 매 프레임 입력
         ("TFBaseCam", "isaacsim.ros2.bridge.ROS2PublishRawTransformTree"),
         ("TFCamOptical", "isaacsim.ros2.bridge.ROS2PublishRawTransformTree"),
+        ("PoseValid", "omni.graph.action.Branch"),           # _start_odom 이 이번 프레임 포즈를 읽었을 때만 True → /odom·/tf 발행
         ("OdomGate", "isaacsim.core.nodes.IsaacSimulationGate"),
         ("PubOdom", "isaacsim.ros2.bridge.ROS2PublishOdometry"),
         ("SubCmdVel", "isaacsim.ros2.bridge.ROS2SubscribeTwist"),
@@ -134,7 +135,8 @@ def _build_graph(camera_path, cam_offset):
     connect = [
         ("Tick.outputs:tick", "Clock.inputs:execIn"),
         ("Tick.outputs:tick", "RenderProduct.inputs:execIn"),
-        ("Tick.outputs:tick", "TFOdomBase.inputs:execIn"),
+        ("Tick.outputs:tick", "PoseValid.inputs:execIn"),
+        ("PoseValid.outputs:execTrue", "TFOdomBase.inputs:execIn"),
         ("Tick.outputs:tick", "TFBaseCam.inputs:execIn"),
         ("Tick.outputs:tick", "TFCamOptical.inputs:execIn"),
         ("SimTime.outputs:simulationTime", "Clock.inputs:timeStamp"),
@@ -145,7 +147,7 @@ def _build_graph(camera_path, cam_offset):
         ("RenderProduct.outputs:execOut", "CamInfo.inputs:execIn"),
         ("RenderProduct.outputs:renderProductPath", "CamInfo.inputs:renderProductPath"),
         ("SensorQoS.outputs:qosProfile", "CamInfo.inputs:qosProfile"),
-        ("Tick.outputs:tick", "OdomGate.inputs:execIn"),
+        ("PoseValid.outputs:execTrue", "OdomGate.inputs:execIn"),
         ("OdomGate.outputs:execOut", "PubOdom.inputs:execIn"),
         ("SimTime.outputs:simulationTime", "PubOdom.inputs:timeStamp"),
         ("SensorQoS.outputs:qosProfile", "PubOdom.inputs:qosProfile"),
@@ -194,6 +196,7 @@ def _build_graph(camera_path, cam_offset):
         ("TFCamOptical.inputs:translation", [0.0, 0.0, 0.0]),
         ("TFCamOptical.inputs:topicName", "tf_static"),
         ("TFCamOptical.inputs:staticPublisher", True),
+        ("PoseValid.inputs:condition", False),               # 첫 유효 포즈 전에는 발행 안 함
         ("OdomGate.inputs:step", ODOM_STEP),
         ("PubOdom.inputs:topicName", "/odom"),
         ("PubOdom.inputs:odomFrameId", "odom"),
@@ -359,7 +362,15 @@ def _start_odom(stage, base_path):
     attrs = {k: og.Controller.attribute(f"{node}.inputs:{k}")
              for k in ("position", "orientation", "linearVelocity", "angularVelocity")}
     tf_attrs = {k: og.Controller.attribute(f"{GRAPH_PATH}/TFOdomBase.inputs:{k}") for k in ("translation", "rotation")}
-    st = {"t": None, "pos": None, "rot": None}
+    valid_attr = og.Controller.attribute(f"{GRAPH_PATH}/PoseValid.inputs:condition")
+    st = {"t": None, "pos": None, "rot": None, "valid": False}
+
+    def set_valid(v):
+        # 포즈를 못 읽은 프레임에는 /odom·/tf(odom→base_link)를 내보내지 않는다 (옛 포즈를 새 시각으로 재발행 방지)
+        if v != st["valid"]:
+            st["valid"] = v
+            og.Controller.set(valid_attr, v)
+            print(f"[sensor_graph] /odom·/tf 발행 {'재개 (유효 포즈)' if v else '중단 (포즈 조회 실패)'}")
 
     def pose():
         if ROBOT == "spot":
@@ -377,9 +388,12 @@ def _start_odom(stage, base_path):
     def on_update(e):
         if not timeline.is_playing():
             st["t"] = None
+            set_valid(False)
             return
         p = pose()
         if p is None:
+            st["t"] = None                                            # 복구 후 첫 샘플은 속도 0 (끊긴 구간 차분 금지)
+            set_valid(False)
             return
         pos, rot = p
         t = timeline.get_current_time()
@@ -399,6 +413,7 @@ def _start_odom(stage, base_path):
         og.Controller.set(attrs["angularVelocity"], [ang[0], ang[1], ang[2]])
         og.Controller.set(tf_attrs["translation"], [pos[0], pos[1], pos[2]])
         og.Controller.set(tf_attrs["rotation"], [im[0], im[1], im[2], q.GetReal()])
+        set_valid(True)                                               # 입력을 갱신한 뒤에만 발행 허용
 
     builtins._fire_digger_odom_sub = (
         omni.kit.app.get_app().get_update_event_stream().create_subscription_to_pop(on_update)
