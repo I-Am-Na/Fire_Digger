@@ -1,0 +1,54 @@
+# ember_vision 기본 설정. 토픽 이름은 Isaac Sim Action Graph 와 맞춘다.
+# [가정] 표시는 다른 팀원 몫이라 확정 전인 값이다.
+
+thermal_sim_node:
+  ros__parameters:
+    seg_topic: /camera/semantic_segmentation
+    labels_topic: /camera/semantic_labels
+    depth_topic: /camera/depth
+    camera_info_topic: /camera/camera_info
+    thermal_topic: /thermal/image_raw
+    color_topic: /thermal/image_color
+    thermal_info_topic: /thermal/camera_info
+
+    ambient_c: 15.0
+    time_of_day: night          # day 로 바꾸면 햇볕 받은 바위가 오탐을 만든다
+    default_cover_cm: 3.0       # 라벨이 그냥 'hotspot' 일 때 덮개 두께
+    exposed_delta_k: 150.0      # 굴착으로 드러난 불씨의 지표 온도차
+    rock_day_delta_k: 12.0
+    rock_night_delta_k: 1.0
+    ground_variation_k: 0.8
+    noise_k: 0.08
+    blur_px_per_cm: 3.0
+    fixed_deltas: ["ash:3.0"]   # "라벨:온도차K", 필요하면 추가
+    color_min_c: 5.0
+    color_max_c: 60.0
+
+hotspot_detector_node:
+  ros__parameters:
+    thermal_topic: /thermal/image_raw
+    depth_topic: /camera/depth
+    camera_info_topic: /camera/camera_info
+    target_frame: map                 # [가정] 내비게이션 팀의 지도 프레임
+    camera_frame: ""                  # 비우면 이미지 header.frame_id
+    camera_frame_convention: optical  # optical | ros_body | usd
+    algorithm: threshold
+    delta_threshold_k: 3.0            # 주변 대비 이 값보다 뜨거우면 후보
+    min_area_px: 30
+    morph_kernel_px: 5
+    merge_radius_m: 0.5               # 이 거리 안의 탐지는 같은 지점으로 합침
+    min_hits: 3                       # 3 프레임 이상 보여야 '의심' 으로 등록
+
+inspection_node:
+  ros__parameters:
+    thermal_topic: /thermal/image_raw
+    rgb_topic: /camera/rgb
+    depth_topic: /camera/depth
+    camera_info_topic: /camera/camera_info
+    target_frame: map
+    camera_frame: ""
+    camera_frame_convention: optical
+    roi_radius_m: 0.3
+    rise_threshold_k: 5.0             # 굴착 후 이만큼 오르면 '잔불 확인'
+    abs_confirm_dt_k: 30.0
+    save_raw_thermal: true

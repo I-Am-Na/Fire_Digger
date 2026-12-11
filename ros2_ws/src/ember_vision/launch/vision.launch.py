@@ -1,0 +1,71 @@
+"""비전·탐지 노드 실행: thermal_sim + hotspot_detector + inspection (+ web_video_server).
+
+ros2 launch ember_vision vision.launch.py
+ros2 launch ember_vision vision.launch.py time_of_day:=day web_video:=false
+"""
+import os
+
+from ament_index_python.packages import get_package_share_directory
+from launch import LaunchDescription
+from launch.actions import DeclareLaunchArgument, ExecuteProcess
+from launch.conditions import IfCondition
+from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
+from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
+
+
+def _str(name):
+    return ParameterValue(LaunchConfiguration(name), value_type=str)
+
+
+def generate_launch_description():
+    default_params = os.path.join(
+        get_package_share_directory('ember_vision'), 'config', 'vision.yaml')
+    params = LaunchConfiguration('params_file')
+    sim_time = {'use_sim_time': ParameterValue(LaunchConfiguration('use_sim_time'),
+                                               value_type=bool)}
+
+    return LaunchDescription([
+        DeclareLaunchArgument('params_file', default_value=default_params),
+        DeclareLaunchArgument('use_sim_time', default_value='true',
+                              description='Isaac Sim 의 /clock 사용 (가짜 카메라면 false)'),
+        DeclareLaunchArgument('time_of_day', default_value='night',
+                              description='night | day (day 면 바위 오탐 발생)'),
+        DeclareLaunchArgument('web_video', default_value='true'),
+        DeclareLaunchArgument('web_video_port', default_value='8080'),
+        DeclareLaunchArgument('output_dir', default_value=os.path.expanduser(
+            '~/wildfire_snapshots')),
+        DeclareLaunchArgument('eval', default_value='false',
+                              description='3D 오차·FPS 평가 노드 실행'),
+        DeclareLaunchArgument('ground_truth_file', default_value='',
+                              description='tools/isaac_export_ground_truth.py 결과 YAML'),
+        DeclareLaunchArgument('snapshot_http', default_value='true',
+                              description='스냅샷 폴더를 HTTP 로 공유 (웹 전/후 비교용)'),
+        DeclareLaunchArgument('snapshot_http_port', default_value='8081'),
+        DeclareLaunchArgument('snapshot_url_base', default_value='',
+                              description='예: http://192.168.10.12:8081 (이 PC 의 LAN 주소)'),
+
+        Node(package='ember_vision', executable='thermal_sim_node', output='screen',
+             parameters=[params, sim_time,
+                         {'time_of_day': _str('time_of_day')}]),
+        Node(package='ember_vision', executable='hotspot_detector_node', output='screen',
+             parameters=[params, sim_time]),
+        Node(package='ember_vision', executable='inspection_node', output='screen',
+             parameters=[params, sim_time,
+                         {'output_dir': _str('output_dir'),
+                          'snapshot_url_base': _str('snapshot_url_base')}]),
+        Node(package='ember_vision', executable='eval_node', output='screen',
+             condition=IfCondition(LaunchConfiguration('eval')),
+             parameters=[sim_time,
+                         {'ground_truth_file': _str('ground_truth_file'),
+                          'output_dir': ParameterValue(PathJoinSubstitution(
+                              [LaunchConfiguration('output_dir'), 'eval']), value_type=str)}]),
+        ExecuteProcess(
+            cmd=['python3', '-m', 'http.server', LaunchConfiguration('snapshot_http_port'),
+                 '--directory', LaunchConfiguration('output_dir')],
+            output='log', condition=IfCondition(LaunchConfiguration('snapshot_http'))),
+        Node(package='web_video_server', executable='web_video_server', output='screen',
+             condition=IfCondition(LaunchConfiguration('web_video')),
+             parameters=[{'port': ParameterValue(LaunchConfiguration('web_video_port'),
+                                                 value_type=int)}]),
+    ])
