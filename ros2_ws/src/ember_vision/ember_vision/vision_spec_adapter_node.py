@@ -115,8 +115,15 @@ class SpecAdapterCore:
                 return True
         return False
 
+    def is_duplicate(self, item: dict) -> bool:
+        """이미 보고된 ID 또는 merge_radius_m 이내 근접 좌표인지 검사한다."""
+        sid = int(item['id'])
+        if sid in self._reported_ids:
+            return True
+        return self._is_duplicate_pos(float(item['x']), float(item['y']), float(item['z']))
+
     def collect_new_suspects(self, suspects_payload: dict) -> list[dict]:
-        """보고 대상인 신규 열원 후보만 추려낸다."""
+        """보고 대상인 신규 열원 후보만 추려낸다 (cleared/candidate 상태 제외)."""
         if self.require_patrol:
             if self.mission_state != 'PATROL' or not self.mission_id:
                 return []
@@ -128,6 +135,9 @@ class SpecAdapterCore:
         fresh = []
         for s in items:
             if not isinstance(s, dict):
+                continue
+            state = str(s.get('state', 'suspect'))
+            if state not in ('suspect', 'confirmed'):
                 continue
             sid = s.get('id')
             pos = s.get('position')
@@ -290,7 +300,7 @@ def _create_ros_node_class():
                 self.get_logger().warn(status['message'])
             self.pub_algo_status.publish(String(data=dumps_safe(status)))
 
-        def _capture_snapshots(self, mission_id: str, suspect_id: int) -> tuple[str, str]:
+        def _capture_snapshots(self, mission_id: str, suspect_id: int) -> tuple[str, str] | None:
             ts = int(time.time() * 1000)
             prefix = os.path.join(self.snapshot_dir, f'{mission_id}_{ts}_{suspect_id}')
             rgb_path = f'{prefix}_rgb.jpg'
@@ -306,8 +316,18 @@ def _create_ros_node_class():
             else:
                 th_bgr = _make_placeholder_bgr('THERMAL UNAVAILABLE')
 
-            _save_jpeg(rgb_path, rgb_bgr)
-            _save_jpeg(thermal_path, th_bgr)
+            try:
+                ok_rgb = _save_jpeg(rgb_path, rgb_bgr)
+                ok_th = _save_jpeg(thermal_path, th_bgr)
+            except OSError as exc:
+                self.get_logger().error(f'스냅샷 저장 예외 ({prefix}): {exc}')
+                return None
+
+            if not (ok_rgb and ok_th):
+                self.get_logger().error(
+                    f'스냅샷 저장 실패 (rgb={ok_rgb}, thermal={ok_th}): {prefix}'
+                )
+                return None
             return rgb_path, thermal_path
 
         @guarded
@@ -323,7 +343,12 @@ def _create_ros_node_class():
                 return
             mission_id = self.core.mission_id or 'standalone'
             for item in fresh_items:
-                rgb_path, thermal_path = self._capture_snapshots(mission_id, item['id'])
+                if self.core.is_duplicate(item):
+                    continue
+                saved = self._capture_snapshots(mission_id, item['id'])
+                if saved is None:
+                    continue
+                rgb_path, thermal_path = saved
                 payload = self.core.build_detected_payload(item, rgb_path, thermal_path)
                 self.pub_detected.publish(String(data=dumps_safe(payload)))
                 self.core.mark_reported(item)

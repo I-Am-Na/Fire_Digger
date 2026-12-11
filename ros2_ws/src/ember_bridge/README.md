@@ -26,8 +26,8 @@ ros2 launch ember_bridge bridge.launch.py backend_http_url:=http://<개인PC_IP>
 # 1) 웹에서 [순찰 시작] 클릭 시 명령 수신 확인
 ros2 topic echo /mission/command
 
-# 2) 수동으로 PATROL 상태 발행 → 웹 상단바 FSM 상태 갱신 확인
-ros2 topic pub --once /mission/state std_msgs/msg/String \
+# 2) 수동으로 PATROL 상태 발행 → 웹 상단바 FSM 상태 갱신 확인 (TRANSIENT_LOCAL QoS 필수)
+ros2 topic pub --once --qos-durability transient_local /mission/state std_msgs/msg/String \
   '{data: "{\"mission_id\":\"<미션ID>\",\"state\":\"PATROL\",\"reason\":null,\"current_waypoint_index\":0,\"total_waypoints\":2}"}'
 ```
 

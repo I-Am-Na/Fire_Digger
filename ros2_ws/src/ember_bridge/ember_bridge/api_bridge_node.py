@@ -19,6 +19,7 @@ import time
 from typing import Any
 
 from .bridge_core import (
+    OutboundWsBuffer,
     build_ws_envelope,
     classify_ember_detected,
     derive_ws_url,
@@ -72,7 +73,8 @@ def _create_node_class():
             self._last_pose_sent_at: float = 0.0
             self._stop_event = threading.Event()
             self._loop: asyncio.AbstractEventLoop | None = None
-            self._ws_queue: asyncio.Queue[dict[str, Any]] | None = None
+            self._ws_buffer = OutboundWsBuffer()
+            self._ws_wakeup: asyncio.Event | None = None
             self._loop_ready = threading.Event()
 
             reliable = QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE)
@@ -105,18 +107,13 @@ def _create_node_class():
 
         def _enqueue_ws(self, event_type: str, payload: dict[str, Any]) -> None:
             loop = self._loop
-            queue = self._ws_queue
-            if loop is None or queue is None or self._stop_event.is_set():
+            wakeup = self._ws_wakeup
+            if loop is None or wakeup is None or self._stop_event.is_set():
                 return
-            msg = build_ws_envelope(event_type, payload)
 
             def _put() -> None:
-                if queue.full():
-                    try:
-                        queue.get_nowait()
-                    except asyncio.QueueEmpty:
-                        pass
-                queue.put_nowait(msg)
+                self._ws_buffer.push(event_type, payload)
+                wakeup.set()
 
             try:
                 loop.call_soon_threadsafe(_put)
@@ -175,7 +172,7 @@ def _create_node_class():
             loop = asyncio.new_event_loop()
             asyncio.set_event_loop(loop)
             self._loop = loop
-            self._ws_queue = asyncio.Queue(maxsize=200)
+            self._ws_wakeup = asyncio.Event()
             self._loop_ready.set()
             try:
                 loop.run_until_complete(self._ws_lifecycle())
@@ -198,6 +195,9 @@ def _create_node_class():
                         ping_timeout=20,
                     ) as ws:
                         self.get_logger().info(f'Backend WebSocket 연결됨: {self.backend_ws_url}')
+                        self._ws_buffer.on_reconnected()
+                        if self._ws_wakeup is not None and self._ws_buffer.has_pending():
+                            self._ws_wakeup.set()
                         send_task = asyncio.create_task(self._ws_sender(ws))
                         recv_task = asyncio.create_task(self._ws_receiver(ws))
                         hb_task = asyncio.create_task(self._heartbeat_loop(ws))
@@ -231,10 +231,18 @@ def _create_node_class():
                 await asyncio.sleep(self.heartbeat_period_sec)
 
         async def _ws_sender(self, ws: Any) -> None:
-            assert self._ws_queue is not None
+            assert self._ws_wakeup is not None
             while not self._stop_event.is_set():
-                msg = await self._ws_queue.get()
+                nxt = self._ws_buffer.peek_next()
+                if nxt is None:
+                    self._ws_wakeup.clear()
+                    if self._ws_buffer.has_pending():
+                        continue
+                    await self._ws_wakeup.wait()
+                    continue
+                kind, msg = nxt
                 await ws.send(json.dumps(msg, ensure_ascii=False))
+                self._ws_buffer.ack_sent(kind, msg)
 
         async def _ws_receiver(self, ws: Any) -> None:
             async for raw in ws:

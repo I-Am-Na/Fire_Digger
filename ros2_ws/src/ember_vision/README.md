@@ -40,7 +40,7 @@ ros2 launch ember_vision fake_test.launch.py time_of_day:=day   # 낮: 햇볕 �
 ```bash
 ros2 topic echo /hotspot/suspects          # 의심 지점 id 와 map 좌표 (위 좌표와 몇 cm 안에서 맞아야 정상)
 # 브라우저: http://localhost:8080/stream?topic=/hotspot/debug_image
-#          http://localhost:8080/stream?topic=/thermal/image_color
+#          http://localhost:8080/stream?topic=/camera/thermal_fake
 ```
 
 굴착 전후 판정 흐름 시험:
@@ -82,7 +82,7 @@ fake_test 는 eval_node 도 같이 띄웁니다. 몇 초마다 이런 로그가 
 |---|---|---|
 | ROS2 Camera Helper | type=`rgb`, topicName=`camera/rgb` | `/camera/rgb` |
 | ROS2 Camera Helper | type=`depth`, topicName=`camera/depth` | `/camera/depth` (32FC1, m) |
-| ROS2 Camera Helper | type=`semantic_segmentation`, topicName=`camera/semantic_segmentation`, **enableSemanticLabels=True**, semanticLabelsTopicName=`camera/semantic_labels` | 정수 ID 이미지 + 라벨 JSON |
+| ROS2 Camera Helper | type=`semantic_segmentation`, topicName=`camera/semantic`, **enableSemanticLabels=True**, semanticLabelsTopicName=`camera/semantic_labels` | 정수 ID 이미지 + 라벨 JSON |
 | ROS2 Camera Info Helper | topicName=`camera/camera_info` | `/camera/camera_info` |
 | ROS2 Publish Clock | | `/clock` (`use_sim_time:=true` 에 필요) |
 
@@ -128,7 +128,7 @@ FPS 와 처리 시간은 `/hotspot/stats` 와 탐지 노드 로그 `[stats]` 에
 ### 3.5 다른 PC(PC B)로 옮길 때
 
 ```bash
-ros2 launch ember_vision vision.launch.py snapshot_url_base:=http://<이 PC 의 LAN IP>:8081
+ros2 launch ember_vision vision.launch.py snapshot_http:=true snapshot_url_base:=http://<이 PC 의 LAN IP>:8081
 ```
 웹 담당은 `/inspection/result` 의 `urls` 로 전/후 사진을 가져가고, 영상은 `http://<IP>:8080/stream?topic=...` 로 봅니다. LAN 설정은 [LAN_DDS_SETUP.md](docs/LAN_DDS_SETUP.md).
 
@@ -136,9 +136,9 @@ ros2 launch ember_vision vision.launch.py snapshot_url_base:=http://<이 PC 의 
 
 | 방향 | 이름 | 타입 | 비고 |
 |---|---|---|---|
-| 입력 | `/camera/rgb`, `/camera/depth`, `/camera/semantic_segmentation`, `/camera/semantic_labels`, `/camera/camera_info` | Image / String / CameraInfo | 내 Action Graph |
+| 입력 | `/camera/rgb`, `/camera/depth`, `/camera/semantic`, `/camera/semantic_labels`, `/camera/camera_info` | Image / String / CameraInfo | 내 Action Graph |
 | 출력 | `/thermal/image_raw` | Image 32FC1 (°C) | 가상 열화상 |
-| 출력 | `/thermal/image_color` | Image bgr8 | 영상용 |
+| 출력 | `/camera/thermal_fake` | Image bgr8 | 영상용 (INTERFACE_SPEC 2.1) |
 | 출력 | `/hotspot/detections` | String(JSON) | 프레임별 탐지 |
 | 출력 | `/hotspot/suspects` | String(JSON), 2 Hz | 누적 의심 지점 (id, state, map 좌표, 최대 dT) |
 | 출력 | `/hotspot/suspect_poses` | PoseArray | 같은 내용 |
