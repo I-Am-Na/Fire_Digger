@@ -36,6 +36,7 @@
 - **좌표계 통일:** ROS 2, WebSocket, REST API, SQLite의 모든 2D/3D 좌표 `(x, y, z)`는 **`map`(= Sim World) 좌표계, 단위 미터(`float`, m)** 로 통일합니다. 픽셀 좌표 변환은 Frontend 렌더링 레이어에서만 수행합니다.
 - **카메라 프레임 및 인코딩:** `/camera/rgb`(`rgb8`), `/camera/depth`(`32FC1`, m), `/camera/semantic`(`32SC1`), `/camera/camera_info`는 모두 `640×480 @ 10~15Hz`, `BEST_EFFORT`, `frame_id: "camera_optical_frame"`을 따릅니다.
 - **DB 및 이미지 저장:** SQLite(`web/backend/data/fire_digger.db`)에는 메타데이터와 URL 경로만 저장하고, 실제 스냅샷 이미지는 로컬 폴더(`web/backend/static/snapshots/`)에 저장합니다. (DB에 이미지 바이너리 직접 저장 금지)
+- **파일 최상단 요약 주석:** 새로 작성하거나 주요 수정하는 모든 소스·설정 파일(`.py`, `.ts`, `.tsx`, `.yaml`, `.sql`, `.sh` 등 — JSON·자동 생성 파일 제외)의 최상단에 3~5줄 이내의 간결한 요약 주석을 작성합니다. (① 파일 역할 1~2줄, ② 연동되는 주요 ROS 토픽·API·모듈, ③ 핵심 역할 변경 시 주석 함께 갱신 / 표기: Python `"""..."""`, TS/React `/** ... */`, YAML/Shell/SQL `#`)
 
 ---
 
@@ -60,3 +61,4 @@
 | **2차 공통 인터페이스** | `ros2_ws/src/ember_interfaces/` |
 
 - **대용량 바이너리 커밋 금지:** `.usd` 대용량 에셋, `rosbag2`, 학습 데이터셋, `.pt`/`.onnx` 모델 가중치, `fire_digger.db`, 테스트 스냅샷 이미지는 Git에 커밋하지 않습니다.
+- **용도별·개인 에이전트 설정 커밋 금지:** 루트 `AGENTS.md`에는 팀 전체가 공유하는 범용 지침만 유지합니다. 개인 작업용·용도별 에이전트 프로파일 및 로컬 스킬(`.agents/`, `.agent/`, `AGENTS.local.md`, `CLAUDE.local.md`, `GEMINI.local.md`)은 `.gitignore`로 제외하며, 팀 합의 없이 Git에 강제 추가(`git add -f`)하거나 커밋하지 않습니다.
