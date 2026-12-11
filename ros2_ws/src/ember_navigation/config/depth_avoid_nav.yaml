@@ -1,0 +1,116 @@
+# depth_avoid_nav_node 실전(Isaac Sim) 파라미터. Nav2 없이 사방 depth만으로 회피하며 /cmd_vel, /follow_waypoints 제공.
+# TODO(A 확인): cameras.*.depth_topic / info_topic / xyz / rpy 를 Isaac Sim Spot의 실제 값으로 교체.
+# 주의: float 파라미터는 반드시 소수점 표기(1 → 1.0). 거리 임계값은 '몸체 표면 기준 여유 거리'(m), 각도는 rad.
+depth_avoid_nav_node:
+  ros__parameters:
+    use_sim_time: true
+
+    # ---------------- 토픽
+    odom_topic: /odom
+    goal_topic: /goal_pose
+    cmd_vel_topic: /cmd_vel
+    state_topic: /avoid/state
+    polar_topic: /avoid/polar
+    heading_topic: /avoid/heading
+    publish_inflated: false          # true면 /avoid/polar_inflated 추가 발행 (디버그)
+    robot_frame: base_link
+
+    # ---------------- 목표 (.nan 이면 미지정. /goal_pose 또는 /follow_waypoints 사용)
+    goal_x: .nan
+    goal_y: .nan
+    enable_waypoint_action: true
+    waypoint_action_name: follow_waypoints
+    stop_on_failure: true            # Nav2 기본 동작과 동일: 웨이포인트 하나 실패 시 액션 abort
+
+    # ---------------- 카메라 (base_link 기준 camera_link 장착 자세: xyz[m], rpy[rad])
+    # rpy는 camera_link(X 전방) 기준. 아래로 기울어진 카메라면 pitch를 양수(아래)로 넣는다.
+    camera_names: [front, back, left, right]
+    cameras:
+      front:
+        depth_topic: /spot/front/depth
+        info_topic: /spot/front/camera_info
+        xyz: [0.45, 0.0, 0.05]
+        rpy: [0.0, 0.0, 0.0]
+      back:
+        depth_topic: /spot/back/depth
+        info_topic: /spot/back/camera_info
+        xyz: [-0.45, 0.0, 0.05]
+        rpy: [0.0, 0.0, 3.14159]
+      left:
+        depth_topic: /spot/left/depth
+        info_topic: /spot/left/camera_info
+        xyz: [0.0, 0.15, 0.05]
+        rpy: [0.0, 0.0, 1.5708]
+      right:
+        depth_topic: /spot/right/depth
+        info_topic: /spot/right/camera_info
+        xyz: [0.0, -0.15, 0.05]
+        rpy: [0.0, 0.0, -1.5708]
+    # Spot 기본 5대 구성 예시 (값은 대략치, Isaac 에셋에서 확인 후 사용):
+    # camera_names: [frontleft, frontright, left, right, back]
+    # cameras:
+    #   frontleft:  {depth_topic: /spot/frontleft/depth,  info_topic: /spot/frontleft/camera_info,  xyz: [0.42, 0.04, 0.0],  rpy: [0.0, 0.35, 0.5]}
+    #   frontright: {depth_topic: /spot/frontright/depth, info_topic: /spot/frontright/camera_info, xyz: [0.42, -0.04, 0.0], rpy: [0.0, 0.35, -0.5]}
+    #   left:       {depth_topic: /spot/left/depth,       info_topic: /spot/left/camera_info,       xyz: [-0.1, 0.11, 0.0],  rpy: [0.0, 0.2, 1.5708]}
+    #   right:      {depth_topic: /spot/right/depth,      info_topic: /spot/right/camera_info,      xyz: [-0.1, -0.11, 0.0], rpy: [0.0, 0.2, -1.5708]}
+    #   back:       {depth_topic: /spot/back/depth,       info_topic: /spot/back/camera_info,       xyz: [-0.42, 0.0, 0.0],  rpy: [0.0, 0.3, 3.14159]}
+    pixel_stride: 4                  # 640x480 → 160x120 점
+    depth_is_range: false            # Isaac Sim distance_to_image_plane = 광축 거리 → false
+
+    # ---------------- depth 전처리 / 바닥 제거
+    min_depth: 0.15
+    max_depth: 15.0                  # = 히스토그램 max_range
+    obstacle_min_height: 0.1         # 지면 기준 장애물 높이 범위 (m)
+    obstacle_max_height: 1.5
+    ground_z: 0.0                    # odom 좌표계 지면 높이
+    height_reference: odom           # odom: /odom z 사용 | fixed: base_height 고정
+    base_height: 0.5
+    self_filter_margin: 0.1          # 몸체(다리) 자기 인식 제거 여유
+    memory_duration: 1.5             # 사각지대 보완용 장애물 기억 시간 (s)
+    voxel_size: 0.05
+    hist_percentile: 0.05            # 칸별 하위 5% 분위수
+    hist_min_points: 2
+
+    # ---------------- 제어 루프 / 안전
+    control_rate: 15.0
+    sensor_timeout: 0.5              # depth(전 카메라)·odom 중 하나라도 끊기면 즉시 정지
+    publish_zero_when_idle: true
+    accel_x: 0.6                     # m/s^2
+    accel_y: 0.6
+    accel_yaw: 1.5                   # rad/s^2
+
+    # ---------------- 플래너 (PlannerConfig)
+    num_bins: 72
+    half_length: 0.55                # Spot 몸체 반길이/반폭 (m)
+    half_width: 0.25
+    inflation_margin: 0.25
+    stop_dist: 0.3
+    safe_dist: 1.0
+    lookahead_dist: 2.5
+    goal_tolerance: 0.3
+    goal_slowdown_dist: 1.0
+    v_max: 0.5
+    vx_min: -0.5
+    vx_max: 0.8
+    vy_max: 0.3
+    wz_max: 0.8
+    k_yaw: 1.2
+    rotate_in_place_angle: 1.5708
+    w_prev: 0.3
+    goal_free_margin_bins: 1         # AVOID→GO_TO_GOAL 복귀 히스테리시스
+    escape_trigger_dist: 0.3
+    escape_exit_side_dist: 1.2
+    escape_speed: 0.3
+    escape_timeout: 8.0
+    escape_back_bonus: 0.5
+    sector_half_width: 0.5236        # 전/좌/우 섹터 반폭 30°
+    tabu_radius: 1.5
+    tabu_penalty: 4.0                # π보다 크게: tabu 아닌 열린 방향이 항상 우선
+    tabu_consider_dist: 6.0
+    tabu_max: 20
+    stall_time: 10.0
+    stall_dist: 0.1
+    progress_timeout: 40.0
+    progress_dist: 0.3
+    tabu_offset: 1.0
+    dead_end_angle: 2.0              # 목표 반대(약 115° 이상)로 돌아서야 하면 막다른 곳으로 기록
