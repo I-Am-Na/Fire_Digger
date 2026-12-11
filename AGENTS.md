@@ -31,7 +31,7 @@
 
 ## 3. 전역 기술 규약
 
-- **ROS 2 환경:** ROS 2 Jazzy, `rmw_fastrtps_cpp` (Fast DDS), `ROS_DOMAIN_ID=42`.
+- **ROS 2 환경:** ROS 2 Jazzy, `rmw_fastrtps_cpp` (Fast DDS), `ROS_DOMAIN_ID=116`.
 - **시간 동기화:** PC B의 모든 ROS 2 노드(Nav2 포함)는 반드시 `use_sim_time:=true`를 적용합니다.
 - **좌표계 통일:** ROS 2, WebSocket, REST API, SQLite의 모든 2D/3D 좌표 `(x, y, z)`는 **`map`(= Sim World) 좌표계, 단위 미터(`float`, m)** 로 통일합니다. 픽셀 좌표 변환은 Frontend 렌더링 레이어에서만 수행합니다.
 - **카메라 프레임 및 인코딩:** `/camera/rgb`(`rgb8`), `/camera/depth`(`32FC1`, m), `/camera/semantic`(`32SC1`), `/camera/camera_info`는 모두 `640×480 @ 10~15Hz`, `BEST_EFFORT`, `frame_id: "camera_optical_frame"`을 따릅니다.

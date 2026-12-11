@@ -14,7 +14,7 @@
 | 항목 | 표준 값 / 환경변수 | 비고 |
 | :--- | :--- | :--- |
 | **ROS 2 배포판 / RMW** | ROS 2 Jazzy / `rmw_fastrtps_cpp` (Fast DDS) | PC A · PC B 동일 적용 |
-| **ROS Domain ID** | `ROS_DOMAIN_ID=42` | 유선 LAN 내 PC A ↔ PC B 동일 값 필수 |
+| **ROS Domain ID** | `ROS_DOMAIN_ID=116` | 유선 LAN 내 PC A ↔ PC B 동일 값 필수 |
 | **시뮬레이션 시간** | `use_sim_time:=true` | PC B 전 노드(Nav2 포함) 필수 적용 |
 | **FastAPI Backend** | `http://<WEB_IP>:8000` / `ws://<WEB_IP>:8000` | 개인 PC |
 | **React (Vite) Frontend** | `http://<WEB_IP>:5173` | 개인 PC |
@@ -80,6 +80,8 @@ map  ──(static identity: 0 0 0 0 0 0)──▶  odom  ──(Isaac Sim GT)�
 | 1차 | 시맨틱 라벨 마스크 (픽셀별 클래스 ID) | A → B | Topic | `/camera/semantic` | `sensor_msgs/msg/Image` | 10~15Hz | `BEST_EFFORT` |
 | 1차 | 시맨틱 클래스 ID ↔ 라벨명 매핑 | A → B | Topic | `/camera/semantic_labels` | `std_msgs/msg/String` (JSON) | 1Hz (또는 Latch) | `RELIABLE` + `TRANSIENT_LOCAL` |
 | 1차 | 카메라 내부 파라미터 (초점거리 등) | A → B | Topic | `/camera/camera_info` | `sensor_msgs/msg/CameraInfo` | 10~15Hz | `BEST_EFFORT` |
+| 1차 | 사방 회피용 Depth 맵 (`front`/`back`/`left`/`right`) | A → B | Topic | `/spot/<name>/depth` | `sensor_msgs/msg/Image` (`32FC1`, `320×240`) | ~10Hz | `BEST_EFFORT` |
+| 1차 | 사방 회피용 카메라 내부 파라미터 | A → B | Topic | `/spot/<name>/camera_info` | `sensor_msgs/msg/CameraInfo` | ~10Hz | `BEST_EFFORT` |
 | 1차 | 로봇 Ground-Truth 위치·속도 | A → B | Topic | `/odom` | `nav_msgs/msg/Odometry` | 30~50Hz | `BEST_EFFORT` |
 | 1차 | 동적/정적 좌표계 변환 트리 | A → B | Topic | `/tf`, `/tf_static` | `tf2_msgs/msg/TFMessage` | 30~50Hz / Latch | `RELIABLE` (`tf_static`: `TRANSIENT_LOCAL`) |
 | 1차 | 로봇 선속도·각속도 주행 명령 | B → A | Topic | `/cmd_vel` | `geometry_msgs/msg/Twist` | 10~20Hz | `RELIABLE` |
@@ -111,6 +113,8 @@ map  ──(static identity: 0 0 0 0 0 0)──▶  odom  ──(Isaac Sim GT)�
     "5": { "class": "soil_cover" }
   }
   ```
+- **`/spot/<name>/depth`, `/spot/<name>/camera_info`** (`<name>` = `front` | `back` | `left` | `right`)
+  - 1차 사방 Depth 기반 국소 회피(`depth_avoid_nav_node`) 전용 추가 토픽 (`320×240`, `32FC1` m, `BEST_EFFORT`, ~10Hz). DDS 대역폭 보호를 위해 320×240 해상도 사용.
 - **`/cmd_vel`** (`geometry_msgs/msg/Twist`)
   - 4족 보행 안전 범위(1차 평지 권장): `linear.x` $\in [-0.5, 0.8]$ m/s, `linear.y` $\in [-0.3, 0.3]$ m/s, `angular.z` $\in [-0.8, 0.8]$ rad/s.
 
@@ -143,19 +147,19 @@ float32 progress                    # 0.0 ~ 1.0
 
 | 단계 | 데이터 내용 | 방향 | 방식 | 인터페이스명 | ROS 2 타입 | QoS |
 | :---: | :--- | :---: | :---: | :--- | :--- | :---: |
-| 1차 | `map → odom` 정적 항등 TF | `static_tf` → Nav2 | Topic | `/tf_static` | `tf2_msgs/msg/TFMessage` (`0 0 0 0 0 0 map odom`) | `RELIABLE` + `TRANSIENT_LOCAL` |
-| 1차 | Depth 변환 2D 장애물 스캔 | `depth2scan` → Nav2 | Topic | `/scan` | `sensor_msgs/msg/LaserScan` | `BEST_EFFORT` |
+| 1차 | `map → odom` 정적 항등 TF | `static_tf` → 주행/비전 | Topic | `/tf_static` | `tf2_msgs/msg/TFMessage` (`0 0 0 0 0 0 map odom`) | `RELIABLE` + `TRANSIENT_LOCAL` |
+| 1차 | 사방 Depth 국소 회피 상태·디버그 | `depth_avoid_nav` → RViz/모니터 | Topic | `/avoid/state`, `/avoid/polar` | `std_msgs/msg/String`, `sensor_msgs/msg/LaserScan` | `RELIABLE` (`/avoid/state`: `TRANSIENT_LOCAL`) |
 | 1차 | 가상 열화상 영상 (`COLORMAP_INFERNO`) | `thermal_sim` → `detector`, `video` | Topic | `/camera/thermal_fake` | `sensor_msgs/msg/Image` (`bgr8`) | `RELIABLE` |
 | 1차 | 탐지 열원 3D 좌표·온도·스냅샷 경로 | `detector` → `mission`, `bridge` | Topic | `/ember/detected` | `std_msgs/msg/String` (JSON) | `RELIABLE` |
 | 1차 | 미션 제어 + 웨이포인트 통합 명령 | `bridge` → `mission` | Topic | `/mission/command` | `std_msgs/msg/String` (JSON) | `RELIABLE` |
 | 1차 | 현재 미션 FSM 상태 + 종료 사유 | `mission` → `bridge`, `detector` | Topic | `/mission/state` | `std_msgs/msg/String` (JSON) | `RELIABLE` + `TRANSIENT_LOCAL` |
-| 1차 | 다중 웨이포인트 자율주행 실행 | `mission` ↔ Nav2 | Action | `/follow_waypoints` | `nav2_msgs/action/FollowWaypoints` | Action Default |
+| 1차 | 다중 웨이포인트 자율주행 실행 | `mission` ↔ `depth_avoid_nav` *(2차: Nav2)* | Action | `/follow_waypoints` | `nav2_msgs/action/FollowWaypoints` | Action Default |
 | 2차 | 의심 지점 전면 정밀 접근 | `mission` ↔ Nav2 | Action | `/navigate_to_pose` | `nav2_msgs/action/NavigateToPose` | Action Default |
 | 2차 | 굴착 전/후 스냅샷 촬영 및 2차 재검증 | `mission` ↔ `detector` | Service | `/vision/capture_verify` | `ember_interfaces/srv/CaptureVerify` | Service Default |
 | 2차 | 탐지 알고리즘 런타임 전환 요청 | `bridge` → `detector` | Topic | `/vision/set_algorithm` | `std_msgs/msg/String` (JSON) | `RELIABLE` |
 | 2차 | 탐지 알고리즘 전환 완료 피드백 | `detector` → `bridge` | Topic | `/vision/algorithm_status` | `std_msgs/msg/String` (JSON) | `RELIABLE` + `TRANSIENT_LOCAL` |
 
-*(참고: Nav2 Global Costmap에 `rolling_window: true`를 사용하면 정적 `/map` 없이 동작합니다. 2D 장애물 지도를 정적으로 올릴 경우에만 `map_server` → Nav2의 `/map` (`nav_msgs/msg/OccupancyGrid`)을 추가합니다.)*
+*(참고: 1차 MVP는 Nav2 대신 사방 Depth 기반 국소 회피 노드(`depth_avoid_nav_node`)가 `/follow_waypoints` 액션 서버와 `/cmd_vel`을 직접 제공합니다. 2차에서 Nav2를 도입할 경우 Global Costmap `rolling_window: true` 또는 `map_server` `/map`을 추가하며 상위 액션 계약은 동일하게 유지합니다.)*
 
 ### 2.2 가상 열화상 및 온도 산출 규약 (`thermal_sim_node` → `hotspot_detector_node`)
 
@@ -632,7 +636,7 @@ CREATE INDEX IF NOT EXISTS idx_missions_created_at ON missions(created_at DESC);
 ### 6.2 로컬 파일 저장소 규약
 
 - **스냅샷 저장 디렉터리:** `web/backend/static/snapshots/`
-- **정적 맵 디렉터리:** `web/backend/static/maps/topview_map.png` (PC A가 `isaac_sim/`에서 추출해 공유)
+- **정적 맵 디렉터리:** `web/backend/static/maps/topview_map.png` 및 `web/backend/static/maps/map_meta.json` (PC A `isaac_sim/export_topview_map.py`로 추출해 공유; 메타 파일은 `map_meta.json`으로 배치)
 - **파일명 규칙:** `{mission_id}_{ember_id}_{type}.jpg`
   - `type` 값: `rgb` | `thermal` | *(2차)* `before_rgb` | `before_thermal`
 - **FastAPI 정적 마운트:** `app.mount("/static", StaticFiles(directory="static"), name="static")`
