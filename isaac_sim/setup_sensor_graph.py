@@ -1,7 +1,7 @@
 """로봇(ROBOT="spot": /World/Spot 몸체 | "temp": 임시 base_link Xform)에 전면 카메라를 달고 OmniGraph ROS 2 센서 발행 구성. Script Editor 실행 (launch_isaac.sh로 띄운 Isaac).
 ROBOT="spot" 순서: spot_goto.py 실행("Spot 배치 완료") → 이 스크립트 → Play. Spot 이동은 spot_goto.py(Shift+클릭·goto)가 담당.
 발행(INTERFACE_SPEC 1.1/1.2): /camera/rgb·depth·semantic·camera_info (640×480, Sensor Data QoS, frame_id camera_optical_frame),
-  /camera/semantic_labels(≈1Hz, RELIABLE+TRANSIENT_LOCAL: 별도 helper CamSemLabels, 보조 이미지 토픽 SEM_LABELS_AUX_TOPIC 함께 발행, 미사용), /tf(odom→base_link, Raw: 포즈 직접 입력), /tf_static(base_link→camera_link→camera_optical_frame, Raw), /clock,
+  /camera/semantic_labels(/camera/semantic 과 같은 주기, RELIABLE+TRANSIENT_LOCAL: 별도 helper CamSemLabels — 같은 RenderProduct 라 frame skip 공유, 보조 이미지 토픽 SEM_LABELS_AUX_TOPIC 함께 발행, 미사용), /tf(odom→base_link, Raw: 포즈 직접 입력), /tf_static(base_link→camera_link→camera_optical_frame, Raw), /clock,
   /odom(nav_msgs/Odometry, GT, BEST_EFFORT, ODOM_STEP 게이트: 몸체 포즈 차분으로 속도 계산 → ROS2PublishOdometry 입력). /odom·/tf(odom→base_link)는 포즈를 읽은 프레임에만 발행(PoseValid).
 구독(ROBOT="temp"만): /cmd_vel(Twist, RELIABLE) → CONTROL_MODE="cmd_vel"이면 임시 base_link 운동학 적분 이동(0.5s 무수신 시 정지),
   CONTROL_MODE="patrol"이면 잔불 근처 자동 순찰(rosbag 녹화용).
@@ -33,9 +33,11 @@ SPOT_CAM_OFFSET_M = (0.45, 0.0, 0.05)          # ROBOT="spot" 몸통 중심→�
 RES = (640, 480)                               # INTERFACE_SPEC
 FOCAL_MM = 12.0                                # 임시값 (hFOV ≈ 82°, 명세 미정)
 # 프레임 기준 주기. Spot World(rendering_dt 0.02)는 렌더 프레임이 다를 수 있음 → ros2 topic hz 실측 후 조정
-FRAME_SKIP = 3                                 # 렌더 60fps 기준 15Hz → ros2 topic hz 로 실측 후 조정 (10~15Hz)
+FRAME_SKIP = 1                                 # 실측 렌더 ≈21fps(/clock) 기준 ≈10Hz (12-12: 3 → 5.2Hz 라 명세 10~15Hz 미달)
 ODOM_STEP = 2                                  # 렌더 60fps 기준 30Hz → ros2 topic hz 로 실측 후 조정 (30~50Hz)
-SEM_LABELS_FRAME_SKIP = 59                     # /camera/semantic_labels 렌더 60fps 기준 ≈1Hz (명세 1Hz 또는 Latch)
+# CamSemLabels 는 CamSemantic 과 같은 RenderProduct·같은 type(semantic_segmentation)이라 frame skip 을 공유한다
+# (12-12 실측: 59 로 두면 /camera/semantic 까지 0.40Hz). 반드시 FRAME_SKIP 과 같게 둔다 → labels 도 ≈10Hz, Latch QoS 유지
+SEM_LABELS_FRAME_SKIP = FRAME_SKIP
 # CameraHelper 는 이미지·labels 에 같은 QoS 를 써서, labels 전용 helper 가 내는 이미지는 보조 토픽으로 보냄 (Isaac이 앞 '_' 를 빼서 실제로는 숨겨지지 않음)
 SEM_LABELS_AUX_TOPIC = "/_fire_digger/semantic_labels_aux"
 
