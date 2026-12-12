@@ -40,8 +40,16 @@ def test_buried_model_matches_report():
 
 def test_parse_isaac_labels():
     m = parse_semantic_labels({'0': {'class': 'BACKGROUND'}, '2': {'class': 'Hotspot_3cm,foo'},
+                               '4': 'temperature:314 class:exposed_ember',
+                               '5': 'class:Tree temperature:20',
+                               '6': 'temperature:80;class:buried_ember_zone',
+                               '7': 'exposed_ember',
                                'time_stamp': {'sec': 1}})
-    assert m == {0: 'background', 2: 'hotspot_3cm'}
+    assert m == {0: 'background', 2: 'hotspot_3cm', 4: 'exposed_ember',
+                 5: 'tree', 6: 'buried_ember_zone', 7: 'exposed_ember'}
+    sim = ThermalSimulator(ThermalParams())
+    assert sim.rule_for(m[4]).kind == 'exposed'
+    assert sim.rule_for(m[4]).delta_k == ThermalParams().spec_exposed_delta_k
 
 
 def test_night_detects_only_hotspots_with_correct_3d():

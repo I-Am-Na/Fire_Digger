@@ -18,6 +18,7 @@ import cv2
 import numpy as np
 
 _HOTSPOT_RE = re.compile(r'^hotspot(?:_(\d+(?:\.\d+)?)cm)?$')
+_CLASS_TOKEN_RE = re.compile(r'(?:^|[\s;])class:([^\s;]+)', re.IGNORECASE)
 
 # 1 cm -> 21 K, 5 cm -> 5 K 를 지나는 지수 곡선
 BURIED_L_CM = 4.0 / math.log(21.0 / 5.0)
@@ -33,8 +34,8 @@ def parse_semantic_labels(json_obj):
     """Isaac Sim semantic_labels JSON -> {id(int): label(str)}.
 
     형식 예: {"0": {"class": "BACKGROUND"}, "2": {"class": "hotspot_3cm"},
-             "time_stamp": {...}}
-    값이 문자열인 경우(인스턴스 라벨)도 받아준다.
+             "4": "temperature:314 class:exposed_ember", "time_stamp": {...}}
+    값이 다중 라벨 문자열("k:v k:v")이거나 단일 문자열인 경우도 받아준다.
     """
     out = {}
     for k, v in json_obj.items():
@@ -51,7 +52,11 @@ def parse_semantic_labels(json_obj):
 
 
 def normalize_label(label):
-    return str(label).split(',')[0].strip().lower()
+    text = str(label).strip()
+    m = _CLASS_TOKEN_RE.search(text)
+    if m:
+        text = m.group(1)
+    return text.split(',')[0].strip().lower()
 
 
 @dataclass
