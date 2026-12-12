@@ -122,16 +122,22 @@ map  ──(static identity: 0 0 0 0 0 0)──▶  odom  ──(Isaac Sim GT)�
 
 패키지 위치: `ros2_ws/src/ember_interfaces/action/ExcavateEmber.action`
 
+- **기구 및 동작 규약 (Spot Arm 볼트 체결형 갈퀴):**
+  - `APPROACH` 완료 시 로봇은 의심 열원 정면 **`0.70 ~ 0.85 m`** 거리(Spot Arm 갈퀴 유효 리치)에 정지하며, 주행 중 팔은 `Stow` 잠금, 굴착 중 다리는 `Standing` 고정으로 두 서브시스템 간 충돌을 방지합니다.
+  - **`dig_depth_m` 2단계 긁기 규약:** `0.05` = 1차 표층 낙엽·재 얕은 쓸기, `0.15` = 2차 미탐지 시 부엽토(5~10 cm) 깊은 긁기.
+  - **장애물 예외 처리 규약:** 고정 장애물(돌·굵은 뿌리) 걸림으로 관절 추종 오차가 임계치를 초과하면 전복 전에 안전 중단하고 팔을 복귀시킨 뒤 `success: false`, `message: "OBSTRUCTION: <상세 사유>"`로 반환합니다.
+  - *(3차 고도화 예정인 소화 탱크·노즐 제어 Action/토픽은 3차 착수 시 별도 확장하며 2차 계약에는 포함하지 않습니다.)*
+
 ```ros2
 # Goal: 굴착 목표 지점 (map 프레임 기준)
 string mission_id
 geometry_msgs/Point target_point    # 의심 열원 World 3D 좌표 (m)
-float32 dig_depth_m                 # 목표 굴착 깊이 (기본값 0.15)
+float32 dig_depth_m                 # 목표 굴착 깊이 (0.05: 1차 표층 낙엽 쓸기 | 0.15: 2차 부엽토 깊은 긁기, 기본값 0.15)
 float32 timeout_sec                 # 최대 허용 시간 (기본값 15.0)
 ---
 # Result: 굴착 완료 결과
 bool success                        # 굴착 동작 정상 완료 여부
-string message                      # 상태 요약 또는 실패 사유
+string message                      # 상태 요약 또는 실패 사유 (고정 장애물 중단 시 "OBSTRUCTION: ..." 접두사 사용)
 float32 elapsed_sec                 # 소요 시간 (초)
 ---
 # Feedback: 굴착 진행률
