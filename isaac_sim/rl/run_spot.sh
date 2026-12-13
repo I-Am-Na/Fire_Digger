@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# PostFire Spot 학습 후 자동 평가, 기존 실행 재평가와 재생을 지원한다.
+# prepare_spot.py로 만든 고정 팔 모델과 train_postfire.py, play_postfire.py를 사용한다.
+set -euo pipefail
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+lab="${ISAACLAB_PATH:-$HOME/IsaacLab}"
+mode="${1:-train}"
+if (( $# )); then shift; fi
+case "$mode" in
+    smoke) set -- "$root/train_postfire.py" --num_envs 64 --max_iterations 5 --critic_warmup 2 --run_name smoke --eval_trials 5 "$@" ;;
+    train) set -- "$root/train_postfire.py" --headless "$@" ;;
+    evaluate)
+        directory="$(realpath "${1:?평가할 학습 로그 폴더를 지정하세요}")"
+        shift
+        set -- "$root/train_postfire.py" --headless --evaluate "$directory" "$@"
+        ;;
+    tensorboard)
+        exec "$lab/_isaac_sim/python.sh" -m tensorboard.main \
+            --logdir "$HOME/fire_digger_rl_logs/rsl_rl/spot_postfire" --host 127.0.0.1 --port 6006 "$@"
+        ;;
+    play) set -- "$root/play_postfire.py" "$@" ;;
+    *) echo "Usage: $0 [smoke|train|evaluate|play|tensorboard] [options]" >&2; exit 2 ;;
+esac
+for file in collision_mesh.usd litter_collision.usd spawn_points.json terrain_height.npy terrain_meta.json; do
+    if [[ ! -s "$root/../postfire_world/$file" ]]; then
+        echo "PostFire 맵 파일 누락: $file (create_postfire_world.py 출력 확인)" >&2
+        exit 1
+    fi
+done
+cd "$lab"
+exec ./isaaclab.sh -p "$@"
