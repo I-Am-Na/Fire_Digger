@@ -1,5 +1,5 @@
 """Spot 자동 평가 결과를 CSV, TensorBoard, 오프라인 HTML로 저장한다.
-고정 명령을 정책·경사·명령별로 집계하고 정지·외란 응답을 비교한다.
+고정 명령, 정지·외란 응답과 험지 횡단·회전·접촉 진단을 비교한다.
 후진 궤적과 명령 추종 그래프를 그리고 학습 추이는 기존 이벤트에서 읽는다.
 """
 import csv
@@ -225,7 +225,47 @@ def curves(directory):
     return "".join(cards)
 
 
-def report_html(directory, summaries, seed, commands=(), responses=(), charts=""):
+def terrain_diagnostics_html(data):
+    if not data:
+        return ""
+    crossings = {}
+    for row in data["obstacle_trials"]:
+        crossings.setdefault((row["step"], row["obstacle_kind"]), []).append(row)
+    obstacle_rows = [
+        (step_label(step), {"rocks": "돌", "logs": "통나무"}[kind],
+         f'{sum(r["crossed"] for r in rows)}/{len(rows)}', mean(rows, "crossing_s"))
+        for (step, kind), rows in sorted(crossings.items())
+    ]
+    turns = [
+        (step_label(step), BAND_LABELS[band], "좌회전" if command == "spin_left" else "우회전",
+         len(rows), mean(rows, "within_pct"), mean(rows, "within_20s_pct"))
+        for (step, band, command), rows in group_trials(data["turn_trials"])
+    ]
+    trials = {(r["step"], r["band"], r["trial"]): r for r in data["contact_diagnostics"]}
+    groups = {}
+    for (step, band, _), row in trials.items():
+        groups.setdefault((step, band), []).append(row)
+    recoveries = [
+        (step_label(step), BAND_LABELS[band], len(rows), sum(r["first_s"] is not None for r in rows),
+         sum(r["outcome"] == "body_contact" for r in rows), sum(r["recovered"] is True for r in rows),
+         sum(r["outcome"] == "window_truncated" for r in rows))
+        for (step, band), rows in sorted(groups.items())
+    ]
+    return (
+        '<h2>장애물 횡단</h2><p><a href="obstacle_trials.csv">횡단 시행 CSV</a> · '
+        '돌과 통나무를 향해 전진하고, 장애물 중앙 부근을 지나 반대편 종료선을 넘은 경우를 셉니다.</p>'
+        + table_html(("정책", "장애물", "통과 건수", "통과 시간 s"), obstacle_rows)
+        + '<h2>제자리 회전</h2><p><a href="turn_trials.csv">회전 시행 CSV</a> · '
+        f'세 축의 절대 오차가 동시에 vx·vy 각각 {SETTLE_LINEAR_MPS:g} m/s, wz {SETTLE_YAW_RAD_S:g} rad/s 이내인 시간 비율입니다.</p>'
+        + table_html(("정책", "경사", "방향", "시행", "관찰 시간 대비 %", "20초 대비 %"), turns)
+        + '<h2>다리 접촉 후 회복 진단</h2><p><a href="contact_diagnostics.csv">링크별 접촉 CSV</a> · '
+        '첫 다리 접촉 후 최대 1초를 관찰합니다. 마지막 0.3초간 몸통·다리의 1 N 초과 표본이 없고 '
+        '몸통 기울기가 30° 이하면 회복으로 집계합니다. 지속시간은 20 ms 제어 주기에서 관측한 값입니다.</p>'
+        + table_html(("정책", "경사", "시행", "접촉 관측", "몸통 접촉", "회복", "관찰 시간 부족"), recoveries)
+    )
+
+
+def report_html(directory, summaries, seed, commands=(), responses=(), charts="", diagnostics=None):
     totals = [r for r in summaries if r["band"] == "all"]
     first, last = totals[0], totals[-1]
     warning = "소규모 점검입니다. 각 구간 100회 이상 평가 후 판단하세요." if last["trials"] < 200 else ""
@@ -297,12 +337,12 @@ article{{background:white;padding:14px;border-radius:10px}}svg{{display:block;wi
 <p>각 시행의 첫 종료까지 측정해 같은 가중치로 평균했습니다. 거리는 수평 누적 이동거리, 기울기는 중력 기준 몸통 기울기,
 미끄럼은 접촉력 1 N 초과 시 발의 수평 속도입니다. 접촉 표본이 없으면 미끄럼 평균에서 제외합니다.
 종료 사유가 겹치면 지형 추락, 몸통·다리 접촉, 맵 이탈, 시간 만료 순으로 집계합니다.</p>
-{details}
+{details}{terrain_diagnostics_html(diagnostics)}
 <h2>이번 실행의 학습 추이</h2><p>그래프마다 세로축 범위가 다릅니다. 학습 중 오차와 종료 지표의 집계 방식은 위 고정 시험과 다릅니다.</p>
 <main>{curves(directory)}</main></body></html>"""
 
 
-def save_report(out, directory, records, seed, models, response_records=(), traces=None):
+def save_report(out, directory, records, seed, models, response_records=(), traces=None, diagnostics=None):
     summaries = aggregate(records)
     command_rows = [dict(step=step, band=band, command=command, **summarize(group))
                     for (step, band, command), group in group_trials(r for r in records if "command" in r)]
@@ -314,6 +354,8 @@ def save_report(out, directory, records, seed, models, response_records=(), trac
     if response_rows:
         write_csv(out / "response_trials.csv", response_records)
         write_csv(out / "response_summary.csv", response_rows)
+    for name, rows in (diagnostics or {}).items():
+        write_csv(out / f"{name}.csv", rows)
     charts = ""
     if traces:
         write_traces(out / "backward_traces.csv", traces)
@@ -330,7 +372,9 @@ def save_report(out, directory, records, seed, models, response_records=(), trac
                 for key, value in row.items():
                     if key not in ("step", "band", "command") and value is not None:
                         writer.add_scalar(f"{namespace}/{row['band']}/{row['command']}/{key}", value, row["step"])
-    (out / "report.html").write_text(report_html(directory, summaries, seed, command_rows, response_rows, charts), encoding="utf-8")
+    (out / "report.html").write_text(
+        report_html(directory, summaries, seed, command_rows, response_rows, charts, diagnostics), encoding="utf-8"
+    )
     for row in summaries:
         if row["band"] == "all":
             print(f"[결과] {row['step']:4}회 | 생존 {row['survival_pct']:.1f}% | 성공 {row['success_pct']:.1f}% "

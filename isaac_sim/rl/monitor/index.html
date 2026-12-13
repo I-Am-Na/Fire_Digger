@@ -1,0 +1,111 @@
+<!doctype html>
+<!-- GPU PC A의 Spot 학습 상태, 추세 판단, 체크포인트를 표시한다.
+     monitor.js가 spot_monitor의 스냅샷을 조회한다.
+     Isaac Sim이나 팀 관제 화면과 독립적으로 열린다. -->
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Spot 강화학습 모니터 · Fire Digger</title>
+  <link rel="stylesheet" href="/monitor.css">
+  <script defer src="/monitor.js"></script>
+</head>
+<body>
+  <aside class="sidebar">
+    <div class="brand">
+      <span class="brand-icon" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+      <div><strong>Fire Digger</strong><small>GPU PC A · 시뮬레이션</small></div>
+    </div>
+    <nav aria-label="학습 실행">
+      <h2>학습 실행</h2>
+      <button id="follow" class="follow" type="button" aria-pressed="true"><i></i>현재 실행 자동 선택</button>
+      <div id="runs" class="runs"></div>
+    </nav>
+    <div class="log-root"><span>로그 폴더</span><code id="root">—</code></div>
+  </aside>
+
+  <main>
+    <header class="page-header">
+      <div>
+        <p class="context">POSTFIRE / SPOT PPO</p>
+        <h1>강화학습 모니터</h1>
+      </div>
+      <span class="connection" id="connection" role="status"><i></i><span>연결 중</span></span>
+    </header>
+    <section class="empty panel" id="empty">
+      <h2 id="empty-title">학습 로그를 불러오는 중</h2>
+      <p id="empty-message"></p>
+    </section>
+    <div id="dashboard" hidden>
+      <section class="progress-card panel" aria-labelledby="progress-title">
+        <div class="progress-main">
+          <div class="progress-header">
+            <div><h2 id="progress-title">학습 진행률</h2><p id="run-name" class="mono"></p></div>
+            <span id="phase" class="phase"></span>
+          </div>
+          <div class="progress-values"><strong id="progress-value">—</strong><span id="iterations" class="mono"></span></div>
+          <progress id="progress" max="100" aria-label="학습 진행률"></progress>
+          <div class="progress-footer"><span id="iteration-info"></span><span id="saved-at"></span></div>
+          <p id="run-message" class="run-message" hidden></p>
+        </div>
+        <div class="run-details">
+          <div><span>예상 남은 시간</span><strong id="eta">—</strong></div>
+          <dl><div><dt>병렬 환경</dt><dd id="environments">—</dd></div>
+              <div><dt>시드</dt><dd id="seed">—</dd></div>
+              <div><dt>시작 시각</dt><dd id="started">—</dd></div></dl>
+        </div>
+      </section>
+
+      <div class="metrics" aria-label="최근 학습 지표">
+        <article class="panel metric"><h2>평균 보상</h2><div><strong id="metric-reward">—</strong></div></article>
+        <article class="panel metric"><h2>평균 에피소드 길이</h2><div><strong id="metric-length">—</strong><span>스텝</span></div></article>
+        <article class="panel metric"><h2>학습 처리 속도</h2><div><strong id="metric-fps">—</strong><span>스텝/초</span></div></article>
+        <article class="panel metric"><h2>스폰 경사 상한</h2><div><strong id="metric-slope">—</strong><span>°</span></div></article>
+      </div>
+
+      <section class="panel assessment" aria-labelledby="assessment-title">
+        <header class="section-header">
+          <div><h2 id="assessment-title">학습이 좋은 방향으로 가고 있나요?</h2><p id="assessment-window"></p></div>
+          <span id="assessment-state" class="phase" role="status"></span>
+        </header>
+        <p id="assessment-summary" class="assessment-summary"></p>
+        <a id="assessment-report" class="assessment-report" target="_blank" rel="noopener" hidden>고정 명령 평가 결과 보기 ↗</a>
+        <div class="assessment-data" id="assessment-data" hidden>
+          <table>
+            <caption class="sr-only">최근 두 구간의 학습 지표 평균과 해석</caption>
+            <thead><tr><th scope="col">지표</th><th scope="col">직전 평균</th><th scope="col">최근 평균</th><th scope="col">해석</th></tr></thead>
+            <tbody id="assessment-rows"></tbody>
+          </table>
+          <details class="assessment-rules">
+            <summary>판단 기준</summary>
+            <p>같은 커리큘럼의 연속 두 구간을 비교합니다. 변화가 직전 평균의 5%와 아래 기준 중 큰 값에 도달하면 추세에 반영합니다.</p>
+            <p>맵 이탈 3%p, 추종 오차 지표 각 0.02, 에피소드 길이 25스텝, 평균 보상 2점. 추종 오차는 학습 로그의 집계값입니다. 실제 주행 성공 여부는 고정 명령 평가에서 확인하세요.</p>
+          </details>
+        </div>
+      </section>
+
+      <section class="trends" aria-labelledby="trends-title">
+        <header class="section-header">
+          <div><h2 id="trends-title">학습 지표 추이</h2><p>가로축은 누적 학습 반복입니다.</p></div>
+          <div id="ranges" class="ranges" aria-label="그래프 범위">
+            <button type="button" data-range="all" aria-pressed="true">전체</button>
+            <button type="button" data-range="100" aria-pressed="false">최근 100회</button>
+            <button type="button" data-range="500" aria-pressed="false">최근 500회</button>
+          </div>
+        </header>
+        <div class="charts" id="charts"></div>
+      </section>
+
+      <section class="panel checkpoint-panel" aria-labelledby="checkpoints-title">
+        <header class="section-header">
+          <div><h2 id="checkpoints-title">체크포인트</h2><p id="checkpoint-count"></p></div>
+          <a id="report" target="_blank" rel="noopener" hidden>평가 보고서 열기 ↗</a>
+        </header>
+        <div id="checkpoints"></div>
+        <details id="older-checkpoints" hidden><summary>이전 체크포인트</summary><div id="older-list"></div></details>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

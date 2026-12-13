@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# PostFire Spot 학습 후 자동 평가, 기존 실행 재평가와 재생을 지원한다.
+# PostFire Spot 학습, 자동 평가, 재생과 체크포인트 영상 저장을 지원한다.
 # prepare_spot.py로 만든 고정 팔 모델과 train_postfire.py, play_postfire.py를 사용한다.
+# monitor와 tensorboard는 Isaac Sim 앱을 열지 않고 학습 로그를 조회한다.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 lab="${ISAACLAB_PATH:-$HOME/IsaacLab}"
@@ -14,12 +15,18 @@ case "$mode" in
         shift
         set -- "$root/train_postfire.py" --headless --evaluate "$directory" "$@"
         ;;
+    video)
+        source_path="$(realpath "${1:?영상으로 만들 학습 로그 폴더 또는 체크포인트를 지정하세요}")"
+        shift
+        set -- "$root/train_postfire.py" --headless --video_from "$source_path" "$@"
+        ;;
     tensorboard)
         exec "$lab/_isaac_sim/python.sh" -m tensorboard.main \
             --logdir "$HOME/fire_digger_rl_logs/rsl_rl/spot_postfire" --host 127.0.0.1 --port 6006 "$@"
         ;;
+    monitor) exec "$lab/_isaac_sim/python.sh" "$root/spot_monitor.py" "$@" ;;
     play) set -- "$root/play_postfire.py" "$@" ;;
-    *) echo "Usage: $0 [smoke|train|evaluate|play|tensorboard] [options]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [smoke|train|evaluate|video|play|tensorboard|monitor] [options]" >&2; exit 2 ;;
 esac
 for file in collision_mesh.usd litter_collision.usd spawn_points.json terrain_height.npy terrain_meta.json; do
     if [[ ! -s "$root/../postfire_world/$file" ]]; then

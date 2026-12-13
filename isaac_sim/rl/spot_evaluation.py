@@ -1,6 +1,6 @@
 """학습이 끝난 Spot 정책들을 PostFire 맵의 같은 출발점·속도 명령으로 시험한다.
 Isaac Lab Play 태스크에서 자동 리셋 전 상태와 최초 종료 원인을 수집한다.
-고정 명령과 별도의 정지·외란 시험을 spot_metrics와 spot_report로 분석한다.
+spot_metrics와 spot_terrain_evaluation의 주행·접촉 지표를 spot_report로 저장한다.
 """
 import json
 import math
@@ -13,6 +13,8 @@ import torch
 from spot_metrics import (PUSH_DELTA_MPS, RESPONSE_AT_S, RESPONSE_MODES, response_metrics,
                           tracking_metrics)
 from spot_report import save_report
+from spot_terrain_evaluation import (ContactDiagnostics, diagnostic_contact, obstacle_metrics, obstacle_scenarios,
+                                     turn_metrics, turn_scenarios)
 
 MILESTONES = (500, 1000, 2000, 3000)
 BANDS = (15, 20)
@@ -150,9 +152,13 @@ class Measurements:
             first_episode = samples[:int(n), index]
             if event_step is not None:
                 row.update(response_metrics(first_episode, event_step, dt, reason == "time_out", case["command"]))
+            elif "obstacle_id" in case:
+                row.update(obstacle_metrics(first_episode, case, dt, reason == "time_out"))
             else:
                 metrics, trace = tracking_metrics(first_episode, starts[index], dt, case["command"] == "backward")
                 row.update(metrics)
+                if case["command"] in ("spin_left", "spin_right"):
+                    row.update(turn_metrics(first_episode, len(self.samples)))
                 if trace is not None:
                     traces[(step, case["band"], case["trial"])] = trace
             rows.append(row)
@@ -212,7 +218,7 @@ def rollout(env, policy, cases, commands, step, seed, app, response=False):
     return meter.records(cases, step, base.step_dt, event_step)
 
 
-def evaluate(directory, baseline, trials, seed, device, app):
+def evaluate(directory, baseline, trials, seed, device, app, rough_diagnostics=False):
     import gymnasium as gym
     from isaaclab_rl.rsl_rl import RslRlVecEnvWrapper
     from isaaclab_tasks.utils import parse_env_cfg
@@ -234,6 +240,13 @@ def evaluate(directory, baseline, trials, seed, device, app):
     cfg.commands.base_velocity.resampling_time_range = (25.0, 25.0)
     cfg.commands.base_velocity.rel_standing_envs = 0.0
     cfg.commands.base_velocity.debug_vis = False
+    if rough_diagnostics:
+        world = json.loads((Path(WORLD_DIR) / "world_gt.json").read_text())
+        bounds = cfg.terminations.terrain_out_of_bounds.params
+        obstacles = obstacle_scenarios(points, world, len(cases), seed, bounds["half_size_m"] - bounds["buffer_m"])
+        turns = turn_scenarios(cases)
+        # 공통 시험의 1 N·대상 링크·센서 이력은 진단 롤아웃과 동일하다.
+        cfg.terminations.body_contact.func = diagnostic_contact
     agent = load_cfg_from_registry(TASK_PLAY, "rsl_rl_cfg_entry_point")
     raw = gym.make(TASK_PLAY, cfg=cfg)
     try:
@@ -246,6 +259,9 @@ def evaluate(directory, baseline, trials, seed, device, app):
         out.mkdir(parents=True)
         print(f"[평가] 정책당 고정 명령 {len(cases)}회 · 정지·외란 {len(responses)}회 → {out}", flush=True)
         records, response_records, traces = [], [], {}
+        diagnostics = {}
+        if rough_diagnostics:
+            diagnostics = {"obstacle_trials": [], "turn_trials": [], "contact_diagnostics": []}
         for step, path in {0: baseline, **models}.items():
             if step == 0:
                 def policy(obs):
@@ -263,7 +279,21 @@ def evaluate(directory, baseline, trials, seed, device, app):
             commands = prepare_trials(base, responses, WORLD_DIR)
             response_batch, _ = rollout(env, policy, responses, commands, step, seed, app, response=True)
             response_records.extend(response_batch)
-        save_report(out, directory, records, seed, {0: baseline, **models}, response_records, traces)
+            if rough_diagnostics:
+                print(f"[평가] {path.name} 장애물 횡단 · 제자리 회전 · 접촉 진단", flush=True)
+                for name, batch_cases in (("obstacle_trials", obstacles), ("turn_trials", turns)):
+                    commands = prepare_trials(base, batch_cases, WORLD_DIR)
+                    rows, _ = rollout(env, policy, batch_cases, commands, step, seed, app)
+                    diagnostics[name].extend(rows)
+                commands = prepare_trials(base, cases, WORLD_DIR)
+                contact = base.fd_contact_diagnostics = ContactDiagnostics(base)
+                try:
+                    rows, _ = rollout(env, policy, cases, commands, step, seed, app)
+                    diagnostics["contact_diagnostics"].extend(contact.records(rows, base.step_dt))
+                finally:
+                    base.fd_contact_diagnostics = None
+        save_report(out, directory, records, seed, {0: baseline, **models}, response_records, traces,
+                    diagnostics=diagnostics)
         print(f"[평가 완료] {(out / 'report.html').as_uri()}", flush=True)
     finally:
         raw.close()

@@ -16,10 +16,73 @@ from torch.utils.tensorboard import SummaryWriter
 
 from spot_evaluation import Measurements, REASONS, checkpoints, response_scenarios, rollout, scenarios
 from spot_metrics import PUSH_DELTA_MPS, reference_pose, response_metrics, tracking_metrics
-from spot_report import aggregate, save_report
+from spot_report import aggregate, save_report, terrain_diagnostics_html
+from spot_terrain_evaluation import ContactDiagnostics, contact_records, diagnostic_contact, obstacle_metrics, turn_metrics
 
 
 class EvaluationTest(unittest.TestCase):
+    def test_contact_diagnostics_delays_only_leg_contact(self):
+        data = NS(net_forces_w_history=torch.zeros(2, 3, 2, 3))
+        data.net_forces_w_history[:, 0, 1, 2] = 2.0
+        data.net_forces_w_history[1, 1, 0, 2] = 4.0
+        sensor = NS(body_names=["body", "fl_lleg"], data=data)
+        class Scene(dict):
+            sensors = {"contact_forces": sensor}
+
+        env = NS(num_envs=2, device="cpu", step_dt=0.1, max_episode_length=20,
+                 episode_length_buf=torch.ones(2, dtype=torch.long),
+                 scene=Scene(robot=NS(data=NS(projected_gravity_b=torch.tensor([[0., 0., -1.]] * 2)))))
+        cfg = NS(name="contact_forces", body_ids=[0, 1])
+        self.assertEqual(diagnostic_contact(env, 1.0, cfg).tolist(), [True, True])
+        env.fd_contact_diagnostics = ContactDiagnostics(env)
+        self.assertEqual(diagnostic_contact(env, 1.0, cfg).tolist(), [False, True])
+        data.net_forces_w_history.zero_()
+        for tick in range(2, 11):
+            env.episode_length_buf.fill_(tick)
+            self.assertFalse(diagnostic_contact(env, 1.0, cfg)[0])
+        env.episode_length_buf.fill_(11)
+        self.assertTrue(diagnostic_contact(env, 1.0, cfg)[0])
+
+        case = dict(step=0, band=20, trial=1, command="forward", x=0, y=0, slope=20)
+        trials = [dict(case, seconds=1.1, reason="body_contact"), dict(case, trial=2, seconds=0.1, reason="body_contact")]
+        rows = env.fd_contact_diagnostics.records(trials, 0.1)
+        self.assertEqual([row["outcome"] for row in rows], ["window_complete", "body_contact", "body_contact"])
+        self.assertTrue(rows[0]["recovered"])
+        self.assertAlmostEqual(rows[0]["contact_s"], 0.1)
+        self.assertEqual(rows[1]["max_force_n"], 4.0)
+
+        force = np.array([[0., 2.], [0., 3.], [0., 0.], [0., 2.]])
+        rows = contact_records(dict(case, reason="time_out"), force, np.zeros(4), sensor.body_names, 0, 1., 0.02, 50)
+        self.assertEqual(rows[0]["outcome"], "window_truncated")
+        self.assertIsNone(rows[0]["recovered"])
+        self.assertAlmostEqual(rows[0]["longest_contact_s"], 0.04)
+        self.assertAlmostEqual(rows[0]["contact_s"], 0.06)
+
+    def test_obstacle_crossing_requires_crossing_in_corridor_before_termination(self):
+        case = dict(obstacle_x=0., obstacle_y=0., radius_m=0.3, yaw=0., obstacle_kind="rocks")
+        path = np.array([[-1., 0.], [-0.2, 0.], [0.2, 0.], [1., 0.]])
+        self.assertTrue(obstacle_metrics(path, case, 0.02, True)["crossed"])
+        self.assertFalse(obstacle_metrics(path, case, 0.02, False)["crossed"])
+        path[1:3, 1] = 0.4
+        self.assertFalse(obstacle_metrics(path, case, 0.02, True)["crossed"])
+
+    def test_turn_axes_must_be_within_tolerance_simultaneously(self):
+        samples = np.zeros((4, 14))
+        samples[:, 6] = 0.4
+        samples[:, 7:10] = [[0.0, 0.0, 0.4], [0.2, 0.0, 0.4], [0.0, 0.2, 0.4], [0.0, 0.0, 0.1]]
+        self.assertEqual(turn_metrics(samples, 10), {"within_pct": 25., "within_20s_pct": 10.})
+
+    def test_diagnostic_report_counts_trials_with_multiple_contact_links_once(self):
+        row = dict(step=500, band=20, trial=1, first_s=0.2, outcome="window_complete", recovered=True)
+        data = {
+            "obstacle_trials": [dict(step=500, obstacle_kind="logs", crossed=True, crossing_s=6.0)],
+            "turn_trials": [dict(step=500, band=20, command="spin_left", within_pct=52.0, within_20s_pct=45.0)],
+            "contact_diagnostics": [dict(row, link="fl_lleg"), dict(row, link="fr_lleg")],
+        }
+        html = terrain_diagnostics_html(data)
+        contact = html.split("다리 접촉 후 회복 진단")[1]
+        self.assertIn("<td>500회</td><td>19~20°</td><td>1</td><td>1</td><td>0</td><td>1</td><td>0</td>", contact)
+
     def test_resume(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp)

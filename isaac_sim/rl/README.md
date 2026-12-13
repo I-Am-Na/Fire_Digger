@@ -22,6 +22,106 @@
 
 재개 시 반복 수는 추가 횟수이며 critic 예열을 생략한다. play 명령은 체크포인트 옆 exported/policy.pt를 생성한다. 배포 전 관절 순서와 기본 자세를 확인한다.
 
+## 학습 중간 정책을 영상으로 보기
+
+`--video_every`는 이어 학습한 횟수를 기준으로 체크포인트를 저장한다. 학습을 마치면 시작 정책, 지정한 간격의 중간 정책과 최종 정책을 로봇 한 대로 재생해 MP4를 만든다. 영상은 같은 시드와 19~20° 출발점에서 전진 명령 0.4 m/s로 촬영한다. 기본 8초 동안 추적하며, 먼저 종료되면 자동 리셋 직전 자세를 잠시 보여 준다.
+
+```bash
+checkpoint="$HOME/fire_digger_rl_logs/rsl_rl/spot_postfire/2026-12-12_18-00-27/model_499.pt"
+
+./isaac_sim/rl/run_spot.sh train --resume "$checkpoint" --reward_profile rough \
+  --num_envs 256 --max_iterations 30 --seed 42 --video_every 10 --skip_eval \
+  --run_name rough_video_30
+```
+
+위 예에서는 추가 학습 10·20·30회에 저장한 `model_509.pt`, `model_519.pt`, `model_529.pt`와 시작 모델 `model_499.pt`를 촬영한다. `--skip_eval`은 수치 평가를 생략한다. 영상은 터미널의 `[영상 완료]` 경로인 `<실행 폴더>/videos/<촬영 시각>/`에 저장된다. `videos.json`에는 사용 모델, 초기 조건, 종료 사유와 시뮬레이션 시간이 기록된다.
+
+이미 저장된 모델은 학습 없이 촬영할 수 있다. 실행 폴더를 넘기면 저장된 모든 체크포인트와 찾을 수 있는 시작 모델을 촬영한다. 학습 도중 중단한 실행 폴더도 지정할 수 있다.
+
+```bash
+./isaac_sim/rl/run_spot.sh video "$checkpoint" --video_seconds 6
+```
+
+## 500회 정책에서 맵 이탈 종료 처리 비교
+
+`--map_exit timeout`(기본값)은 학습에서 맵 이탈을 시간 제한 종료로 처리한다. `--map_exit failure`는 실패 종료로 처리한다. 두 실행 모두 몸통의 x 또는 y 절댓값이 9.4 m를 넘으면 에피소드가 끝난다. 아래 명령은 같은 체크포인트에서 각각 200회 추가 학습한다. 다른 실행을 비교할 때는 `checkpoint`를 해당 500회 모델 경로로 바꾼다.
+
+```bash
+checkpoint="$HOME/fire_digger_rl_logs/rsl_rl/spot_postfire/2026-12-12_18-00-27/model_499.pt"
+
+./isaac_sim/rl/run_spot.sh train --resume "$checkpoint" --max_iterations 200 --num_envs 1024 --seed 42 --eval_seed 116 --map_exit timeout --run_name map_exit_timeout_200
+./isaac_sim/rl/run_spot.sh train --resume "$checkpoint" --max_iterations 200 --num_envs 1024 --seed 42 --eval_seed 116 --map_exit failure --run_name map_exit_failure_200
+```
+
+각 실행의 터미널과 `params/env.yaml`의 `terminations.terrain_out_of_bounds.time_out`에서 적용값을 확인한다. 양쪽에서 최종 `model_699.pt`를 저장한다. 같은 평가 시드로 측정한 500회·700회 차이를 `command_summary.csv`의 후진 이탈률과 `summary.csv`의 20초 생존율, 주행 성공률, 수평·회전 추종 오차로 비교한다. 후진 이탈 건수는 `trials.csv`에서 `command=backward`와 `reason=terrain_out_of_bounds`인 행을 센다.
+
+## 추종 보상 묶음으로 이어 학습
+
+`--reward_profile tracking`은 수평·회전 추종 오차에 더 민감하게 만들고, 발의 접촉 타이밍을 맞추는 `gait` 보상의 비중을 줄인다. 아래 값은 1차 비교용이다.
+
+| 항목 | 기본 `spot` | `tracking` |
+| --- | ---: | ---: |
+| 수평 추종 오차 척도 `std` | 1.0 m/s | 0.6 m/s |
+| 회전 추종 오차 척도 `std` | 2.0 rad/s | 1.0 rad/s |
+| 보행 패턴 `gait` 가중치 | 10.0 | 5.0 |
+
+맵 이탈 실험 A를 대조군으로 사용한다. 같은 500회 체크포인트에서 200회를 추가하고 같은 고정 명령으로 평가한다.
+
+```bash
+checkpoint="$HOME/fire_digger_rl_logs/rsl_rl/spot_postfire/2026-12-12_18-00-27/model_499.pt"
+
+./isaac_sim/rl/run_spot.sh train --resume "$checkpoint" --max_iterations 200 \
+  --num_envs 1024 --seed 42 --eval_seed 116 --map_exit timeout \
+  --reward_profile tracking --run_name reward_tracking_200
+```
+
+터미널과 `params/env.yaml`의 `rewards`에서 적용값을 확인한다. `--yaw_tracking_std`를 함께 지정하면 선택한 프로필의 회전 오차 척도를 덮어쓴다. 프로필을 비교할 때는 고정 명령 평가의 수평·회전 오차, 후진 이탈, 20초 생존율과 주행 성공률을 사용한다. 학습 중 평균 보상은 실행 안에서 추세를 확인하는 데 쓴다.
+
+## Spot 기존 보상과 험지 보상 비교
+
+`spot`과 `rough`를 같은 500회 체크포인트에서 각각 200회 이어 학습한다. 표의 수치는 첫 비교용이다. 양쪽 모두 48차원 관측, 속도 추종 보상, 커리큘럼과 몸통·다리 1 N 종료 조건을 사용한다.
+
+| 항목 | `rough`에서 적용하는 내용 |
+| --- | --- |
+| 발 높이 | 지형 높이표 기준 10 cm 목표를 넘는 쪽의 제곱 오차에 0.25를 곱한다. |
+| 보행 타이밍 | 저속·회전·경사·장애물 인근에서 대각선 동기화와 발별 시간 편차 항목을 기존의 35~100%로 적용한다. 이동 중 발 디딤 점수는 0.3초에서 부드럽게 정점에 도달한 뒤 감소하며, 명령 방향 이동이 있어야 점수를 받는다. |
+| 몸통 자세 | 주변 지형 표본으로 추정한 지지면에 대해 15°, 수직 자세에 대해 6°의 허용 범위를 둔다. 두 범위를 모두 벗어나면 기울기 초과분을 벌점으로 적용하고, 기존 롤·피치 각속도 벌점도 사용한다. |
+
+저장소 루트에서 실행한다.
+
+```bash
+checkpoint="$HOME/fire_digger_rl_logs/rsl_rl/spot_postfire/2026-12-12_18-00-27/model_499.pt"
+
+for profile in spot rough; do
+  ./isaac_sim/rl/run_spot.sh train --resume "$checkpoint" --max_iterations 200 \
+    --num_envs 1024 --seed 42 --map_exit timeout --reward_profile "$profile" \
+    --eval_trials 100 --eval_seed 116 --eval_rough_diagnostics --run_name "rough_ab_${profile}_200" || break
+done
+```
+
+두 실행의 `model_699.pt`를 `report.html`의 고정 명령 성공률과 장애물 횡단 결과로 비교하고, 각 보고서에 함께 평가한 `model_499.pt`도 확인한다. 추가 평가는 다음 CSV에 기록한다.
+
+- `obstacle_trials.csv`는 PostFire의 동일한 장애물과 접근점으로부터 돌·통나무 중심부를 거쳐 반대편까지 진행했는지 기록한다. 판정은 `world_gt.json`의 수평 좌표와 몸통 궤적을 사용한다.
+- `turn_trials.csv`는 `vx=vy=0`, `wz=±0.4 rad/s`로 회전시키고, 축별 오차가 동시에 `vx·vy ≤ 0.10 m/s`, `wz ≤ 0.20 rad/s`인 시간의 비율을 기록한다. 관찰 시간과 전체 20초 기준을 함께 제공한다.
+- `contact_diagnostics.csv`는 고정 명령을 다시 적용하고 첫 다리 접촉 뒤 최대 1초간의 링크별 최대 힘과 20 ms 표본 기준 누적·최장 연속 접촉 시간을 기록한다. 몸통 접촉·추락·맵 이탈은 즉시 종료한다. 마지막 0.3초간 몸통·다리 접촉 표본이 없고 기울기 30° 이하이면 진단상 회복으로 표시한다. 시간이 부족한 경우와 몸통 접촉은 별도로 표시한다.
+
+이 프로필은 지형 높이표로 발 높이를 계산한다. 돌·통나무의 위치는 타이밍 보상과 횡단 평가에 쓰고, 충돌 표면의 레이캐스트 높이는 아직 확인 안 함이다.
+
+## 실시간 학습 모니터
+
+GPU PC A에서 저장소 루트를 기준으로 아래 명령을 실행하고 같은 PC의 브라우저에서 [Spot 강화학습 모니터](http://127.0.0.1:8765)를 연다. 학습은 별도 터미널의 `run_spot.sh train`으로 실행한다. 모니터는 기존 Isaac Python과 TensorBoard를 사용한다.
+
+```bash
+./isaac_sim/rl/run_spot.sh monitor
+```
+
+- 3초마다 로그를 확인한다. 초기화, Critic 예열, PPO 학습, 자동 평가, 완료 및 중단 상태를 표시한다. 보상, 에피소드 길이, 추종 오차 지표, 맵 이탈 종료 지표와 스폰 경사 상한의 추이를 볼 수 있다.
+- 그래프 위의 **학습이 좋은 방향으로 가고 있나요?**에서 같은 커리큘럼의 직전 30회와 최근 30회 평균을 비교한다. 맵 이탈, 수평 속도 오차, 회전 속도 오차로 방향을 판단한다. 에피소드 길이와 보상은 해석에 함께 표시한다. 예열 또는 커리큘럼 전환 직후에는 같은 조건의 연속 60회 기록을 기다린다.
+- 변화 기준은 직전 평균의 5%와 항목별 최소 폭 중 큰 값이다. 최소 폭은 맵 이탈 3%p, 추종 오차 지표 각 0.02, 에피소드 길이 25스텝, 보상 2점이다. 이 판정은 학습 중 추세를 보기 위한 것이며 주행 성공률과 명령별 오차는 자동 평가 보고서에서 확인한다.
+- 이어 학습할 때 진행률은 추가로 요청한 반복 횟수를 기준으로 계산한다. 그래프와 체크포인트는 누적 반복으로 표시한다. 예상 시간은 최근 반복 속도로 계산한 학습 종료까지의 추정치이며 자동 평가 시간은 별도로 걸린다.
+- 왼쪽 목록에서 과거 실행을 선택한다. 이전 버전의 로그는 보존된 이벤트와 완료 파일로 상태를 표시한다. 평가 보고서가 생성되면 해당 실행 화면에서 열 수 있다.
+- 포트를 바꾸려면 `monitor --port 8766`을 사용한다. 학습에서 `--log_root /path/to/logs`를 지정했다면 `monitor --log-root /path/to/logs`처럼 같은 상위 폴더를 지정한다. 모니터 터미널의 `Ctrl+C`로 화면 서버를 종료한다.
+
 ## 자동 평가와 결과 확인
 
 `train`이 정상 종료되면 같은 프로세스에서 학습 씬을 닫고 평가용 Play 씬을 연다. 원본 NVIDIA 정책과 500·1,000·2,000·3,000회 및 마지막 업데이트 정책 중 실제 저장된 대상을 비교한다. 반복 번호는 0부터 시작하므로 500회 모델은 `model_499.pt`다. 이어 학습한 경우 원래 폴더가 남아 있으면 재개 이전의 비교 모델도 찾는다. 이전 버전에서 정확한 비교 시점 파일이 없으면 해당 시점을 건너뛴다.
