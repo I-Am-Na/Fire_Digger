@@ -1,0 +1,118 @@
+{
+  "frame": "map",
+  "unit": "m",
+  "seed": 0,
+  "source": "isaac_sim/PostFireMountain.usd",
+  "file": "terrain_height.npy",
+  "origin_x": -10.0,
+  "origin_y": -10.0,
+  "resolution": 0.1,
+  "shape": [
+    201,
+    201
+  ],
+  "index": "H[iy, ix], x = origin_x + ix*resolution, y = origin_y + iy*resolution",
+  "slope_mean_deg": 14.68,
+  "slope_max_deg": 24.3,
+  "height_range_m": [
+    -2.59,
+    2.7
+  ],
+  "section_base_z": -5.088,
+  "spawn_xyz": [
+    -7.5,
+    4.5,
+    1.108
+  ],
+  "spawn_max_slope_1m_deg": 11.8,
+  "ground_state": "dry_soil_ash",
+  "ground_friction": [
+    0.8,
+    0.7
+  ],
+  "traversability": {
+    "ok": true,
+    "reachable_free_frac": 1.0,
+    "unreachable_embers": [],
+    "blocked_frac": 0.085,
+    "terrain_slope_over_limit_frac": 0.0,
+    "combined_slope_over_limit_frac_excl_obstacles": 0.0038,
+    "slope_limit_deg": 30.0,
+    "step_ok_m": 0.15,
+    "robot_radius_m": 0.4
+  },
+  "collision_mesh": {
+    "file": "collision_mesh.usd",
+    "prim_path": "/World/CollisionMesh",
+    "vertices": 42791,
+    "triangles": 84684,
+    "parts": {
+      "terrain": 1,
+      "rocks": 8,
+      "logs": 8,
+      "stumps": 8
+    },
+    "friction": [
+      0.8,
+      0.7
+    ],
+    "bounds_m": [
+      [
+        -10.0,
+        -10.0,
+        -2.588
+      ],
+      [
+        10.0,
+        10.0,
+        2.703
+      ]
+    ]
+  },
+  "litter_collision": {
+    "file": "litter_collision.usd",
+    "prim_path": "/World/LitterMesh",
+    "vertices": 962,
+    "triangles": 1840,
+    "parts": {
+      "litter": 2
+    },
+    "friction": [
+      0.6,
+      0.5
+    ],
+    "compliant": {
+      "stiffness": 2500.0,
+      "damping": 250.0
+    },
+    "bounds_m": [
+      [
+        -6.21,
+        -8.862,
+        -1.835
+      ],
+      [
+        2.155,
+        9.064,
+        1.994
+      ]
+    ],
+    "compliant_rand": {
+      "stiffness": [
+        1500.0,
+        6000.0
+      ],
+      "damping": [
+        150.0,
+        500.0
+      ]
+    }
+  },
+  "spawn_points": {
+    "file": "spawn_points.json",
+    "count": 151,
+    "candidate_area_frac": 0.361,
+    "per_5m_cell_min": 3,
+    "per_5m_cell_max": 14
+  }
+}

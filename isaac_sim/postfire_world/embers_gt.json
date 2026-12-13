@@ -1,0 +1,112 @@
+{
+  "frame": "map",
+  "unit": "m",
+  "seed": 0,
+  "labels": [
+    "exposed_ember"
+  ],
+  "temp_range_c": {
+    "exposed_ember": [
+      220,
+      380
+    ]
+  },
+  "embers": [
+    {
+      "id": "Ember_00",
+      "prim_path": "/World/PostFireWorld/Embers/Ember_00",
+      "label": "exposed_ember",
+      "kind": "exposed",
+      "x": 8.002,
+      "y": 7.48,
+      "z": 1.652,
+      "temp_c": 254,
+      "radius_m": 0.075,
+      "thickness_m": 0.038
+    },
+    {
+      "id": "Ember_01",
+      "prim_path": "/World/PostFireWorld/Embers/Ember_01",
+      "label": "exposed_ember",
+      "kind": "exposed",
+      "x": -2.862,
+      "y": -1.073,
+      "z": -0.5,
+      "temp_c": 365,
+      "radius_m": 0.075,
+      "thickness_m": 0.043
+    },
+    {
+      "id": "Ember_02",
+      "prim_path": "/World/PostFireWorld/Embers/Ember_02",
+      "label": "exposed_ember",
+      "kind": "exposed",
+      "x": -9.098,
+      "y": 7.237,
+      "z": 1.404,
+      "temp_c": 236,
+      "radius_m": 0.075,
+      "thickness_m": 0.041
+    },
+    {
+      "id": "Ember_03",
+      "prim_path": "/World/PostFireWorld/Embers/Ember_03",
+      "label": "exposed_ember",
+      "kind": "exposed",
+      "x": 4.316,
+      "y": -9.051,
+      "z": -0.849,
+      "temp_c": 285,
+      "radius_m": 0.075,
+      "thickness_m": 0.036
+    },
+    {
+      "id": "Ember_04",
+      "prim_path": "/World/PostFireWorld/Embers/Ember_04",
+      "label": "exposed_ember",
+      "kind": "exposed",
+      "x": 4.589,
+      "y": 1.631,
+      "z": 0.038,
+      "temp_c": 250,
+      "radius_m": 0.075,
+      "thickness_m": 0.038
+    },
+    {
+      "id": "Ember_05",
+      "prim_path": "/World/PostFireWorld/Embers/Ember_05",
+      "label": "exposed_ember",
+      "kind": "exposed",
+      "x": -8.622,
+      "y": 2.092,
+      "z": 0.734,
+      "temp_c": 346,
+      "radius_m": 0.075,
+      "thickness_m": 0.047
+    },
+    {
+      "id": "Ember_06",
+      "prim_path": "/World/PostFireWorld/Embers/Ember_06",
+      "label": "exposed_ember",
+      "kind": "exposed",
+      "x": -1.574,
+      "y": 6.608,
+      "z": 1.378,
+      "temp_c": 335,
+      "radius_m": 0.075,
+      "thickness_m": 0.045
+    },
+    {
+      "id": "Ember_07",
+      "prim_path": "/World/PostFireWorld/Embers/Ember_07",
+      "label": "exposed_ember",
+      "kind": "exposed",
+      "x": -5.382,
+      "y": -4.814,
+      "z": -1.639,
+      "temp_c": 340,
+      "radius_m": 0.075,
+      "thickness_m": 0.05
+    }
+  ]
+}
