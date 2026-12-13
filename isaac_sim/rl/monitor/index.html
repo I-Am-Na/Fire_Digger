@@ -1,6 +1,6 @@
 <!doctype html>
-<!-- GPU PC A의 Spot 학습 상태, 추세 판단, 체크포인트를 표시한다.
-     monitor.js가 spot_monitor의 스냅샷을 조회한다.
+<!-- Isaac Lab과 MuJoCo의 Spot 학습·평가 실행을 선택하고 비교한다.
+     monitor.js와 metrics.js가 실행별 스냅샷과 정책 비교 통계를 조회한다.
      Isaac Sim이나 팀 관제 화면과 독립적으로 열린다. -->
 <html lang="ko">
 <head>
@@ -8,18 +8,24 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
   <title>Spot 강화학습 모니터 · Fire Digger</title>
+  <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/monitor.css">
+  <script defer src="/metrics.js"></script>
   <script defer src="/monitor.js"></script>
 </head>
 <body>
   <aside class="sidebar">
     <div class="brand">
       <span class="brand-icon" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
-      <div><strong>Fire Digger</strong><small>GPU PC A · 시뮬레이션</small></div>
+      <div><strong>Fire Digger</strong><small>Spot · 시뮬레이션</small></div>
     </div>
-    <nav aria-label="학습 실행">
-      <h2>학습 실행</h2>
-      <button id="follow" class="follow" type="button" aria-pressed="true"><i></i>현재 실행 자동 선택</button>
+    <nav aria-label="실행 선택">
+      <div class="ranges source-switch" id="sources" aria-label="시뮬레이터">
+        <button type="button" data-source="isaac">Isaac Lab</button>
+        <button type="button" data-source="mujoco">MuJoCo</button>
+      </div>
+      <h2 id="list-title">학습 실행</h2>
+      <button id="follow" class="follow" type="button" aria-pressed="true"><i></i><span>현재 실행 자동 선택</span></button>
       <div id="runs" class="runs"></div>
     </nav>
     <div class="log-root"><span>로그 폴더</span><code id="root">—</code></div>
@@ -28,11 +34,52 @@
   <main>
     <header class="page-header">
       <div>
-        <p class="context">POSTFIRE / SPOT PPO</p>
+        <p class="context" id="context">POSTFIRE / SPOT PPO</p>
         <h1>강화학습 모니터</h1>
       </div>
       <span class="connection" id="connection" role="status"><i></i><span>연결 중</span></span>
     </header>
+    <div class="toolbar">
+      <div class="ranges" id="views" aria-label="화면 선택">
+        <button type="button" data-view="training">학습 현황</button>
+        <button type="button" data-view="evaluation">평가 결과</button>
+      </div>
+      <label class="compare">비교 대상<select id="compare" aria-label="비교 대상"><option value="">비교 안 함</option></select></label>
+    </div>
+    <div id="comparison" class="legend" hidden>
+      <span id="primary-label"></span><span id="secondary-label"></span>
+      <p id="compare-note"></p>
+    </div>
+    <div id="evaluations" hidden>
+      <section class="panel eval-head">
+        <div class="eval-pickers">
+          <div><h2 id="eval-name"></h2><p id="eval-meta"></p></div>
+          <label>정책 <select id="policy"></select></label>
+          <label id="other-policy-label" hidden>비교 정책 <select id="other-policy"></select></label>
+        </div>
+        <p id="eval-warning" hidden></p>
+      </section>
+      <div class="metrics" id="eval-metrics"></div>
+      <section class="panel evaluation-table analytics" id="statistics" aria-labelledby="statistics-title">
+        <h2 id="statistics-title">정책 비교 · 전체 시행</h2>
+        <p id="stats-note" role="status"></p>
+        <div id="stats-content"></div>
+      </section>
+      <section class="panel evaluation-table">
+        <header class="section-header">
+          <div><h2>경사별 주행 결과</h2><p>경사는 출발점 주변의 최대 경사입니다. 접촉은 몸통과 다리를 포함합니다.</p></div>
+        </header>
+        <div class="table-scroll"><table aria-label="경사별 주행 결과" id="bands"></table></div>
+      </section>
+      <section class="panel evaluation-table">
+        <header class="section-header">
+          <div><h2>명령별 주행 결과</h2><p>선속도는 m/s, 회전은 rad/s입니다. 편향은 몸통 기준 실측에서 지령을 뺀 값입니다.</p></div>
+          <label>경사 <select id="band"></select></label>
+        </header>
+        <div class="table-scroll"><table aria-label="명령별 주행 결과" id="commands"></table></div>
+      </section>
+      <div id="advanced"></div>
+    </div>
     <section class="empty panel" id="empty">
       <h2 id="empty-title">학습 로그를 불러오는 중</h2>
       <p id="empty-message"></p>
@@ -85,9 +132,32 @@
         </div>
       </section>
 
+      <section class="panel evaluation-table analytics" id="ppo" aria-labelledby="ppo-title">
+        <h2 id="ppo-title">PPO 학습 진단</h2>
+        <p id="ppo-summary"></p>
+        <div id="ppo-rows"></div>
+        <p>예열 이후 최근 10개와 직전 10개 기록의 중앙값입니다. 정책 손실은 추세에 절댓값을 씁니다. 경고 기준은 초기 점검용이며 주행 성능은 평가 결과에서 확인하세요.</p>
+      </section>
+
+      <section class="panel breakdown" aria-labelledby="breakdown-title">
+        <header class="section-header">
+          <div><h2 id="breakdown-title">점수를 어디서 얻고 어디서 잃나요?</h2><p id="breakdown-window"></p></div>
+        </header>
+        <p id="breakdown-summary" class="assessment-summary"></p>
+        <div class="breakdown-groups">
+          <div><h3>얻는 점수</h3><div id="breakdown-gains" class="bars"></div></div>
+          <div><h3>잃는 점수 (패널티)</h3><div id="breakdown-losses" class="bars"></div></div>
+        </div>
+        <details class="assessment-rules">
+          <summary>값 읽는 법</summary>
+          <p>막대는 최근 50회 평균입니다. 값은 에피소드 동안 받은 점수 합을 최대 길이(초)로 나눈 값이라 항목끼리 크기를 바로 비교할 수 있습니다.</p>
+          <p>오른쪽 변화는 지금 커리큘럼 단계의 처음 50회 평균과 비교한 것입니다. 단계가 바뀐 직후에는 비교 구간이 쌓일 때까지 비워 둡니다. 항목 이름에 마우스를 올리면 TensorBoard 태그가 보입니다.</p>
+        </details>
+      </section>
+
       <section class="trends" aria-labelledby="trends-title">
         <header class="section-header">
-          <div><h2 id="trends-title">학습 지표 추이</h2><p>가로축은 누적 학습 반복입니다.</p></div>
+          <div><h2 id="trends-title">학습 지표 추이</h2><p>가로축은 누적 학습 반복입니다. 점선은 커리큘럼 단계가 바뀐 곳입니다.</p></div>
           <div id="ranges" class="ranges" aria-label="그래프 범위">
             <button type="button" data-range="all" aria-pressed="true">전체</button>
             <button type="button" data-range="100" aria-pressed="false">최근 100회</button>
@@ -96,6 +166,28 @@
         </header>
         <div class="charts" id="charts"></div>
       </section>
+
+      <section class="trends" aria-labelledby="termination-title">
+        <header class="section-header">
+          <div><h2 id="termination-title">에피소드가 왜 끝나나요?</h2><p>종료 원인별 기록입니다. 값이 클수록 그 이유로 끝난 환경이 많습니다.</p></div>
+        </header>
+        <div class="charts" id="termination-charts"></div>
+      </section>
+
+      <details class="panel fold">
+        <summary><h2>보상 항목별 추이</h2><span>TensorBoard의 Episode_Reward 그래프</span></summary>
+        <div class="charts" id="reward-charts"></div>
+      </details>
+
+      <details class="panel fold" id="health">
+        <summary><h2>학습이 건강한가요?</h2><span id="health-state" class="phase"></span></summary>
+        <table class="health-table">
+          <caption class="sr-only">PPO 학습 건강 판정</caption>
+          <thead><tr><th scope="col">항목</th><th scope="col">판정</th><th scope="col">값</th><th scope="col">기준</th></tr></thead>
+          <tbody id="health-rows"></tbody>
+        </table>
+        <div class="charts" id="health-charts"></div>
+      </details>
 
       <section class="panel checkpoint-panel" aria-labelledby="checkpoints-title">
         <header class="section-header">
