@@ -229,12 +229,24 @@ def _create_smoke_emitter(
     wind_xyz=(0.0, 0.0, 0.0),
     attenuation=0.45,
     layer=1,
+    timeline=None,
 ):
     """Fire.usda 프리셋을 복사한 뒤 fuel=0으로 순수 잔불 연기를 구성."""
+    import omni.timeline
     from pxr import Gf, Sdf, Usd, UsdGeom
+
+    if timeline is None:
+        timeline = omni.timeline.get_timeline_interface()
 
     mpu = UsdGeom.GetStageMetersPerUnit(stage)
     zup = UsdGeom.GetStageUpAxis(stage) == UsdGeom.Tokens.z
+
+    # Flow 프림 삭제·재생성·수정은 GPU 크래시 방지를 위해 반드시 Stop 상태에서 수행
+    was_playing = bool(timeline and timeline.is_playing())
+    if was_playing:
+        timeline.stop()
+        for _ in range(5):
+            app.update()
 
     if stage.GetPrimAtPath(prim_path).IsValid():
         stage.RemovePrim(prim_path)
@@ -358,6 +370,9 @@ def _create_smoke_emitter(
     xf.ClearXformOpOrder()
     x, y, z = (v / mpu for v in xyz)
     xf.AddTranslateOp().Set(Gf.Vec3d(x, y, z + r) if zup else Gf.Vec3d(x, z + r, -y))
+
+    if was_playing:
+        timeline.play()
     return root
 
 
@@ -655,6 +670,7 @@ def main():
                 wind_xyz=spec["wind"],
                 attenuation=spec["attenuation"],
                 layer=1,
+                timeline=timeline,
             )
             # 연기가 충분히 길게 피어오를 때까지 워밍업 스텝 (사인파 미세 바람으로 S자 궤적 유도)
             print("[capture] Flow 연기 워밍업 (110 steps)...", flush=True)
@@ -668,96 +684,116 @@ def main():
                 simulation_app.update()
         else:
             if stage.GetPrimAtPath(smoke_path).IsValid():
+                was_playing = timeline.is_playing()
+                if was_playing:
+                    timeline.stop()
+                    for _ in range(5):
+                        simulation_app.update()
                 stage.RemovePrim(smoke_path)
+                for _ in range(5):
+                    simulation_app.update()
+                if was_playing:
+                    timeline.play()
             for _ in range(10):
                 simulation_app.update()
 
         clip_frame_dir = frame_dir / name
         clip_frame_dir.mkdir(parents=True, exist_ok=True)
+        # 재촬영 시 이전 실행의 잔여 프레임/라벨이 남지 않도록 해당 클립 파일만 정리
+        for old_file in clip_frame_dir.iterdir():
+            if old_file.is_file() and old_file.suffix.lower() in (".jpg", ".txt"):
+                old_file.unlink()
+
         video_path = vid_dir / f"{name}.mp4"
         fourcc = cv2.VideoWriter_fourcc(*"mp4v")
         writer = cv2.VideoWriter(str(video_path), fourcc, 10.0, (IMG_W, IMG_H))
+        if not writer.isOpened():
+            writer.release()
+            raise RuntimeError(f"VideoWriter 초기화 실패: {video_path}")
 
         n_frames = spec["num_frames"]
         d_min, d_max = spec["dist_range"]
         h_min, h_max = spec["height_range"]
         a_start, a_end = spec["angle_range"]
 
-        for idx in range(n_frames):
-            t = idx / max(1, n_frames)
-            angle = a_start + (a_end - a_start) * t
-            dist = d_min + (d_max - d_min) * (0.5 + 0.5 * math.sin(t * math.pi * 2.0))
-            cam_h = h_min + (h_max - h_min) * (0.5 + 0.5 * math.cos(t * math.pi * 2.0))
+        try:
+            for idx in range(n_frames):
+                t = idx / max(1, n_frames)
+                angle = a_start + (a_end - a_start) * t
+                dist = d_min + (d_max - d_min) * (0.5 + 0.5 * math.sin(t * math.pi * 2.0))
+                cam_h = h_min + (h_max - h_min) * (0.5 + 0.5 * math.cos(t * math.pi * 2.0))
 
-            # 연기 없는 클립은 숲 외곽 쪽도 다양하게 조망
-            if spec["has_smoke"]:
-                target_xyz = (rng.uniform(-0.18, 0.18), rng.uniform(-0.18, 0.18), 0.30)
-            else:
-                target_xyz = (rng.uniform(-2.0, 2.0), rng.uniform(-2.0, 2.0), 0.35)
-
-            eye_xyz = (
-                target_xyz[0] + dist * math.cos(angle),
-                target_xyz[1] + dist * math.sin(angle),
-                cam_h,
-            )
-            mat, right, cam_up, fwd = _look_at_matrix(eye_xyz, target_xyz)
-            xf = UsdGeom.Xformable(cam_prim)
-            xf.ClearXformOpOrder()
-            xf.AddTransformOp().Set(Gf.Matrix4d(mat.tolist()))
-
-            # 카메라 이동 후 Flow 시뮬레이션 + 렌더링 안정화 스텝
-            for s_idx in range(spec["steps_between"]):
+                # 연기 없는 클립은 숲 외곽 쪽도 다양하게 조망
                 if spec["has_smoke"]:
-                    emitter_prim = stage.GetPrimAtPath(f"{smoke_path}/flowEmitterSphere")
-                    if emitter_prim and emitter_prim.IsValid():
-                        phase = 110 + idx * spec["steps_between"] + s_idx
-                        base_wx, base_wy, base_wz = spec["wind"]
-                        sway_x = base_wx + 0.55 * math.sin(phase * 0.16)
-                        sway_y = base_wy + 0.45 * math.cos(phase * 0.13)
-                        _set_attr_if_exists(emitter_prim, "velocity", Gf.Vec3f(sway_x, sway_y, 1.20 + base_wz))
-                simulation_app.update()
-                rgba_step = rgb_annot.get_data()
-                if rgba_step is not None and rgba_step.size > 0:
-                    bgr_step = cv2.cvtColor(rgba_step[:, :, :3], cv2.COLOR_RGB2BGR)
-                    if bgr_step.shape[1] != IMG_W or bgr_step.shape[0] != IMG_H:
-                        bgr_step = cv2.resize(bgr_step, (IMG_W, IMG_H), interpolation=cv2.INTER_AREA)
-                    writer.write(bgr_step)
+                    target_xyz = (rng.uniform(-0.18, 0.18), rng.uniform(-0.18, 0.18), 0.30)
+                else:
+                    target_xyz = (rng.uniform(-2.0, 2.0), rng.uniform(-2.0, 2.0), 0.35)
 
-            rgba = rgb_annot.get_data()
-            if rgba is None or rgba.size == 0:
-                print(f"[capture] 경고: 빈 프레임 ({name} #{idx})")
-                continue
-
-            bgr = cv2.cvtColor(rgba[:, :, :3], cv2.COLOR_RGB2BGR)
-            if bgr.shape[1] != IMG_W or bgr.shape[0] != IMG_H:
-                bgr = cv2.resize(bgr, (IMG_W, IMG_H), interpolation=cv2.INTER_AREA)
-            img_name = f"{name}_{idx:04d}.jpg"
-            cv2.imwrite(str(clip_frame_dir / img_name), bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
-
-            # 정밀 보정된 3D->2D 투영 기반 일관된 YOLO 자동 라벨 계산
-            box = None
-            if spec["has_smoke"]:
-                box = _project_smoke_bbox(
-                    eye_xyz, right, cam_up, fwd,
-                    (0.0, 0.0, 0.0), spec["plume_r"], spec["plume_h"], hfov_deg
+                eye_xyz = (
+                    target_xyz[0] + dist * math.cos(angle),
+                    target_xyz[1] + dist * math.sin(angle),
+                    cam_h,
                 )
-            lbl_path = clip_frame_dir / f"{name}_{idx:04d}.txt"
-            if box is not None:
-                lbl_path.write_text(
-                    f"{box[0]} {box[1]:.6f} {box[2]:.6f} {box[3]:.6f} {box[4]:.6f}\n",
-                    encoding="utf-8",
-                )
-            else:
-                lbl_path.write_text("", encoding="utf-8")
+                mat, right, cam_up, fwd = _look_at_matrix(eye_xyz, target_xyz)
+                xf = UsdGeom.Xformable(cam_prim)
+                xf.ClearXformOpOrder()
+                xf.AddTransformOp().Set(Gf.Matrix4d(mat.tolist()))
 
-            # 프리뷰 이미지 저장 (pilot은 전체, full은 10장마다 1장)
-            if args.mode == "pilot" or idx % 10 == 0:
-                vis = _draw_yolo_box(bgr, box)
-                cv2.imwrite(str(preview_dir / img_name), vis)
+                # 카메라 이동 후 Flow 시뮬레이션 + 렌더링 안정화 스텝
+                for s_idx in range(spec["steps_between"]):
+                    if spec["has_smoke"]:
+                        emitter_prim = stage.GetPrimAtPath(f"{smoke_path}/flowEmitterSphere")
+                        if emitter_prim and emitter_prim.IsValid():
+                            phase = 110 + idx * spec["steps_between"] + s_idx
+                            base_wx, base_wy, base_wz = spec["wind"]
+                            sway_x = base_wx + 0.55 * math.sin(phase * 0.16)
+                            sway_y = base_wy + 0.45 * math.cos(phase * 0.13)
+                            _set_attr_if_exists(emitter_prim, "velocity", Gf.Vec3f(sway_x, sway_y, 1.20 + base_wz))
+                    simulation_app.update()
+                    rgba_step = rgb_annot.get_data()
+                    if rgba_step is not None and rgba_step.size > 0:
+                        bgr_step = cv2.cvtColor(rgba_step[:, :, :3], cv2.COLOR_RGB2BGR)
+                        if bgr_step.shape[1] != IMG_W or bgr_step.shape[0] != IMG_H:
+                            bgr_step = cv2.resize(bgr_step, (IMG_W, IMG_H), interpolation=cv2.INTER_AREA)
+                        writer.write(bgr_step)
 
-            total_saved += 1
+                rgba = rgb_annot.get_data()
+                if rgba is None or rgba.size == 0:
+                    print(f"[capture] 경고: 빈 프레임 ({name} #{idx})")
+                    continue
 
-        writer.release()
+                bgr = cv2.cvtColor(rgba[:, :, :3], cv2.COLOR_RGB2BGR)
+                if bgr.shape[1] != IMG_W or bgr.shape[0] != IMG_H:
+                    bgr = cv2.resize(bgr, (IMG_W, IMG_H), interpolation=cv2.INTER_AREA)
+                img_name = f"{name}_{idx:04d}.jpg"
+                img_path = clip_frame_dir / img_name
+                if not cv2.imwrite(str(img_path), bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 95]):
+                    raise RuntimeError(f"이미지 저장 실패: {img_path}")
+
+                # 정밀 보정된 3D->2D 투영 기반 일관된 YOLO 자동 라벨 계산
+                box = None
+                if spec["has_smoke"]:
+                    box = _project_smoke_bbox(
+                        eye_xyz, right, cam_up, fwd,
+                        (0.0, 0.0, 0.0), spec["plume_r"], spec["plume_h"], hfov_deg
+                    )
+                lbl_path = clip_frame_dir / f"{name}_{idx:04d}.txt"
+                if box is not None:
+                    lbl_path.write_text(
+                        f"{box[0]} {box[1]:.6f} {box[2]:.6f} {box[3]:.6f} {box[4]:.6f}\n",
+                        encoding="utf-8",
+                    )
+                else:
+                    lbl_path.write_text("", encoding="utf-8")
+
+                # 프리뷰 이미지 저장 (pilot은 전체, full은 10장마다 1장)
+                if args.mode == "pilot" or idx % 10 == 0:
+                    vis = _draw_yolo_box(bgr, box)
+                    cv2.imwrite(str(preview_dir / img_name), vis)
+
+                total_saved += 1
+        finally:
+            writer.release()
         print(f"[capture] 완료: {video_path} ({n_frames}장 추출)")
 
     timeline.stop()
