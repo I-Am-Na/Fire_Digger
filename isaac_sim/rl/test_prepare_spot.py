@@ -35,9 +35,9 @@ class RakeTest(unittest.TestCase):
         cache = UsdGeom.BBoxCache(Usd.TimeCode.Default(), [UsdGeom.Tokens.default_])
         bounds = [cache.ComputeWorldBound(p).ComputeAlignedRange() for p in self.parts]
         for y in (-0.105, -0.035, 0.035, 0.105):
-            self.assertTrue(any(b.Contains((0.30, y, 0.01)) for b in bounds))
+            self.assertTrue(any(b.Contains((0.30, y, -0.10)) for b in bounds))
         for y in (-0.07, 0.0, 0.07):
-            self.assertFalse(any(b.Contains((0.30, y, 0.01)) for b in bounds))
+            self.assertFalse(any(b.Contains((0.30, y, -0.10)) for b in bounds))
 
 
 if __name__ == "__main__":

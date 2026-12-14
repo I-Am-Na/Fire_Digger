@@ -1,6 +1,6 @@
 """Isaac Sim 5.1 Spot 보행 모델에 접힌 팔과 갈퀴를 고정한 학습용 USD를 만든다.
 spot_with_arm.usd의 링크별 관성·형상을 spot.usd 몸통에 합쳐 다리 12축을 유지한다.
-갈퀴는 지지대·가로대·이빨 4개의 외형을 그대로 충돌체로 사용한다.
+갈퀴는 손목 아래 마운트(spot_arm_excavate_bridge.RAKE_PARTS와 같은 값)이며 지지대·가로대·이빨 4개의 외형을 그대로 충돌체로 사용한다.
 Isaac Sim Python과 pxr만 사용하며 앱이나 학습을 시작하지 않는다.
 """
 from pathlib import Path
@@ -34,10 +34,10 @@ def rake_box(stage, path, center, size):
 
 def add_rake(stage, rake):
     UsdGeom.Xform.Define(stage, rake)
-    rake_box(stage, rake + "/mount", (0.17, 0, 0.055), (0.26, 0.04, 0.03))
-    rake_box(stage, rake + "/bar", (0.30, 0, 0.055), (0.025, 0.24, 0.03))
+    rake_box(stage, rake + "/mount", (0.17, 0, -0.055), (0.26, 0.04, 0.03))
+    rake_box(stage, rake + "/bar", (0.30, 0, -0.055), (0.025, 0.24, 0.03))
     for i in range(4):
-        rake_box(stage, rake + f"/tooth{i}", (0.30, (i - 1.5) * 0.07, 0.01), (0.02, 0.015, 0.09))
+        rake_box(stage, rake + f"/tooth{i}", (0.30, (i - 1.5) * 0.07, -0.10), (0.02, 0.015, 0.09))
 
 
 def build():
@@ -83,9 +83,9 @@ def build():
             str(ASSETS / "spot_with_arm.usd"), parent + "/visuals")
         if name == "wr1":
             add_rake(stage, path + "/rake")
-            # 충돌 형상만 비교할 수 있도록 기존 관성 계산용 치수와 질량 중심을 유지한다.
+            # 관성 계산은 기존 단일 박스 치수를 쓰고, 질량 중심은 손목 아래로 옮긴 갈퀴 위치(z −0.0925)를 따른다.
             size = np.array([0.28, 0.24, 0.105])
-            offset = np.array([0.18, 0, 0.0175])
+            offset = np.array([0.18, 0, -0.0925])
             inertia = np.diag(size @ size - size**2) * RAKE_KG / 12
             parts.append((RAKE_KG, pos + rot @ offset, rot @ inertia @ rot.T))
 

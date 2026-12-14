@@ -29,6 +29,8 @@ setup(
     entry_points={
         "console_scripts": [
             "excavate_ember_server = ember_mission.excavate_ember_server_node:main",
+            "mission_manager = ember_mission.mission_manager_node:main",
+            "mock_capture_verify = ember_mission.mock_capture_verify_node:main",
         ],
     },
 )
