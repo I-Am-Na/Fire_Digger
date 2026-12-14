@@ -1,7 +1,7 @@
 """fake_camera_node: Isaac Sim 없이 Isaac 과 같은 토픽을 흉내 낸다.
 
 발행 (기본 이름은 Isaac Action Graph 설정과 동일)
-  /camera/rgb (rgb8), /camera/depth (32FC1 m), /camera/semantic_segmentation (32SC1),
+  /camera/rgb (rgb8), /camera/depth (32FC1 m), /camera/semantic (32SC1),
   /camera/semantic_labels (String JSON), /camera/camera_info
   TF: map -> sim_camera_optical (정적)
 

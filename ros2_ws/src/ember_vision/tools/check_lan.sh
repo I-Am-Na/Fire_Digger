@@ -15,17 +15,17 @@ timeout 5 ros2 node list
 
 echo; echo "== 토픽 존재 =="
 TOPICS=$(timeout 5 ros2 topic list)
-for t in /clock /tf /tf_static $NS/rgb $NS/depth $NS/semantic_segmentation $NS/semantic_labels $NS/camera_info; do
+for t in /clock /tf /tf_static $NS/rgb $NS/depth $NS/semantic $NS/semantic_labels $NS/camera_info; do
   if echo "$TOPICS" | grep -qx "$t"; then echo "  OK   $t"; else echo "  없음 $t"; fi
 done
 
 echo; echo "== 주기 (목표 10-15 Hz) =="
-for t in $NS/rgb $NS/depth $NS/semantic_segmentation /clock; do
+for t in $NS/rgb $NS/depth $NS/semantic /clock; do
   echo "-- $t"; timeout $T ros2 topic hz "$t" 2>/dev/null | grep -m1 "average rate" || echo "   측정 안 됨"
 done
 
 echo; echo "== 대역폭 =="
-for t in $NS/rgb $NS/depth $NS/semantic_segmentation; do
+for t in $NS/rgb $NS/depth $NS/semantic; do
   echo "-- $t"; timeout $T ros2 topic bw "$t" 2>/dev/null | grep -m1 -E "B/s" || echo "   측정 안 됨"
 done
 

@@ -1,7 +1,7 @@
 """Isaac Sim 5.1 Script Editor(Window > Script Editor)에서 실행.
 
-장면에서 시맨틱 라벨이 hotspot* / rock 인 프림의 world 위치를 YAML 로 저장한다.
-저장된 파일을 eval_node 의 ground_truth_file 로 쓴다.
+장면에서 시맨틱 라벨이 KEEP 으로 시작하는 프림의 world 위치를 YAML 로 저장한다.
+저장된 파일을 vision.launch.py 의 ground_truth_file 로 쓴다 (평가, 열 확산의 열원 위치).
 
 라벨은 새 방식(UsdSemantics LabelsAPI: semantics:labels:class)과
 옛 방식(Semantics API: semantic:*:params:semanticData) 둘 다 읽는다.
@@ -12,7 +12,7 @@ import omni.usd
 from pxr import Usd, UsdGeom
 
 OUT = os.path.expanduser('~/wildfire_ground_truth.yaml')
-KEEP = ('hotspot', 'rock')          # 이 문자열로 시작하는 라벨만 저장
+KEEP = ('hotspot', 'exposed_ember', 'buried_ember', 'rock')   # 이 문자열로 시작하는 라벨만 저장
 
 
 def labels_of(prim):

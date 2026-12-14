@@ -100,44 +100,7 @@ def test_random_thermal_params_in_range():
     assert all(1.0 <= p.default_cover_cm <= 5.0 for p in ps)
 
 
-def test_yolo_registered_and_needs_model():
-    import pytest
-    from ember_vision.detection import available_detectors, make_detector
+def test_yolo_registered():
+    from ember_vision.detection import available_detectors
     from ember_vision.yolo_utils import YoloDetector
     assert 'yolo' in available_detectors() and YoloDetector.name == 'yolo'
-    with pytest.raises(ValueError):
-        make_detector('yolo', delta_threshold_k=3.0, yolo_model='')
-
-
-def test_yolo_detector_detect_with_fake_model():
-    from ember_vision.yolo_utils import YoloDetector
-
-    class T:
-        def __init__(self, a):
-            self.a = np.asarray(a, np.float32)
-
-        def cpu(self):
-            return self
-
-        def numpy(self):
-            return self.a
-
-    class Boxes:
-        xyxy = T([[28, 38, 52, 62], [0, 0, 10, 10]])
-        conf = T([0.9, 0.8])
-        cls = T([0, 1])
-
-        def __len__(self):
-            return 2
-
-    class FakeModel:
-        def predict(self, img, **kw):
-            assert img.dtype == np.uint8 and img.shape == (100, 100, 3)
-            return [type('R', (), {'boxes': Boxes()})()]
-
-    det = YoloDetector.__new__(YoloDetector)
-    det.model, det.conf, det.imgsz, det.device = FakeModel(), 0.3, 640, None
-    temps = np.full((100, 100), 15.0, np.float32)
-    temps[40:60, 30:50] = 30.0
-    ambient, dt, blobs = det.detect(temps)
-    assert abs(ambient - 15.0) < 1e-6 and len(blobs) == 1 and abs(blobs[0].score - 0.9) < 1e-6

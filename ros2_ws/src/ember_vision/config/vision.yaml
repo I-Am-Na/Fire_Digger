@@ -11,7 +11,7 @@ thermal_sim_node:
     color_topic: /camera/thermal_fake
     thermal_info_topic: /thermal/camera_info
 
-    ambient_c: 15.0
+    ambient_c: 20.0             # INTERFACE_SPEC 2.2 배경 18~28°C
     time_of_day: night          # day 로 바꾸면 햇볕 받은 바위가 오탐을 만든다
     default_cover_cm: 3.0       # 라벨이 그냥 'hotspot' 일 때 덮개 두께
     exposed_delta_k: 150.0      # 굴착으로 드러난 불씨의 지표 온도차
@@ -21,23 +21,42 @@ thermal_sim_node:
     noise_k: 0.08
     blur_px_per_cm: 3.0
     fixed_deltas: ["ash:3.0"]   # "라벨:온도차K", 필요하면 추가
+    target_frame: map           # 열 확산 계산에 쓰는 월드 프레임 (정답 파일의 좌표계)
+    camera_frame: ""
+    camera_frame_convention: optical
+    heat_spread:                # 열원 거리에 따른 열 확산. 열원 위치는 launch 인자 ground_truth_file,
+      enabled: false            # 없으면 화면에 보이는 hot 라벨의 3D 중심
+      length_m: 1.0             # dT(r) = peak_dT * exp(-r / length_m)
+      max_radius_m: 5.0         # 이보다 먼 곳은 영향 없음
+      time_constant_s: 0.0      # 0: 이미 다 퍼진 상태. 60 이면 켠 뒤 약 1분에 걸쳐 서서히 퍼진다
+      absorption: ["grass:1.0", "tree:0.8", "rock:0.5", "sky:0.0"]   # "라벨:흡수 계수", 없는 라벨은 1.0
+    color_mode: spec            # spec: INTERFACE_SPEC 2.2 강도표 | linear: 아래 두 값 사이 선형
     color_min_c: 5.0
     color_max_c: 60.0
+    label_min_dt_k: 3.0         # 주변보다 이만큼 뜨거운 곳에 온도를 글자로 표시
 
 hotspot_detector_node:
   ros__parameters:
     thermal_topic: /thermal/image_raw
     depth_topic: /camera/depth
     camera_info_topic: /camera/camera_info
-    target_frame: map                 # [가정] 내비게이션 팀의 지도 프레임
+    rgb_topic: /camera/rgb            # 연기 YOLO 입력 (algorithm: yolo 일 때만 구독)
+    target_frame: map
     camera_frame: ""                  # 비우면 이미지 header.frame_id
     camera_frame_convention: optical  # optical | ros_body | usd
-    algorithm: threshold
+    algorithm: threshold              # threshold(OpenCV 열화상) | yolo(RGB 연기 + 열화상 열원). 실행 중 전환 가능
     delta_threshold_k: 3.0            # 주변 대비 이 값보다 뜨거우면 후보
     min_area_px: 30
     morph_kernel_px: 5
+    reject_cut_off: true              # 화면 끝·능선·물체 윤곽에 걸려 잘린 열은 등록하지 않음 (열원이 온전히 보이면 등록)
     merge_radius_m: 0.5               # 이 거리 안의 탐지는 같은 지점으로 합침
     min_hits: 3                       # 3 프레임 이상 보여야 '의심' 으로 등록
+    min_depth_m: 0.15                 # INTERFACE_SPEC 1.2 깊이 유효 범위
+    max_depth_m: 15.0
+    yolo_model: ""                    # 비우면 패키지의 best.pt (smoke 1클래스)
+    yolo_conf: 0.35
+    yolo_imgsz: 640                   # 학습과 같은 크기
+    yolo_device: ""                   # "" 자동 | cpu | "0"(GPU)
 
 inspection_node:
   ros__parameters:

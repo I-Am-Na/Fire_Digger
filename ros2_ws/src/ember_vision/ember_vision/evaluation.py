@@ -2,15 +2,33 @@
 
 정답(ground truth)은 Isaac 에서 뽑은 물체 위치 목록:
   [{'label': 'hotspot_3cm', 'position': [x, y, z]}, {'label': 'rock', ...}, ...]
-label 이 hotspot 으로 시작하면 '진짜 열원', 그 밖(rock 등)은 '오탐 유도물'.
+label 이 hotspot·exposed_ember·buried_ember 로 시작하면 '진짜 열원', 그 밖(rock 등)은 '오탐 유도물'.
 """
 import math
+import os
 
 import numpy as np
 
+SOURCE_PREFIXES = ('hotspot', 'exposed_ember', 'buried_ember')
+
 
 def is_true_source(label):
-    return str(label).lower().startswith('hotspot')
+    return str(label).lower().startswith(SOURCE_PREFIXES)
+
+
+def load_gt_file(path):
+    """정답 위치 파일 -> [{'label', 'position'}].
+
+    tools/isaac_export_ground_truth.py 의 YAML 과 isaac_sim/embers_gt.json 을 모두 읽는다.
+    """
+    import yaml
+    with open(os.path.expanduser(path), encoding='utf-8') as f:
+        data = yaml.safe_load(f) or {}          # JSON 도 YAML 로 읽힌다
+    out = [{'label': g['label'], 'position': [float(v) for v in g['position']]}
+           for g in data.get('ground_truth') or []]
+    out += [{'label': e.get('label') or data.get('label', 'exposed_ember'),
+             'position': [float(e[k]) for k in 'xyz']} for e in data.get('embers') or []]
+    return out
 
 
 def world_to_map(p_world, map_origin_in_world):

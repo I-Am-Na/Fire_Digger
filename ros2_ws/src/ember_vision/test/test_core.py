@@ -128,3 +128,22 @@ def test_perf_stats():
         p.add(0.01, 0.02, now=i * 0.1)
     s = p.summary(now=1.0)
     assert abs(s['fps'] - 10.0) < 1e-6 and abs(s['proc_ms_mean'] - 10.0) < 1e-6
+
+
+def test_spec_thermal_intensity_follows_interface_spec_2_2():
+    from ember_vision.image_utils import spec_thermal_intensity
+    t = np.array([[18.0, 28.0, 55.0, 95.0, 220.0, 380.0, 900.0, np.nan]], np.float32)
+    out = spec_thermal_intensity(t)
+    assert out.dtype == np.uint8
+    assert out[0, :7].tolist() == [20, 50, 110, 170, 220, 255, 255]
+    assert out[0, 7] == 0
+
+
+def test_configured_ambient_is_inside_spec_background_range():
+    import os
+    import yaml
+    path = os.path.join(os.path.dirname(__file__), '..', 'config', 'vision.yaml')
+    with open(path, encoding='utf-8') as f:
+        p = yaml.safe_load(f)['thermal_sim_node']['ros__parameters']
+    margin = 1.5 * p['ground_variation_k']
+    assert 18.0 <= p['ambient_c'] - margin and p['ambient_c'] + margin <= 28.0

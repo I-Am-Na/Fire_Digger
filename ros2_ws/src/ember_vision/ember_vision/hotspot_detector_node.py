@@ -8,6 +8,7 @@
   thermal_topic      (32FC1 °C)        thermal_sim_node 출력
   depth_topic        (32FC1 m)         Isaac depth (열화상과 같은 카메라·해상도 가정)
   camera_info_topic  (CameraInfo)
+  rgb_topic          (rgb8)            연기 YOLO 를 쓰는 동안에만 구독
   result_topic       (String JSON)     inspection_node 판정 결과 -> 지점 상태 갱신
   algorithm_topic    (String)          "threshold" / "yolo" ... 웹 토글용 알고리즘 전환
 발행
@@ -15,10 +16,13 @@
   suspects_topic     (String JSON)     누적 의심 지점 목록 (2 Hz)
   suspect_poses_topic(PoseArray)       같은 내용, 기본 메시지
   markers_topic      (MarkerArray)     rviz 표시 (노랑=의심, 빨강=확인, 초록=해제)
-  debug_image_topic  (bgr8)            web_video_server 용 표시 영상
+  debug_image_topic  (bgr8)            web_video_server 용 표시 영상 (연기 YOLO 는 RGB 위에 열을 칠하고 연기·열원 박스 표시)
+  algorithm_status_topic (String JSON) 실제 사용 중인 알고리즘·전환 성공 여부 (latched)
   stats_topic        (String JSON)     FPS, 처리 시간, 지연, 건너뛴 프레임 (stats_period_s 마다)
 
 프레임 드랍 방어: max_rate_hz > 0 이면 그보다 빨리 들어오는 프레임은 건너뛴다.
+화면 끝이나 능선·물체 윤곽에 걸려 잘린 열은 탐지 결과로만 내보내고 의심 지점으로 등록하지 않는다
+(reject_cut_off). 로봇이 움직여 열원이 온전히 보이면 그때 등록한다.
 구독 큐 깊이가 작아서(sensor_data QoS) 처리가 밀리면 오래된 프레임은 버려진다.
 
 algorithm 파라미터를 실행 중에 바꾸면 탐지기가 바뀐다 (detection.register_detector 참고).
@@ -26,6 +30,7 @@ algorithm 파라미터를 실행 중에 바꾸면 탐지기가 바뀐다 (detect
 import importlib
 import json
 import time
+from collections import deque
 
 import cv2
 import numpy as np
@@ -34,24 +39,26 @@ from message_filters import ApproximateTimeSynchronizer, Subscriber
 from rcl_interfaces.msg import SetParametersResult
 from rclpy.node import Node
 from rclpy.parameter import Parameter
-from rclpy.qos import qos_profile_sensor_data
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from rclpy.time import Time
 from sensor_msgs.msg import CameraInfo, Image
 from std_msgs.msg import String
 from tf2_ros import Buffer, TransformException, TransformListener
 from visualization_msgs.msg import Marker, MarkerArray
 
-from .detection import available_detectors, make_detector
+from .detection import available_detectors, depth_edges, is_cut_off, make_detector
 from .geometry import (Intrinsics, apply_rt, backproject, optical_to_frame_rotation,
                        robust_depth, transform_to_rt)
-from .image_utils import (colorize_temperature, dumps_safe, guarded, imgmsg_to_numpy,
-                          numpy_to_imgmsg)
+from .image_utils import (SPEC_TICKS, colorize_spec_thermal, draw_color_bar, draw_label, dumps_safe,
+                          guarded, imgmsg_to_numpy, numpy_to_imgmsg, overlay_heat, to_bgr8)
 from .perf import PerfStats
 from .tracking import DEFAULT_COLOR, STATE_COLOR, SuspectRegistry, state_from_result
 from .ros_main import run
 
 DETECTOR_PARAMS = ('delta_threshold_k', 'min_area_px', 'max_area_frac', 'morph_kernel_px')
 YOLO_PARAMS = ('yolo_model', 'yolo_conf', 'yolo_imgsz', 'yolo_device')
+
+SMOKE_COLOR = (255, 220, 120)          # 연기 박스 (BGR, 하늘색)
 
 # 'yolo' 탐지기를 레지스트리에 등록 (ultralytics 는 실제로 쓸 때만 import)
 importlib.import_module('.yolo_utils', __package__)
@@ -64,6 +71,7 @@ class HotspotDetectorNode(Node):
         dp('thermal_topic', '/thermal/image_raw')
         dp('depth_topic', '/camera/depth')
         dp('camera_info_topic', '/camera/camera_info')
+        dp('rgb_topic', '/camera/rgb')
         dp('result_topic', '/inspection/result')
         dp('detections_topic', '/hotspot/detections')
         dp('suspects_topic', '/hotspot/suspects')
@@ -81,31 +89,33 @@ class HotspotDetectorNode(Node):
         dp('min_area_px', 30)
         dp('max_area_frac', 0.3)
         dp('morph_kernel_px', 5)
-        dp('min_depth_m', 0.1)
-        dp('max_depth_m', 20.0)
+        dp('min_depth_m', 0.15)              # INTERFACE_SPEC 1.2 깊이 유효 범위
+        dp('max_depth_m', 15.0)
 
+        dp('reject_cut_off', True)           # 화면 끝·능선에 잘린 열은 등록하지 않음
         dp('merge_radius_m', 0.5)
         dp('min_hits', 3)
         dp('candidate_timeout_s', 5.0)
-        dp('debug_color_min_c', 5.0)
-        dp('debug_color_max_c', 60.0)
         dp('algorithm_topic', '/hotspot/set_algorithm')
+        dp('algorithm_status_topic', '/hotspot/algorithm_status')
         dp('stats_topic', '/hotspot/stats')
         dp('stats_period_s', 2.0)
         dp('log_stats', True)
         dp('max_rate_hz', 0.0)               # 0 = 제한 없음
         # algorithm=yolo 일 때만 사용 (기본은 OpenCV threshold)
-        dp('yolo_model', '')                 # 학습한 best.pt / best.onnx 경로
+        dp('yolo_model', '')                 # 비우면 패키지의 best.pt
         dp('yolo_conf', 0.35)
         dp('yolo_imgsz', 640)
         dp('yolo_device', '')                # '' 자동, 'cpu', '0'(GPU)
 
         g = self._p
+        start_msg = 'detector ready'
         try:
             self.detector = self._build_detector({})
         except Exception as e:  # noqa: BLE001  (모델 파일 없음 등 -> OpenCV 로 시작)
             self.get_logger().error(f'탐지기 생성 실패({e}). threshold(OpenCV)로 시작합니다.')
             self.detector = self._build_detector({'algorithm': 'threshold'})
+            start_msg = f"{g('algorithm')} 사용 불가, OpenCV 로 시작: {e}"
         self.registry = SuspectRegistry(g('merge_radius_m'), g('min_hits'),
                                         g('candidate_timeout_s'))
         self.K = None
@@ -129,6 +139,14 @@ class HotspotDetectorNode(Node):
         self.perf = PerfStats()
         self._last_proc_t = 0.0
         self.create_timer(float(g('stats_period_s')), self._publish_stats)
+        self.pub_status = self.create_publisher(
+            String, g('algorithm_status_topic'),
+            QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
+                       durability=DurabilityPolicy.TRANSIENT_LOCAL))
+        self.rgb_buf = deque(maxlen=15)
+        self.sub_rgb = None
+        self._update_rgb_subscription(self.detector)
+        self._publish_status(True, start_msg)
         self.sub_t = Subscriber(self, Image, g('thermal_topic'), qos_profile=qos_profile_sensor_data)
         self.sub_d = Subscriber(self, Image, g('depth_topic'), qos_profile=qos_profile_sensor_data)
         self.sync = ApproximateTimeSynchronizer([self.sub_t, self.sub_d], 10, g('sync_slop_s'))
@@ -153,18 +171,53 @@ class HotspotDetectorNode(Node):
 
     def _on_params(self, params):
         ov = {p.name: p.value for p in params}
+        yolo_changed = self.detector.name == 'yolo' and any(k in ov for k in YOLO_PARAMS)
+        rebuild = 'algorithm' in ov or yolo_changed or any(k in ov for k in DETECTOR_PARAMS)
         try:
-            yolo_changed = self.detector.name == 'yolo' and any(k in ov for k in YOLO_PARAMS)
-            if 'algorithm' in ov or yolo_changed or any(k in ov for k in DETECTOR_PARAMS):
-                self.detector = self._build_detector(ov)
+            if rebuild:
+                # 시작 때 YOLO 로딩에 실패했으면 파라미터와 실제 탐지기가 다르므로 실제 것을 기준으로 한다
+                detector = self._build_detector({'algorithm': self.detector.name, **ov})
+                self._update_rgb_subscription(detector)
+                self.detector = detector
+                self._publish_status(True, f'{self.detector.name} detector ready')
                 self.get_logger().info(f'탐지기 갱신: {self.detector.name} {ov}')
             if 'camera_frame_convention' in ov:
                 self.R_frame_opt = optical_to_frame_rotation(ov['camera_frame_convention'])
             self.registry.configure(ov.get('merge_radius_m'), ov.get('min_hits'),
                                     ov.get('candidate_timeout_s'))
         except Exception as e:  # noqa: BLE001
+            if rebuild:
+                self._publish_status(False, str(e))
             return SetParametersResult(successful=False, reason=str(e))
         return SetParametersResult(successful=True)
+
+    def _publish_status(self, ready, message):
+        self.pub_status.publish(String(data=dumps_safe(
+            {'algorithm': self.detector.name, 'ready': ready, 'message': message})))
+
+    def _on_rgb(self, msg):
+        self.rgb_buf.append(msg)
+
+    def _update_rgb_subscription(self, detector):
+        """RGB 는 연기 YOLO 를 쓸 때만 받는다 (OpenCV 모드에서 대역폭·CPU 절약)."""
+        need = getattr(detector, 'needs_rgb', False)
+        if need and self.sub_rgb is None:
+            self.sub_rgb = self.create_subscription(
+                Image, self._p('rgb_topic'), self._on_rgb, qos_profile_sensor_data)
+        elif not need and self.sub_rgb is not None:
+            self.destroy_subscription(self.sub_rgb)
+            self.sub_rgb = None
+            self.rgb_buf.clear()
+
+    def _rgb_near(self, stamp, size):
+        """stamp 에 가장 가까운 RGB 를 BGR·(w, h) 크기로. sync_slop_s 안에 없으면 None."""
+        def gap(m):
+            return abs(Time.from_msg(m.header.stamp).nanoseconds - Time.from_msg(stamp).nanoseconds)
+        msg = min(self.rgb_buf, key=gap, default=None)
+        if msg is None or gap(msg) > self._p('sync_slop_s') * 1e9:
+            return None
+        bgr = to_bgr8(imgmsg_to_numpy(msg), msg.encoding)
+        return bgr if bgr.shape[1::-1] == size else cv2.resize(bgr, size)
 
     @guarded
     def _on_algorithm(self, msg):
@@ -237,11 +290,23 @@ class HotspotDetectorNode(Node):
         K = self.K if (self.K.width, self.K.height) == (w, h) else self.K.scaled_to(w, h)
         valid = np.isfinite(depth) & (depth > 0)
 
-        ambient, _, blobs = self.detector.detect(temps, valid)
+        bgr = None
+        if getattr(self.detector, 'needs_rgb', False):
+            bgr = self._rgb_near(thermal_msg.header.stamp, (w, h))
+            if bgr is None:
+                self.perf.skipped += 1
+                self.get_logger().warn(
+                    f"열화상과 시각이 맞는 RGB 가 없습니다 ({self._p('rgb_topic')})",
+                    throttle_duration_sec=5.0)
+                return
+            ambient, dt, blobs = self.detector.detect(temps, valid, bgr=bgr, depth=depth, fx=K.fx)
+        else:
+            ambient, dt, blobs = self.detector.detect(temps, valid)
 
         frame = self._p('camera_frame') or thermal_msg.header.frame_id
         rt = self._lookup(frame, thermal_msg.header.stamp)
         now = Time.from_msg(thermal_msg.header.stamp).nanoseconds * 1e-9
+        edges = depth_edges(depth) if blobs and self._p('reject_cut_off') else None
         out = []
         for b in blobs:
             z = robust_depth(depth, b.core_mask, self._p('min_depth_m'), self._p('max_depth_m'))
@@ -255,8 +320,13 @@ class HotspotDetectorNode(Node):
                 if rt is not None:
                     p_map = apply_rt(rt[0], rt[1], p_cam)
                     d['p_map'] = [round(float(x), 3) for x in p_map]
+                    # 잘린 열은 진짜 열원 자리가 아닐 수 있다. 연기를 함께 본 것은 근거가 있으니 등록한다
+                    if edges is not None and b.score is None and is_cut_off(b, dt, edges):
+                        out.append(d)
+                        continue
                     s = self.registry.update(p_map, b.peak_dt_k, b.peak_c, now,
-                                             frame=self.perf.received)
+                                             frame=self.perf.received, source=b.source,
+                                             score=b.score, algorithm=self.detector.name)
                     d['suspect_id'] = s.id
                     d['state'] = s.state
             out.append(d)
@@ -273,21 +343,37 @@ class HotspotDetectorNode(Node):
 
         if self.pub_dbg.get_subscription_count() > 0:
             self.pub_dbg.publish(numpy_to_imgmsg(
-                self._debug_image(temps, ambient, blobs, out), 'bgr8', thermal_msg.header))
+                self._debug_image(temps, ambient, blobs, out, bgr), 'bgr8', thermal_msg.header))
 
-    def _debug_image(self, temps, ambient, blobs, out):
-        img = colorize_temperature(temps, self._p('debug_color_min_c'),
-                                   self._p('debug_color_max_c'))
+    def _debug_image(self, temps, ambient, blobs, out, bgr=None):
+        if bgr is not None:
+            cores = [b.core_mask for b in blobs if b.source == 'thermal']
+            img = overlay_heat(bgr, temps, temps - ambient > self._p('delta_threshold_k'),
+                               [b.bbox for b in blobs if b.score is not None],
+                               np.any(cores, axis=0) if cores else None)
+        else:
+            img = colorize_spec_thermal(temps)
+            draw_color_bar(img, SPEC_TICKS)
+        placed = []
         for b, d in zip(blobs, out):
-            x, y, w, h = b.bbox
             state = d.get('state', 'candidate')
             r, g, bl = STATE_COLOR.get(state, DEFAULT_COLOR)
             col = (int(bl * 255), int(g * 255), int(r * 255))
-            cv2.rectangle(img, (x, y), (x + w, y + h), col, 2)
             sid = d['suspect_id'] if d['suspect_id'] is not None else '-'
             dist = f" {d['depth_m']:.1f}m" if d['depth_m'] else ''
-            cv2.putText(img, f'#{sid} {b.peak_c:.1f}C ({b.peak_dt_k:+.1f}K){dist}', (x, max(12, y - 5)),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.45, col, 1, cv2.LINE_AA)
+            # 연기 모델이면 연기 박스(하늘색)와 열원 박스(상태 색)를 따로 그린다
+            smoke = bgr is not None and b.score is not None
+            boxes = []
+            if smoke:
+                boxes.append((b.bbox, SMOKE_COLOR, f'#{sid} smoke {b.score:.2f}'
+                              + (dist if b.heat_bbox is None else '')))
+            if not smoke or b.heat_bbox is not None:
+                score = '' if smoke or b.score is None else f' {b.score:.2f}'
+                boxes.append((b.heat_bbox or b.bbox, col, f'#{sid}{score} {b.peak_c:.1f}C{dist}'))
+            for (x, y, w, h), color, text in boxes:
+                cv2.rectangle(img, (x, y), (x + w, y + h), color, 2)
+                under = smoke and color is col         # 연기를 가리지 않게 열원 글자는 아래에
+                draw_label(img, text, x, y + h + 16 if under else y - 5, color=color, placed=placed)
         cv2.putText(img, f'ambient {ambient:.1f}C  [{self.detector.name}]', (8, 18),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1, cv2.LINE_AA)
         return img

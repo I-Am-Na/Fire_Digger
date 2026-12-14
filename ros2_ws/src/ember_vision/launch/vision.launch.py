@@ -38,7 +38,7 @@ def generate_launch_description():
         DeclareLaunchArgument('eval', default_value='false',
                               description='3D 오차·FPS 평가 노드 실행'),
         DeclareLaunchArgument('ground_truth_file', default_value='',
-                              description='tools/isaac_export_ground_truth.py 결과 YAML'),
+                              description='정답 위치 파일(YAML 또는 embers_gt.json). 평가와 열 확산의 열원 위치에 사용'),
         DeclareLaunchArgument('snapshot_http', default_value='false',
                               description='스냅샷 폴더를 HTTP 로 공유 (기본 false: 1차는 api_bridge 업로드 사용)'),
         DeclareLaunchArgument('snapshot_http_port', default_value='8081'),
@@ -51,7 +51,8 @@ def generate_launch_description():
 
         Node(package='ember_vision', executable='thermal_sim_node', output='screen',
              parameters=[params, sim_time,
-                         {'time_of_day': _str('time_of_day')}]),
+                         {'time_of_day': _str('time_of_day'),
+                          'ground_truth_file': _str('ground_truth_file')}]),
         Node(package='ember_vision', executable='hotspot_detector_node', output='screen',
              parameters=[params, sim_time]),
         Node(package='ember_vision', executable='inspection_node', output='screen',

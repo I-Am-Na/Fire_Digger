@@ -35,8 +35,9 @@ def render_scene(K: Intrinsics, cam_height=0.8, pitch_down_deg=35.0, objects=Non
     with np.errstate(divide='ignore', invalid='ignore'):
         s = np.where(rz < -1e-6, -cam_height / rz, np.inf)   # 광축 거리 = depth
     hit = np.isfinite(s)
-    px = t[0] + s * rays_map[..., 0]
-    py = t[1] + s * rays_map[..., 1]
+    sg = np.where(hit, s, 0.0)                # 하늘(inf)은 무늬 계산에서 뺀다
+    px = t[0] + sg * rays_map[..., 0]
+    py = t[1] + sg * rays_map[..., 1]
 
     labels = {0: 'BACKGROUND', 1: 'ground'}
     seg = np.where(hit, 1, 0).astype(np.int32)

@@ -1,4 +1,4 @@
-"""sensor_msgs/Image <-> numpy 변환 (cv_bridge 없이 동작).
+"""sensor_msgs/Image <-> numpy 변환 (cv_bridge 없이 동작)과 열화상 색·온도 표시.
 
 cv_bridge 와 numpy 버전 충돌을 피하려고 직접 구현했다.
 imgmsg_to_numpy 는 msg 속성만 읽으므로 ROS 없이도 테스트할 수 있다.
@@ -135,12 +135,120 @@ def to_bgr8(arr, encoding):
     return cv2.cvtColor(a, cv2.COLOR_GRAY2BGR)
 
 
+# INTERFACE_SPEC 2.2 가상 온도 -> 픽셀 강도: 배경 18~28°C, 의심 구역 55~95°C, 노출 열원 220~380°C
+SPEC_TEMP_C = (-10.0, 18.0, 28.0, 55.0, 95.0, 220.0, 380.0)
+SPEC_INTENSITY = (0, 20, 50, 110, 170, 220, 255)
+SPEC_TICKS = tuple(zip(SPEC_INTENSITY, SPEC_TEMP_C))[1:]   # 온도 띠 눈금 (강도, °C)
+
+# 화면 오른쪽 위 온도 띠 (px)
+BAR_WIDTH, BAR_TOP, BAR_RIGHT_GAP = 16, 20, 10
+BAR_HEIGHT_FRAC = 0.45
+BAR_AREA_W = 80                # 띠와 눈금 글자가 차지하는 폭. 열원 온도 글자는 여기를 피한다
+
+
+def draw_text(img, text, org, scale=0.45, color=(255, 255, 255)):
+    """밝은 열원 위에서도 읽히도록 검은 외곽선을 두른 글자."""
+    for col, thick in (((0, 0, 0), 3), (color, 1)):
+        cv2.putText(img, text, org, cv2.FONT_HERSHEY_SIMPLEX, scale, col, thick, cv2.LINE_AA)
+
+
+def _text_size(text, scale=0.45):
+    return cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, scale, 3)[0]   # 외곽선 두께 포함
+
+
+def draw_label(img, text, x, y, scale=0.45, color=(255, 255, 255), placed=None):
+    """(x, y) 에서 시작하는 글자. 화면 밖이나 온도 띠 위로 나가면 안쪽으로 옮긴다.
+
+    placed 에 같은 리스트를 계속 넘기면 먼저 쓴 글자와 겹치지 않는 줄로 옮긴다.
+    """
+    h, w = img.shape[:2]
+    tw, th = _text_size(text, scale)
+
+    def box_at(y):
+        y = int(np.clip(y, th + 2, h - 4))
+        beside_bar = y - th <= BAR_TOP + int(h * BAR_HEIGHT_FRAC) + 10
+        x1 = max(2, min(int(x), w - (BAR_AREA_W if beside_bar else 2) - tw))
+        return x1, y - th, x1 + tw, y
+
+    def free(a):
+        return all(a[2] <= b[0] or b[2] <= a[0] or a[3] <= b[1] or b[3] <= a[1]
+                   for b in placed or ())
+
+    boxes = [box_at(y + k * (th + 5)) for k in (0, -1, 1, -2, 2, -3, 3)]   # 가까운 줄부터
+    box = next(filter(free, boxes), boxes[0])
+    if placed is not None:
+        placed.append(box)
+    draw_text(img, text, (box[0], box[3]), scale, color)
+
+
+def draw_color_bar(img, ticks, colormap=cv2.COLORMAP_INFERNO, clipped=False):
+    """오른쪽 위에 온도 띠를 그리고 띠의 (x1, y1, x2, y2) 를 돌려준다.
+
+    ticks = [(강도 0~255, °C)] 오름차순. clipped 면 맨 위 눈금에 + 를 붙인다(그 이상은 같은 색).
+    """
+    h, w = img.shape[:2]
+    lo, hi = ticks[0][0], ticks[-1][0]
+    bar_h = int(h * BAR_HEIGHT_FRAC)
+    x2, y1 = w - BAR_RIGHT_GAP, BAR_TOP
+    x1, y2 = x2 - BAR_WIDTH, y1 + bar_h
+    levels = np.rint(np.linspace(hi, lo, bar_h)).astype(np.uint8)
+    cv2.rectangle(img, (x1 - 1, y1 - 1), (x2, y2), (255, 255, 255), 1)
+    img[y1:y2, x1:x2] = cv2.applyColorMap(levels[:, None], colormap)
+    for level, temp in ticks:
+        y = y1 + int(round((hi - level) / (hi - lo) * (bar_h - 1)))
+        cv2.line(img, (x1 - 4, y), (x1 - 1, y), (255, 255, 255), 1)
+        text = f'{temp:.0f}C' + ('+' if clipped and level == hi else '')
+        tw, th = _text_size(text)
+        draw_text(img, text, (x1 - 7 - tw, y + th // 2))
+    return x1, y1, x2, y2
+
+
+def overlay_heat(bgr, temps, hot_mask, smoke_boxes=(), core_mask=None):
+    """RGB 사진(BGR 배열)에서 뜨거운 곳만 열화상 색으로 칠하고 온도 띠를 붙인 새 이미지.
+
+    smoke_boxes [(x, y, w, h)] 안에서는 밝은 연기가 번진 열의 색에 가려지지 않게 더 밝은 쪽을
+    남긴다. 열원 자리(core_mask)는 연기 안에서도 온도 색으로 칠한다.
+    """
+    img = bgr.copy()
+    heat = colorize_spec_thermal(temps)
+    img[hot_mask] = heat[hot_mask]
+    for x, y, w, h in smoke_boxes:
+        box = np.s_[y:y + h, x:x + w]
+        img[box] = np.maximum(img[box], bgr[box])
+    if core_mask is not None:
+        img[core_mask] = heat[core_mask]
+    draw_color_bar(img, SPEC_TICKS)
+    return img
+
+
+def draw_temperatures(img, blobs):
+    """탐지된 열원(detection.Blob)마다 최고 온도 지점에 십자와 온도를 표시한다."""
+    for b in blobs:
+        text = f'{b.peak_c:.1f}C'
+        tw, th = _text_size(text, 0.5)
+        y = b.peak_v - 12 if b.peak_v - 12 - th >= 2 else b.peak_v + 12 + th
+        for col, thick in (((0, 0, 0), 3), ((255, 255, 255), 1)):
+            cv2.drawMarker(img, (b.peak_u, b.peak_v), col, cv2.MARKER_CROSS, 11, thick)
+        draw_label(img, text, b.peak_u - tw // 2, y, 0.5)
+
+
+def spec_thermal_intensity(temps_c):
+    """온도(°C) -> INTERFACE_SPEC 2.2 강도(uint8). 구간 사이는 직선으로 잇는다."""
+    t = np.nan_to_num(np.asarray(temps_c, np.float32), nan=SPEC_TEMP_C[0])
+    return np.rint(np.interp(t, SPEC_TEMP_C, SPEC_INTENSITY)).astype(np.uint8)
+
+
+def colorize_spec_thermal(temps_c):
+    """/camera/thermal_fake 용 컬러(BGR) 열화상."""
+    return cv2.applyColorMap(spec_thermal_intensity(temps_c), cv2.COLORMAP_INFERNO)
+
+
 def colorize_temperature(temps_c, t_min, t_max, colormap=cv2.COLORMAP_INFERNO):
-    """온도(°C) 배열 -> 컬러 BGR 이미지."""
+    """온도(°C) 배열 -> 컬러 BGR 이미지 (t_min~t_max 선형, 오른쪽 위에 온도 띠)."""
     t = np.nan_to_num(temps_c.astype(np.float32), nan=t_min)
     span = max(float(t_max - t_min), 1e-3)
     norm = np.clip((t - t_min) / span, 0.0, 1.0)
     img = cv2.applyColorMap((norm * 255).astype(np.uint8), colormap)
-    cv2.putText(img, f'{t_min:.0f}C - {t_max:.0f}C', (8, img.shape[0] - 10),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1, cv2.LINE_AA)
+    draw_color_bar(img, [(255 * i / 5, t_min + (t_max - t_min) * i / 5) for i in range(6)],
+                   colormap, clipped=True)
     return img
