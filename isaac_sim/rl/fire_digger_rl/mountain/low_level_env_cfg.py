@@ -267,7 +267,7 @@ class MountainEventsCfg:
         mode="startup",
         params={
             "asset_cfg": SceneEntityCfg("robot", body_names="body"),
-            "mass_distribution_params": (-2.5, 3.5),  # 3차 소화 탱크(2~3 kg) 가변 하중 대비
+            "mass_distribution_params": (0.0, 4.5),  # 2차 무부하(0 kg) ~ 3차 소화용수(2~3 L)+탱크·펌프·노즐 만수(4.5 kg)
             "operation": "add",
         },
     )
@@ -276,7 +276,8 @@ class MountainEventsCfg:
         mode="startup",
         params={
             "asset_cfg": SceneEntityCfg("robot", body_names="body"),
-            "com_range": {"x": (-0.04, 0.04), "y": (-0.02, 0.02), "z": (-0.03, 0.03)},
+            # 후방 소화 탱크 편심 및 물 소모에 따른 CoM 이동 반영 (docs/PRD.md FR-SIM-04 정합)
+            "com_range": {"x": (-0.15, 0.05), "y": (-0.03, 0.03), "z": (-0.02, 0.06)},
         },
     )
     reset_base = EventTerm(
