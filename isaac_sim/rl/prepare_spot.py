@@ -78,12 +78,12 @@ def build():
         if name == "wr1":
             rake = path + "/rake"
             UsdGeom.Xform.Define(stage, rake)
-            box(stage, rake + "/mount", (0.17, 0, 0.055), (0.26, 0.04, 0.03))
-            box(stage, rake + "/bar", (0.30, 0, 0.055), (0.025, 0.24, 0.03))
+            box(stage, rake + "/mount", (0.17, 0, -0.055), (0.26, 0.04, 0.03))
+            box(stage, rake + "/bar", (0.30, 0, -0.055), (0.025, 0.24, 0.03))
             for i in range(4):
-                box(stage, rake + f"/tooth{i}", (0.30, (i - 1.5) * 0.07, 0.01), (0.02, 0.015, 0.09))
+                box(stage, rake + f"/tooth{i}", (0.30, (i - 1.5) * 0.07, -0.10), (0.02, 0.015, 0.09))
             size = np.array([0.28, 0.24, 0.105])
-            offset = np.array([0.18, 0, 0.0175])
+            offset = np.array([0.18, 0, -0.0925])
             box(stage, rake + "/collision", offset, size, True)
             inertia = np.diag(size @ size - size**2) * RAKE_KG / 12
             parts.append((RAKE_KG, pos + rot @ offset, rot @ inertia @ rot.T))
