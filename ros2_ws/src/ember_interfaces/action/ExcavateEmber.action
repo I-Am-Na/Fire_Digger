@@ -1,0 +1,17 @@
+# Goal: 굴착 목표 지점 (map 프레임 기준)
+string mission_id
+geometry_msgs/Point target_point    # 의심 열원 World 3D 좌표 (m)
+float32 dig_depth_m                 # 목표 굴착 깊이 (0.05: 1차 표층 낙엽 쓸기 | 0.15: 2차 부엽토 깊은 긁기, <=0 시 기본값 0.15)
+float32 drag_distance_m             # 본체 후진 견인 거리 (m, <=0 시 서버 기본값 0.50 사용)
+float32 timeout_sec                 # 최대 허용 시간 (초, <=0 시 기본값 15.0)
+---
+# Result: 굴착 완료 결과
+bool success                        # 굴착 동작 정상 완료 여부
+string error_code                   # "" | "OBSTRUCTION" | "BACK_BLOCKED" | "TIP_RISK" | "OUT_OF_REACH" | "TIMEOUT" | "CANCELED"
+string message                      # 상태 요약 또는 상세 실패 사유 (장애물 중단 시 "OBSTRUCTION: ..." 접두사 유지)
+float32 elapsed_sec                 # 소요 시간 (초)
+float32 dragged_distance_m          # 실제 후진 견인 거리 (m)
+---
+# Feedback: 굴착 진행률
+string phase                        # "POSITIONING" | "DIGGING" | "RETRACTING"
+float32 progress                    # 0.0 ~ 1.0
