@@ -53,9 +53,84 @@ def build_parser() -> argparse.ArgumentParser:
         default=str(RL_DIR / "checkpoints"),
         help="체크포인트 저장 디렉토리",
     )
+    parser.add_argument(
+        "--log_root",
+        type=str,
+        default=str(Path.home() / "fire_digger_rl_logs"),
+        help="spot_monitor 연동용 TensorBoard/상태 로그 루트 디렉토리",
+    )
     parser.add_argument("--seed", type=int, default=42)
     AppLauncher.add_app_launcher_args(parser)
     return parser
+
+
+class _MonitorLogger:
+    """spot_monitor.py 연동을 위한 RunStatus + TensorBoard 이벤트 기록기."""
+
+    def __init__(self, run_dir: Path | None) -> None:
+        self.run_dir = run_dir
+        self._status = None
+        self._writer = None
+
+    def start(self, *, iterations: int, num_envs: int, seed: int, task: str) -> None:
+        if self.run_dir is None:
+            return
+        from torch.utils.tensorboard import SummaryWriter
+        from spot_run_status import RunStatus
+
+        self.run_dir.mkdir(parents=True, exist_ok=True)
+        self._status = RunStatus()
+        self._status.begin(
+            self.run_dir,
+            iterations=iterations,
+            start=0,
+            warmup=0,
+            num_envs=num_envs,
+            seed=seed,
+            task=task,
+        )
+        self._status.update("training")
+        self._writer = SummaryWriter(log_dir=str(self.run_dir), flush_secs=5)
+
+    def log(
+        self,
+        it: int,
+        *,
+        mean_reward: float,
+        fps: float,
+        stats: dict[str, float],
+        policy,
+        extra: dict[str, float] | None = None,
+    ) -> None:
+        if self._writer is None:
+            return
+        step = it - 1
+        self._writer.add_scalar("Train/mean_reward", mean_reward, step)
+        self._writer.add_scalar("Perf/total_fps", fps, step)
+        self._writer.add_scalar("Loss/surrogate", stats["loss_surrogate"], step)
+        self._writer.add_scalar("Loss/value_function", stats["loss_value"], step)
+        self._writer.add_scalar("Loss/entropy", stats["entropy"], step)
+        self._writer.add_scalar("Loss/approx_kl", stats["approx_kl"], step)
+        self._writer.add_scalar("Loss/learning_rate", stats["learning_rate"], step)
+        self._writer.add_scalar("Loss/est_vel", stats["loss_est_vel"], step)
+        if hasattr(policy, "log_std"):
+            self._writer.add_scalar("Policy/mean_noise_std", float(policy.log_std.exp().mean().item()), step)
+        if extra:
+            for tag, value in extra.items():
+                self._writer.add_scalar(tag, value, step)
+        if it == 1 or it % 5 == 0:
+            self._writer.flush()
+        if self._status is not None and (it == 1 or it % 25 == 0):
+            self._status.update("training")
+
+    def close(self, completed: bool) -> None:
+        if self._writer is not None:
+            self._writer.flush()
+            self._writer.close()
+            self._writer = None
+        if self._status is not None:
+            self._status.update("completed" if completed else "stopped")
+            self._status = None
 
 
 def save_checkpoint(path: Path, policy, optimizer, iteration: int, phase: int, extra: dict | None = None) -> None:
@@ -85,7 +160,9 @@ def load_low_level_policy(ckpt_path: str | Path, device: str, mask_terrain_scan:
     return policy, data
 
 
-def run_low_level_phase(args, phase_spec, num_envs: int, max_iters: int, ckpt_dir: Path) -> None:
+def run_low_level_phase(
+    args, phase_spec, num_envs: int, max_iters: int, ckpt_dir: Path, monitor: _MonitorLogger
+) -> None:
     import gymnasium as gym
     import torch
     from isaaclab_tasks.utils import parse_env_cfg
@@ -144,9 +221,12 @@ def run_low_level_phase(args, phase_spec, num_envs: int, max_iters: int, ckpt_di
     priv_obs = obs_dict["critic"]
     best_reward = -1e9
     t0 = time.monotonic()
+    completed = False
+    monitor.start(iterations=max_iters, num_envs=num_envs, seed=args.seed, task=phase_spec.task_id)
 
     try:
         for it in range(1, max_iters + 1):
+            iter_t0 = time.monotonic()
             ep_rew_accum = 0.0
             diag_body = diag_thigh = diag_tilt = 0
             for _ in range(phase_spec.num_steps_per_env):
@@ -191,12 +271,27 @@ def run_low_level_phase(args, phase_spec, num_envs: int, max_iters: int, ckpt_di
             stats = updater.update(buf)
 
             mean_step_rew = ep_rew_accum / phase_spec.num_steps_per_env
+            lvl = (
+                float(raw_env.scene.terrain.terrain_levels.float().mean().item())
+                if getattr(raw_env.scene.terrain, "terrain_levels", None) is not None
+                else 0.0
+            )
+            iter_dt = max(1e-6, time.monotonic() - iter_t0)
+            fps = (phase_spec.num_steps_per_env * num_envs) / iter_dt
+            monitor.log(
+                it,
+                mean_reward=mean_step_rew,
+                fps=fps,
+                stats=stats,
+                policy=policy,
+                extra={
+                    "Curriculum/stage/stage": lvl,
+                    "Episode_Termination/body_hits": float(diag_body),
+                    "Episode_Termination/thigh_hits": float(diag_thigh),
+                    "Episode_Termination/tilt_hits": float(diag_tilt),
+                },
+            )
             if it == 1 or it % 25 == 0 or it == max_iters:
-                lvl = (
-                    float(raw_env.scene.terrain.terrain_levels.float().mean().item())
-                    if getattr(raw_env.scene.terrain, "terrain_levels", None) is not None
-                    else 0.0
-                )
                 print(
                     f"[Phase {phase_spec.phase} | iter {it:4d}/{max_iters}] "
                     f"rew={mean_step_rew:+.4f} est_mse={stats['loss_est_vel']:.4f} "
@@ -235,11 +330,15 @@ def run_low_level_phase(args, phase_spec, num_envs: int, max_iters: int, ckpt_di
                 phase_spec.phase,
                 extra={"best_step_reward": best_reward, "num_envs": num_envs},
             )
+        completed = True
     finally:
+        monitor.close(completed=completed)
         env.close()
 
 
-def run_high_level_phase4(args, phase_spec, num_envs: int, max_iters: int, ckpt_dir: Path) -> None:
+def run_high_level_phase4(
+    args, phase_spec, num_envs: int, max_iters: int, ckpt_dir: Path, monitor: _MonitorLogger
+) -> None:
     import gymnasium as gym
     import torch
     from isaaclab_tasks.utils import parse_env_cfg
@@ -286,9 +385,12 @@ def run_high_level_phase4(args, phase_spec, num_envs: int, max_iters: int, ckpt_
     obs = nav_env.reset()
     best_reach = -1.0
     t0 = time.monotonic()
+    completed = False
+    monitor.start(iterations=max_iters, num_envs=num_envs, seed=args.seed, task=phase_spec.task_id)
 
     try:
         for it in range(1, max_iters + 1):
+            iter_t0 = time.monotonic()
             reached_cnt = 0
             fatal_cnt = 0
             done_cnt = 0
@@ -313,10 +415,24 @@ def run_high_level_phase4(args, phase_spec, num_envs: int, max_iters: int, ckpt_
             stats = updater.update(buf)
 
             reach_rate = reached_cnt / max(1, done_cnt)
+            mean_step_rew = rew_accum / phase_spec.num_steps_per_env
+            iter_dt = max(1e-6, time.monotonic() - iter_t0)
+            fps = (phase_spec.num_steps_per_env * num_envs) / iter_dt
+            monitor.log(
+                it,
+                mean_reward=mean_step_rew,
+                fps=fps,
+                stats=stats,
+                policy=high_policy,
+                extra={
+                    "Metrics/high_nav/reach_rate": reach_rate,
+                    "Episode_Termination/fatal_hits": float(fatal_cnt),
+                },
+            )
             if it == 1 or it % 25 == 0 or it == max_iters:
                 print(
                     f"[Phase 4 HighNav | iter {it:4d}/{max_iters}] "
-                    f"rew={rew_accum / phase_spec.num_steps_per_env:+.4f} "
+                    f"rew={mean_step_rew:+.4f} "
                     f"reach={reach_rate:.3f} ({reached_cnt}/{done_cnt}) fatal={fatal_cnt} "
                     f"lr={stats['learning_rate']:.2e} ({time.monotonic() - t0:.1f}s)",
                     flush=True,
@@ -335,7 +451,9 @@ def run_high_level_phase4(args, phase_spec, num_envs: int, max_iters: int, ckpt_
 
         if args.smoke:
             print(f"[SMOKE OK] Phase 4 HighNav, num_envs={num_envs}, {max_iters} iters OOM 없음!", flush=True)
+        completed = True
     finally:
+        monitor.close(completed=completed)
         base_env.close()
 
 
@@ -355,6 +473,14 @@ def main() -> None:
         num_envs = args.num_envs or recommend_num_envs_for_vram_gb(vram_gb, is_high_level=(args.phase == 4))
         max_iters = 10 if args.smoke else (args.max_iterations or phase_spec.default_iterations)
         ckpt_dir = Path(args.checkpoint_dir)
+        run_dir = (
+            None
+            if args.smoke
+            else Path(args.log_root).expanduser() / "rsl_rl" / "spot_postfire" / f"{time.strftime('%Y-%m-%d_%H-%M-%S')}_phase{args.phase}"
+        )
+        monitor = _MonitorLogger(run_dir)
+        if run_dir is not None:
+            print(f"[train_phase] 모니터 로그 경로: {run_dir}", flush=True)
 
         print(
             f"[train_phase] GPU={gpu_name} ({vram_gb:.1f} GB) | {phase_spec.name} | "
@@ -363,9 +489,16 @@ def main() -> None:
         )
 
         if args.phase in (1, 2, 3):
-            run_low_level_phase(args, phase_spec, num_envs, max_iters, ckpt_dir)
+            run_low_level_phase(args, phase_spec, num_envs, max_iters, ckpt_dir, monitor)
         else:
-            run_high_level_phase4(args, phase_spec, num_envs, max_iters, ckpt_dir)
+            run_high_level_phase4(args, phase_spec, num_envs, max_iters, ckpt_dir, monitor)
+    except Exception:
+        import traceback
+
+        traceback.print_exc()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        raise
     finally:
         simulation_app.close()
 

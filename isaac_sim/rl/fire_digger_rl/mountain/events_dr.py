@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 
 import torch
 
+from isaaclab.envs.mdp import randomize_rigid_body_material
 from isaaclab.managers import SceneEntityCfg
 
 from .observations import reset_mountain_buffers
@@ -20,30 +21,41 @@ if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedRLEnv
 
 
-def randomize_friction_and_record(
-    env: ManagerBasedRLEnv,
-    env_ids: torch.Tensor,
-    static_friction_range: tuple[float, float] = (0.25, 1.25),
-    dynamic_friction_range: tuple[float, float] = (0.25, 1.25),
-    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
-) -> None:
+class randomize_friction_and_record(randomize_rigid_body_material):
     """발·링크 마찰계수를 무작위화하고 Critic 특권 관측용 env._fd_env_friction에 기록한다."""
-    import isaaclab_tasks.manager_based.locomotion.velocity.mdp as base_mdp
 
-    base_mdp.randomize_rigid_body_material(
-        env=env,
-        env_ids=env_ids,
-        static_friction_range=static_friction_range,
-        dynamic_friction_range=dynamic_friction_range,
-        restitution_range=(0.0, 0.05),
-        num_buckets=64,
-        asset_cfg=asset_cfg,
-        make_consistent=True,
-    )
-    if not hasattr(env, "_fd_env_friction") or env._fd_env_friction.shape[0] != env.num_envs:
-        env._fd_env_friction = torch.full((env.num_envs, 1), 0.7, dtype=torch.float32, device=env.device)
-    lo, hi = static_friction_range
-    env._fd_env_friction[env_ids, 0] = torch.empty(len(env_ids), device=env.device).uniform_(lo, hi)
+    def __init__(self, cfg, env) -> None:
+        cfg.params.setdefault("restitution_range", (0.0, 0.05))
+        cfg.params.setdefault("num_buckets", 64)
+        cfg.params.setdefault("make_consistent", True)
+        super().__init__(cfg, env)
+
+    def __call__(
+        self,
+        env: ManagerBasedRLEnv,
+        env_ids: torch.Tensor | None,
+        static_friction_range: tuple[float, float] = (0.25, 1.25),
+        dynamic_friction_range: tuple[float, float] = (0.25, 1.25),
+        restitution_range: tuple[float, float] = (0.0, 0.05),
+        num_buckets: int = 64,
+        asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+        make_consistent: bool = True,
+    ) -> None:
+        super().__call__(
+            env=env,
+            env_ids=env_ids,
+            static_friction_range=static_friction_range,
+            dynamic_friction_range=dynamic_friction_range,
+            restitution_range=restitution_range,
+            num_buckets=num_buckets,
+            asset_cfg=asset_cfg,
+            make_consistent=make_consistent,
+        )
+        if not hasattr(env, "_fd_env_friction") or env._fd_env_friction.shape[0] != env.num_envs:
+            env._fd_env_friction = torch.full((env.num_envs, 1), 0.7, dtype=torch.float32, device=env.device)
+        target_ids = torch.arange(env.num_envs, device=env.device) if env_ids is None else env_ids
+        lo, hi = static_friction_range
+        env._fd_env_friction[target_ids, 0] = torch.empty(len(target_ids), device=env.device).uniform_(lo, hi)
 
 
 def push_robot_and_record(
