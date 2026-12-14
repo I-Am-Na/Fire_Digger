@@ -1,0 +1,21 @@
+# excavate_ember_server 파라미터 설정 (EXCAVATION_ROS2_GUIDE 3.2절 기준).
+# 연동: ember_mission/excavate_ember_server_node.py, /excavate_ember Action.
+excavate_ember_server:
+  ros__parameters:
+    use_sim_time: true
+    default_dig_depth_m: 0.15
+    default_drag_distance_m: 0.50
+    default_timeout_sec: 15.0
+    drag_speed_mps: 0.15           # 후진 속도 크기 (발행 시 음수)
+    reach_min_m: 0.65
+    reach_max_m: 0.95
+    lateral_max_m: 0.35
+    back_clear_margin_m: 0.30
+    back_stop_dist_m: 0.35
+    arm_error_rad_limit: 0.25
+    stall_speed_mps: 0.03
+    stall_duration_sec: 1.2
+    max_tilt_deg: 28.0
+    expose_trigger_dist_m: 0.25
+    retract_stop_hold_sec: 0.30
+    allow_missing_back_depth: true # 평지 단독 테스트 시 /spot/back/depth 미수신 허용 (통합 시 false 권장)

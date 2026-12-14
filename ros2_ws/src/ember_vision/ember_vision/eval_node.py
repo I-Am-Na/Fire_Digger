@@ -1,7 +1,7 @@
 """eval_node: 3D 좌표 오차·탐지율·오탐을 Isaac 정답 위치와 비교해 기록한다.
 
 정답 입력 (둘 중 하나)
-  ground_truth_file : tools/isaac_export_ground_truth.py 가 만든 YAML
+  ground_truth_file : tools/isaac_export_ground_truth.py 가 만든 YAML 또는 isaac_sim/embers_gt.json
   ground_truth      : ["hotspot_3cm:2.0,0.3,0.0", "rock:2.6,-0.7,0.0"]  (map 좌표)
 정답이 Isaac world 좌표면 map_origin_in_world = [x, y, z, yaw_deg] 로 map 좌표로 바꾼다.
   (map 원점이 Isaac world 의 어디인지는 Nav2 담당과 맞출 것. 0 이면 world == map)
@@ -20,17 +20,9 @@ from rclpy.node import Node
 from std_msgs.msg import String
 
 from .image_utils import dumps_safe, guarded
-from .evaluation import (FrameErrorAccumulator, evaluate_suspects, nearest, parse_gt_strings,
-                         world_to_map)
+from .evaluation import (FrameErrorAccumulator, evaluate_suspects, load_gt_file, nearest,
+                         parse_gt_strings, world_to_map)
 from .ros_main import run
-
-
-def load_gt_file(path):
-    import yaml
-    with open(os.path.expanduser(path), encoding='utf-8') as f:
-        data = yaml.safe_load(f) or {}
-    return [{'label': g['label'], 'position': [float(v) for v in g['position']]}
-            for g in data.get('ground_truth', [])]
 
 
 class EvalNode(Node):

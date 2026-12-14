@@ -68,23 +68,71 @@ def test_spec_adapter_patrol_gating_and_mission_reset():
     assert len(core.collect_new_suspects(suspects)) == 1
 
 
-def test_spec_adapter_algorithm_mapping():
+def test_spec_adapter_algorithm_request_mapping():
     core = SpecAdapterCore()
-    ok, internal, status = core.set_algorithm('{"algorithm": "yolo"}')
-    assert ok is True
-    assert internal == 'yolo'
-    assert status['algorithm'] == 'yolo'
-    assert status['ready'] is True
-
-    ok, internal, status = core.set_algorithm('{"algorithm": "opencv"}')
-    assert ok is True
-    assert internal == 'threshold'
-    assert status['algorithm'] == 'opencv'
+    assert core.set_algorithm('{"algorithm": "yolo"}') == (True, 'yolo', None)
+    assert core.set_algorithm('{"algorithm": "opencv"}') == (True, 'threshold', None)
 
     ok, internal, status = core.set_algorithm('{"algorithm": "unknown"}')
     assert ok is False
     assert internal is None
     assert status['ready'] is False
+
+
+def test_spec_adapter_algorithm_changes_only_after_detector_reports():
+    core = SpecAdapterCore()
+    core.set_algorithm('{"algorithm": "yolo"}')
+    assert core.algorithm == 'opencv'        # 요청만으로는 바뀌지 않음
+
+    status = core.on_detector_status({'algorithm': 'yolo', 'ready': True, 'message': 'ok'})
+    assert status == {'algorithm': 'yolo', 'ready': True, 'message': 'ok'}
+    assert core.algorithm == 'yolo'
+
+
+def test_spec_adapter_reports_failed_switch_with_active_algorithm():
+    core = SpecAdapterCore()
+    core.set_algorithm('{"algorithm": "yolo"}')
+    status = core.on_detector_status(
+        {'algorithm': 'threshold', 'ready': False, 'message': 'ultralytics 없음'})
+    assert status == {'algorithm': 'opencv', 'ready': False, 'message': 'ultralytics 없음'}
+    assert core.algorithm == 'opencv'
+
+
+def _smoke_item(**kw):
+    return {'id': 1, 'state': 'suspect', 'position': [2.0, 0.0, 0.0], 'hits': 4, 'max_dt_k': 0.5,
+            'last_peak_c': 20.4, 'source': 'smoke', 'score': 0.83, 'algorithm': 'yolo', **kw}
+
+
+def test_smoke_only_detection_is_suspect_with_model_confidence():
+    core = SpecAdapterCore()
+    core.on_mission_state({'mission_id': 'm_1', 'state': 'PATROL'})
+    fresh = core.collect_new_suspects({'suspects': [_smoke_item()]})
+    p = core.build_detected_payload(fresh[0], '/tmp/r.jpg', '/tmp/t.jpg')
+    assert (p['stage'], p['algorithm'], p['confidence']) == ('suspect', 'yolo', 0.83)
+
+
+def test_model_score_is_not_used_as_confidence_of_opencv_detection():
+    core = SpecAdapterCore()
+    core.on_mission_state({'mission_id': 'm_1', 'state': 'PATROL'})
+    item = _smoke_item(source='thermal', algorithm='threshold', max_dt_k=8.0, hits=5)
+    fresh = core.collect_new_suspects({'suspects': [item]})
+    p = core.build_detected_payload(fresh[0], 'r', 't')
+    assert (p['algorithm'], p['confidence']) == ('opencv', 0.37)
+
+
+def test_suspect_is_reported_once_more_when_heat_confirms_it():
+    core = SpecAdapterCore()
+    core.on_mission_state({'mission_id': 'm_1', 'state': 'PATROL'})
+    core.mark_reported(core.collect_new_suspects({'suspects': [_smoke_item()]})[0])
+    assert core.collect_new_suspects({'suspects': [_smoke_item()]}) == []
+
+    hot = {'suspects': [_smoke_item(source='thermal', max_dt_k=280.0, last_peak_c=300.0)]}
+    fresh = core.collect_new_suspects(hot)
+    assert len(fresh) == 1 and not core.is_duplicate(fresh[0])
+    assert core.build_detected_payload(fresh[0], 'r', 't')['stage'] == 'confirmed'
+    core.mark_reported(fresh[0])
+    assert core.collect_new_suspects(hot) == []
+    assert core.collect_new_suspects({'suspects': [_smoke_item(id=9)]}) == []   # 강등 보고 없음
 
 
 def test_spec_adapter_excludes_cleared_and_dedups_same_batch():

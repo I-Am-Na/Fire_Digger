@@ -1,8 +1,17 @@
-# YOLO 학습 데이터 모으기와 학습
+# YOLO: 연기 모델 사용과 열화상 데이터 학습
 
-## 1. 오전: 데이터 모으기 (Isaac 카메라만 연결되면 바로)
+탐지기는 모델의 클래스 이름으로 입력을 고릅니다. 다른 클래스의 모델은 전환을 거부합니다.
 
-TF나 3D 좌표 검증은 필요 없습니다. Isaac 이 `/camera/semantic_segmentation`, `/camera/semantic_labels`, `/camera/depth` 를 내보내기만 하면 됩니다.
+| 모델 | 클래스 | 입력 | 상태 |
+|---|---|---|---|
+| 연기 모델 `best.pt` | `0 smoke` | `/camera/rgb` | **현재 사용** (YOLO11s, 640, 100 epoch, 검증 mAP50 0.982 / mAP50-95 0.864) |
+| 열화상 모델 | `0 hotspot`, `1 false_positive` | 가상 열화상 | 학습 가중치 없음. 아래 1·2절로 직접 학습할 때만 |
+
+검증 수치는 `best.pt` 안에 기록된 학습 당시 값입니다.
+
+## 1. 열화상 데이터 모으기 (Isaac 카메라만 연결되면 바로)
+
+TF나 3D 좌표 검증은 필요 없습니다. Isaac 이 `/camera/semantic`, `/camera/semantic_labels`, `/camera/depth` 를 내보내기만 하면 됩니다.
 
 ```bash
 ros2 launch ember_vision record_dataset.launch.py
@@ -39,7 +48,7 @@ cd ~ && zip -qr wildfire_dataset.zip wildfire_dataset
 ```
 `wildfire_dataset.zip` 을 Google Drive 의 `MyDrive/wildfire/` 에 올립니다.
 
-## 2. 오후: Colab 에서 학습
+## 2. 열화상 모델 Colab 학습
 
 `tools/train_yolo_colab.ipynb` 를 Colab 에서 엽니다 (런타임 → 런타임 유형 변경 → GPU).
 위에서부터 셀을 실행하면 Drive 연결 → 압축 풀기 → 라벨 확인 → 학습 → 평가 → `best.pt`, `best.onnx` 를 Drive 의 `MyDrive/wildfire/models/<RUN_NAME>/` 에 저장합니다.
@@ -49,20 +58,27 @@ cd ~ && zip -qr wildfire_dataset.zip wildfire_dataset
 - **계속 학습**: 데이터를 더 모은 뒤 `START_FROM` 에 지난번 `best.pt` 경로를 넣고, `RUN_NAME` 을 바꿔 다시 실행합니다.
 - 수백 장, 80 epoch 기준 Colab T4 에서 대략 10–30분 걸릴 것으로 예상합니다 (실측 아님).
 
-## 3. 학습한 모델로 탐지 (선택)
+## 3. 모델로 탐지
 
-기본은 OpenCV 탐지 그대로입니다. 모델 파일을 받은 뒤:
+기본은 OpenCV 탐지입니다. `best.pt` 를 `ros2_ws/src/ember_vision/` 에 두고:
 
 ```bash
-pip install ultralytics          # 노트북에 한 번 (ROS 와 같은 시스템 파이썬, Ubuntu 24.04 는 --break-system-packages 필요할 수 있음)
+pip install --break-system-packages ultralytics "numpy<2"   # PC 마다 한 번
+cd ~/Fire_Digger/ros2_ws && colcon build --symlink-install --packages-select ember_vision && source install/setup.bash
 ros2 launch ember_vision vision.launch.py
-ros2 param set /hotspot_detector_node yolo_model ~/models/best.pt
 ros2 param set /hotspot_detector_node algorithm yolo        # 되돌리기: algorithm threshold
 ```
 
-웹의 OpenCV/YOLO 토글은 `/hotspot/set_algorithm` 토픽에 `"yolo"` / `"threshold"` 를 보내면 됩니다.
-YOLO 가 `false_positive` 로 본 것은 의심 지점으로 올리지 않습니다.
-모델 경로가 없거나 파일이 없으면 전환을 거부하고 OpenCV 로 계속 돕니다. 3D 좌표·중복 억제·굴착 전후 판정은 두 알고리즘이 똑같이 씁니다.
+다른 모델을 쓰려면 `ros2 param set /hotspot_detector_node yolo_model ~/models/other.pt`.
+웹 토글은 `/vision/set_algorithm` → `/hotspot/set_algorithm` 으로 들어옵니다. 모델 파일이나 ultralytics 가 없으면 전환을 거부하고 OpenCV 로 계속 돌며, `/vision/algorithm_status` 에 `ready: false` 와 이유가 나옵니다.
 
-관련 파라미터 (`hotspot_detector_node`): `yolo_model`, `yolo_conf`(0.35), `yolo_imgsz`(640), `yolo_device`(''=자동, 'cpu', '0').
-비교 지표(FPS)는 `/hotspot/stats` 의 `algorithm` 별로 기록하면 됩니다 (eval_node 로그에도 FPS 가 나옴).
+### 연기 탐지 결과를 좌표로 바꾸는 방법
+
+- 연기는 깊이·시맨틱 영상에 찍히지 않습니다. 그래서 박스 아랫변의 지면 깊이와 박스 폭으로 **연기 기둥 밑동 중심**을 구합니다.
+- 밑동 근처 열화상에 `delta_threshold_k` 이상 뜨거운 곳이 있으면 그 위치와 온도를 씁니다 (`source: thermal` → `/ember/detected` 의 `stage: confirmed`).
+- 연기만 보이면 `source: smoke` → `stage: suspect`. 나중에 같은 지점에서 열이 확인되면 `confirmed` 로 한 번 더 보고합니다.
+- 박스가 화면 아래에서 잘리면 밑동을 알 수 없으므로 `/hotspot/detections` 에만 나오고 지점으로 등록하지 않습니다.
+- YOLO 모드는 **연기와 열원을 동시에** 찾습니다. 연기 없는 열원도 OpenCV 모드와 같은 방법으로 찾아 함께 보고합니다 (`score` 없음). 연기 나는 열원은 한 지점으로 합쳐 보고합니다.
+
+관련 파라미터 (`hotspot_detector_node`): `yolo_model`(''=패키지의 best.pt), `yolo_conf`(0.35), `yolo_imgsz`(640), `yolo_device`(''=자동, 'cpu', '0').
+알고리즘별 FPS 는 `/hotspot/stats` 로 비교합니다. Ultralytics 와 이 가중치의 라이선스는 AGPL-3.0 입니다.

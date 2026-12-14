@@ -45,6 +45,9 @@ class Suspect:
     last_peak_c: float
     state: str = 'candidate'
     last_frame: object = None
+    source: str = 'thermal'        # 'smoke' 는 RGB 연기만 보인 지점. 한 번 뜨거우면 'thermal' 로 고정
+    score: float = None            # 학습 모델 신뢰도 최댓값 (OpenCV 만 썼으면 None)
+    algorithm: str = 'threshold'   # 마지막으로 이 지점을 탐지한 알고리즘
 
     def to_dict(self):
         return {
@@ -56,6 +59,9 @@ class Suspect:
             'last_peak_c': round(self.last_peak_c, 2),
             'first_seen': round(self.first_seen, 3),
             'last_seen': round(self.last_seen, 3),
+            'source': self.source,
+            'score': None if self.score is None else round(self.score, 3),
+            'algorithm': self.algorithm,
         }
 
 
@@ -77,7 +83,8 @@ class SuspectRegistry:
         if candidate_timeout_s is not None:
             self.candidate_timeout_s = float(candidate_timeout_s)
 
-    def update(self, position, peak_dt_k, peak_c, t, frame=None):
+    def update(self, position, peak_dt_k, peak_c, t, frame=None, source='thermal', score=None,
+               algorithm='threshold'):
         """frame: 같은 영상 프레임 표시값. 한 프레임에서 여러 blob 이 같은 지점에
         붙어도 hit 는 한 번만 센다."""
         position = np.asarray(position, dtype=np.float64)
@@ -92,14 +99,24 @@ class SuspectRegistry:
             best.last_frame = frame
             best.last_seen = t
             best.max_dt_k = max(best.max_dt_k, float(peak_dt_k))
-            best.last_peak_c = float(peak_c)
-            if best.state not in FINAL_STATES and best.state != 'inspecting':
-                best.position = (1 - self.alpha) * best.position + self.alpha * position
+            best.algorithm = algorithm
+            if score is not None:
+                best.score = float(score) if best.score is None else max(best.score, float(score))
+            # 열로 잡은 위치·온도가 연기 밑동 추정보다 정확하다: 연기만 본 프레임은 덮어쓰지 않는다
+            first_heat = best.source == 'smoke' and source == 'thermal'
+            if source == 'thermal' or best.source == 'smoke':
+                best.last_peak_c = float(peak_c)
+                if best.state not in FINAL_STATES and best.state != 'inspecting':
+                    a = 1.0 if first_heat else self.alpha
+                    best.position = (1 - a) * best.position + a * position
+            if first_heat:
+                best.source = 'thermal'
             if best.state == 'candidate' and best.hits >= self.min_hits:
                 best.state = 'suspect'
             return best
         s = Suspect(self._next_id, position, 1, t, t, float(peak_dt_k), float(peak_c),
-                    last_frame=frame)
+                    last_frame=frame, source=source, algorithm=algorithm,
+                    score=None if score is None else float(score))
         if self.min_hits <= 1:
             s.state = 'suspect'
         self._items[s.id] = s

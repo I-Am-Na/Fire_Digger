@@ -1,6 +1,6 @@
 # INTERFACE_SPEC: 비전·탐지(B) 초안 v0.1
 
-금요일 INTERFACE_SPEC 동결 회의용 초안입니다. **[합의 필요]** 표시는 다른 담당과 정해야 하는 항목입니다.
+팀 공통 규격은 루트 `docs/INTERFACE_SPEC.md` 가 우선이고, 이 문서는 비전 내부 토픽(`/hotspot/*`, `/inspection/*`)의 상세 설명입니다. **[합의 필요]** 표시는 다른 담당과 정해야 하는 항목입니다.
 모든 토픽 이름은 `config/vision.yaml` 파라미터라서 합의 결과에 맞춰 바꿀 수 있습니다.
 
 ## 0. 공통 규칙
@@ -20,7 +20,7 @@
 |---|---|---|---|
 | `/camera/rgb` | sensor_msgs/Image rgb8 | 10–15 Hz | |
 | `/camera/depth` | Image 32FC1 | 10–15 Hz | m, 광축 거리, 하늘은 inf |
-| `/camera/semantic_segmentation` | Image 32SC1 | 10–15 Hz | 정수 ID |
+| `/camera/semantic` | Image 32SC1 | 10–15 Hz | 정수 ID |
 | `/camera/semantic_labels` | String JSON | 같은 주기 | `{"0":{"class":"BACKGROUND"},"2":{"class":"hotspot_3cm"}}` |
 | `/camera/camera_info` | CameraInfo | 같은 주기 | |
 | `/clock` | rosgraph_msgs/Clock | | |
@@ -33,7 +33,7 @@ web_video_server, 포트 8080, MJPEG.
 
 | 영상 | URL |
 |---|---|
-| 가상 열화상 | `http://<PC_B>:8080/stream?topic=/thermal/image_color&type=mjpeg&quality=70` |
+| 가상 열화상 | `http://<PC_B>:8080/stream?topic=/camera/thermal_fake&type=mjpeg&quality=70` |
 | 탐지 표시 | `http://<PC_B>:8080/stream?topic=/hotspot/debug_image&type=mjpeg&quality=70` |
 | RGB | `http://<PC_B>:8080/stream?topic=/camera/rgb&type=mjpeg&quality=70` |
 
@@ -51,9 +51,12 @@ web_video_server, 포트 8080, MJPEG.
 {"frame_id": "map",
  "suspects": [
    {"id": 3, "state": "suspect", "position": [1.98, 0.29, 0.0], "hits": 42,
-    "max_dt_k": 10.1, "last_peak_c": 25.0, "first_seen": 12.3, "last_seen": 18.9}
+    "max_dt_k": 10.1, "last_peak_c": 25.0, "first_seen": 12.3, "last_seen": 18.9,
+    "source": "thermal", "score": null, "algorithm": "threshold"}
  ]}
 ```
+
+`source`: `thermal`(열화상에서 뜨거움) / `smoke`(RGB 연기만 보임, 온도 근거 없음). `score`: YOLO 신뢰도 최댓값, OpenCV 만 썼으면 null. `algorithm`: 마지막으로 탐지한 알고리즘.
 
 `state`: `suspect`(방문 대상) → `inspecting`(굴착 중) → `confirmed`(잔불) / `cleared`(해제, 오탐 포함).
 판정이 끝난 지점 근처에서 다시 잡히는 탐지는 그 지점에 흡수되어 새 id 가 생기지 않습니다.
@@ -68,7 +71,7 @@ web_video_server, 포트 8080, MJPEG.
  "detections": [{"u": 312.4, "v": 201.7, "area_px": 4900, "peak_c": 25.1, "peak_dt_k": 10.1,
                  "mean_dt_k": 6.2, "bbox": [270, 160, 85, 80], "depth_m": 1.64,
                  "p_cam": [0.05, 0.12, 1.64], "p_map": [1.98, 0.29, 0.0],
-                 "suspect_id": 3, "state": "suspect"}]}
+                 "suspect_id": 3, "state": "suspect", "score": null, "source": "thermal"}]}
 ```
 
 ### `/hotspot/stats` (String JSON, 2 s)
@@ -125,10 +128,11 @@ FSM 의 VERIFY 단계와 맞물립니다. **[합의 필요: C]**
 
 | 방법 | 값 |
 |---|---|
-| `/hotspot/set_algorithm` (String) | `"threshold"` (OpenCV, 기본) / `"yolo"` (`yolo_model` 파라미터에 학습한 모델 경로를 먼저 넣어야 함, 실패하면 OpenCV 유지) |
+| `/vision/set_algorithm` (String JSON) | `{"algorithm": "opencv"}` (기본) / `{"algorithm": "yolo"}`. 공통 규격, 웹은 이것을 사용 |
+| `/hotspot/set_algorithm` (String) | 내부용: `"threshold"` / `"yolo"` (RGB 연기 모델 `best.pt`, 실패하면 기존 알고리즘 유지) |
 | 파라미터 | `ros2 param set /hotspot_detector_node algorithm yolo` |
 
-현재 쓰는 알고리즘은 `/hotspot/detections` 와 `/hotspot/stats` 의 `algorithm` 필드로 확인합니다.
+전환 결과는 탐지 노드가 `/hotspot/algorithm_status`(latched, `{"algorithm": "threshold", "ready": true, "message": "..."}`)로 알리고, 어댑터가 공통 규격 이름으로 바꿔 `/vision/algorithm_status` 로 냅니다. 실패하면 `ready: false` 이고 `algorithm` 은 계속 쓰고 있는 알고리즘입니다.
 
 ## 7. 시험용 (굴착 팀 연동 전)
 

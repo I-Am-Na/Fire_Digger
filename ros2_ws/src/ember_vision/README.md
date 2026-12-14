@@ -5,7 +5,8 @@ Isaac Sim 5.1 카메라 영상으로 **가상 열화상을 만들고, 주변보�
 ```
 Isaac Sim (RGB, depth, semantic seg, camera_info)
    └─ thermal_sim_node      라벨 → 온도(°C) 맵
-        └─ hotspot_detector_node   주변 대비 dT → 임계값 + blob(OpenCV) → depth+camera_info 로 3D → TF 로 map
+        └─ hotspot_detector_node   OpenCV(열화상 dT) 또는 YOLO(RGB 연기 best.pt + 열화상 열원) → depth+camera_info 로 3D → TF 로 map
+             ├─ vision_spec_adapter_node   /ember/detected, /vision/algorithm_status (docs/INTERFACE_SPEC.md 규격)
              └─ inspection_node    굴착 전 스냅샷 → 굴착 후 재측정 → 온도 상승? confirmed : cleared → 보고서
 web_video_server             영상 스트리밍 MJPEG (대시보드용), 스냅샷 폴더는 HTTP 8081 로 공유
 eval_node                    3D 좌표 오차·탐지율·오탐·FPS 를 Isaac 정답 위치와 비교해 기록
@@ -25,6 +26,12 @@ cd ~/Fire_Digger/ros2_ws && source /opt/ros/jazzy/setup.bash
 colcon build --symlink-install --packages-select ember_vision
 source install/setup.bash
 ```
+
+**YOLO(연기 탐지)도 쓰려면** — 안 해도 OpenCV 탐지는 그대로 동작합니다.
+
+1. 학습한 가중치를 `ros2_ws/src/ember_vision/best.pt` 에 둡니다. `.pt` 는 Git 에 올라가지 않으니 직접 복사하고, 복사한 뒤 다시 빌드합니다.
+2. `pip install --break-system-packages ultralytics "numpy<2"` (`numpy<2` 를 빼면 numpy 2.x 가 설치되어 apt 로 깐 패키지와 충돌할 수 있습니다)
+3. 실행 중 전환: `ros2 topic pub --once /vision/set_algorithm std_msgs/msg/String '{data: "{\"algorithm\": \"yolo\"}"}'` → `/vision/algorithm_status` 로 성공·실패 확인
 
 ROS 없이 핵심 로직만 시험: `cd ember_vision && python3 -m pytest test -q`
 
@@ -138,17 +145,20 @@ ros2 launch ember_vision vision.launch.py snapshot_http:=true snapshot_url_base:
 |---|---|---|---|
 | 입력 | `/camera/rgb`, `/camera/depth`, `/camera/semantic`, `/camera/semantic_labels`, `/camera/camera_info` | Image / String / CameraInfo | 내 Action Graph |
 | 출력 | `/thermal/image_raw` | Image 32FC1 (°C) | 가상 열화상 |
-| 출력 | `/camera/thermal_fake` | Image bgr8 | 영상용 (INTERFACE_SPEC 2.1) |
+| 출력 | `/camera/thermal_fake` | Image bgr8 | 영상용 (INTERFACE_SPEC 2.1). 오른쪽 위 온도 띠, 열원마다 최고 온도 표시 |
 | 출력 | `/hotspot/detections` | String(JSON) | 프레임별 탐지 |
 | 출력 | `/hotspot/suspects` | String(JSON), 2 Hz | 누적 의심 지점 (id, state, map 좌표, 최대 dT) |
 | 출력 | `/hotspot/suspect_poses` | PoseArray | 같은 내용 |
 | 출력 | `/hotspot/markers`, `/inspection/markers` | MarkerArray | 노랑 의심 / 주황 확인 중 / 빨강 잔불 / 초록 해제 |
-| 출력 | `/hotspot/debug_image`, `/inspection/compare_image` | Image bgr8 | web_video_server 로 보기 |
+| 출력 | `/hotspot/debug_image`, `/inspection/compare_image` | Image bgr8 | web_video_server 로 보기. 오른쪽 위 온도 띠 포함. YOLO 모드의 debug_image 는 RGB 사진에 열을 색으로 칠하고 연기 박스(하늘색)와 열원 박스를 함께 표시 |
 | 출력 | `/inspection/result` | String(JSON) | `status: inspecting` / `status: error` 또는 `verdict: confirmed / cleared / inconclusive` + 근거 |
 | 입력 | `/inspection/command` | String | `"before 3"`, `"after 3"` |
 | 입력 | `/inspection/target_id` + 서비스 `/inspection_node/capture_before`, `/capture_after` | Int32 / Trigger | 서비스 방식 |
 | 서비스 | `/thermal_sim_node/set_dug` | SetBool | 굴착 흉내 (굴착 팀 연동 전 시험용) |
-| 입력 | `/hotspot/set_algorithm` | String | 웹의 OpenCV/YOLO 토글 |
+| 출력 | `/ember/detected` | String(JSON) | 신규 열원 보고. 연기만 보이면 `stage: suspect`, 열이 확인되면 `confirmed` |
+| 입력 | `/vision/set_algorithm` | String(JSON) | 웹의 OpenCV/YOLO 토글 (`{"algorithm": "opencv"\|"yolo"}`) |
+| 출력 | `/vision/algorithm_status` | String(JSON), latched | 탐지기가 실제로 전환된 뒤 발행. 실패하면 `ready: false` 와 이유 |
+| 내부 | `/hotspot/set_algorithm`, `/hotspot/algorithm_status` | String | 어댑터 ↔ 탐지 노드 (`threshold` / `yolo`) |
 | 출력 | `/hotspot/stats` | String(JSON) | FPS, 처리 ms, 지연, 건너뛴 프레임 |
 | 출력 | `/eval/summary` | String(JSON) | 평가 요약 (eval:=true 일 때) |
 | HTTP | `:8081/<세션>/suspect_<id>/*.png` | | 스냅샷 파일 |
@@ -167,10 +177,60 @@ ros2 launch ember_vision vision.launch.py snapshot_http:=true snapshot_url_base:
 
 - `delta_threshold_k` (3.0): 주변 중앙값보다 이만큼 뜨거우면 후보. 5 cm 깊이 열원(약 5 K)까지 잡으려면 3–4 K.
 - `min_hits` (3), `merge_radius_m` (0.5): 여러 프레임에서 같은 자리면 하나의 의심 지점으로.
+- `reject_cut_off` (true): 화면 끝이나 능선·물체 윤곽에 걸려 잘린 열은 의심 지점으로 등록하지 않음. 열원은 안 보이고 번진 열만 보일 때 엉뚱한 자리를 잔불로 확인하는 것을 막습니다. `/hotspot/detections` 에는 `suspect_id: null` 로 남고, 열원이 온전히 보이면 그때 등록합니다. 연기와 열이 함께 잡힌 탐지는 거르지 않습니다.
+- 연기만 보이고 열은 안 보일 때, 연기 밑동이 능선·물체에 가렸거나 연기가 화면 옆에서 잘렸으면 위치를 정하지 않습니다(`p_map: null`, 등록 안 함). 능선 앞 땅을 열원 자리로 잘못 잡는 것을 막습니다. 이 동작은 항상 켜져 있습니다.
 - `rise_threshold_k` (5.0): 굴착 후 최고 온도가 이만큼 오르면 잔불 확인.
 - `time_of_day`: `day` 면 바위 오탐이 생겨 KPI-2(오탐률) 실험에 씀.
-- `algorithm`: 실행 중 `ros2 param set /hotspot_detector_node algorithm <이름>` 으로 바꿈.
+- `algorithm`: `threshold`(기본) / `yolo`. 실행 중 `ros2 param set /hotspot_detector_node algorithm <이름>` 으로 바꿈.
+- `yolo_model` (빈 값 = 패키지의 `best.pt`), `yolo_conf` (0.35), `yolo_device` (`"0"` = GPU).
+- `color_mode` (`spec`): `/camera/thermal_fake` 색을 INTERFACE_SPEC 2.2 강도표에 맞춤. `linear` 는 `color_min_c`~`color_max_c` 선형.
+- `label_min_dt_k` (3.0): 열화상 영상에서 주변보다 이만큼 뜨거운 곳에 온도를 글자로 표시.
 - `max_frame_age_s` (2.0), `allow_frame_max` (false): 굴착 전후 측정을 거부하는 조건 (INTERFACE_SPEC §4).
+
+### 열 확산 (`thermal_sim_node` 의 `heat_spread.*`, 기본 꺼짐)
+
+열원에 가까운 지면·에셋일수록 온도를 더 올립니다: `ΔT(r) = peak_dT · exp(-r / length_m) × 흡수 계수`. 여러 열원은 더하고, 묻힌 열원은 덮개 두께만큼 약해집니다.
+
+| 파라미터 | 기본값 | 의미 |
+|---|---|---|
+| `heat_spread.enabled` | `false` | 켜기/끄기. 꺼져 있으면 출력이 기존과 똑같음 |
+| `heat_spread.length_m` | `1.0` | 이 거리마다 온도차가 약 37% 로 줄어듦. 클수록 멀리 퍼짐 |
+| `heat_spread.max_radius_m` | `5.0` | 이보다 먼 곳은 영향 없음 |
+| `heat_spread.time_constant_s` | `0.0` | `0`: 이미 다 퍼진 상태. `0` 보다 크면 시간에 따라 서서히 퍼짐 (아래) |
+| `heat_spread.absorption` | `["grass:1.0", "tree:0.8", "rock:0.5", "sky:0.0"]` | 라벨별 열 흡수 계수. 없는 라벨은 1.0 |
+
+```bash
+ros2 launch ember_vision vision.launch.py ground_truth_file:=$HOME/wildfire_ground_truth.yaml   # 또는 isaac_sim/embers_gt.json
+ros2 param set /thermal_sim_node heat_spread.enabled true
+```
+
+**시간에 따른 열 전달**: `time_constant_s` 를 켜면 열이 가까운 곳부터 퍼져 위 공식의 값까지 오릅니다. 열 손실이 있는 1차원 열전도 식의 해를 씁니다. 빠르게 퍼지게 하려면 값을 줄이세요.
+
+```bash
+ros2 param set /thermal_sim_node heat_spread.length_m 0.3
+ros2 param set /thermal_sim_node heat_spread.time_constant_s 60.0   # 켠 뒤 1분이면 30 cm 거리에서 최종값의 약 89%, 3분이면 약 100%
+```
+
+- 시간은 **확산과 시간 효과가 모두 켜진 첫 프레임부터** 셉니다(영상의 시각 기준). 껐다 켜거나 Isaac 을 stop/play 하면 0 부터 다시 시작합니다.
+- 드러난 불씨는 처음부터 뜨겁고, 묻힌 열원은 덮개 두께만큼 늦게 지표로 올라옵니다.
+- 실제 흙은 훨씬 느립니다. `time_constant_s = length_m² / 열확산율` 이라, 흙의 열확산율을 약 5×10⁻⁷ m²/s 로 보면 `length_m` 0.3 에서 약 50시간입니다. 60초 같은 값은 시연용으로 시간을 줄인 것입니다.
+- 도중에 굴착해 열원이 드러나면(`set_dug`) 주변 온도는 그 시각의 노출 열원 값으로 바로 바뀝니다. 굴착 시점부터 다시 퍼지는 과정은 계산하지 않습니다.
+
+- **열원 위치**: launch 인자 `ground_truth_file` 의 좌표(map). 파일이 없거나 TF 가 없으면 화면에 보이는 hot 라벨 덩어리의 3D 중심을 씁니다. 정답 파일을 쓰면 화면 밖이나 가려진 열원의 열도 반영됩니다.
+- **정답 파일이 Isaac world 좌표**이고 map 과 다르면 `map_origin_in_world` 를 eval_node 와 같게 맞춥니다.
+- **적용 순서**: 라벨 온도 → 열 확산 → 지면 불균일·센서 잡음 → 색 입히기. 열원 자신의 픽셀에는 같은 열을 두 번 더하지 않습니다.
+- **탐지**: 열이 번진 화면에서는 `threshold` 탐지기가 넓게 이어진 덩어리를 **온도 봉우리** 단위로 나눠 열원을 찾습니다. 번지지 않은 화면은 기존 방식으로 찾습니다(열원끼리 아주 가까이 붙은 드문 경우만 나누는 방식이 다름). 연기 YOLO 의 열 확인도 같은 봉우리를 쓰므로, 옆 불씨가 데운 땅을 열원으로 보지 않습니다.
+- **`length_m` 은 0.3 이하를 권합니다.** 클수록 약한 지중 열원이 옆 불씨의 열에 묻혀 봉우리 자체가 사라집니다. 무작위 가짜 장면 150개(열원 282개)의 탐지율입니다.
+
+  | `length_m` | 노출 열원 | 지중 열원 (`buried_ember_zone`) | 약한 지중 열원 (`hotspot_3cm`) | 오탐/장 |
+  |---|---|---|---|---|
+  | 꺼짐 | 90/90 | 100/102 | 90/90 | 0 |
+  | 0.1 | 90/90 | 100/102 | 90/90 | 0 |
+  | 0.3 | 90/90 | 100/102 | 82/90 | 0.05 |
+  | 0.5 | 90/90 | 102/102 | 57/90 | 0.11 |
+  | 1.0 | 90/90 | 79/102 | 19/90 | 0.07 |
+
+- 열원 앞을 나무가 가리거나 화면 밖 열원의 열이 들어오면 드물게 오탐이 남습니다.
 
 주의할 점
 - 실수 파라미터는 `ros2 param set ... delta_threshold_k 4.0` 처럼 소수점을 붙여야 합니다 (`4` 는 정수라 거부됨).
@@ -179,7 +239,6 @@ ros2 launch ember_vision vision.launch.py snapshot_http:=true snapshot_url_base:
 
 ## 6. 나중 단계용 자리
 
-- **YOLO**: 들어 있음 (`yolo_utils.py`, 사용법은 [YOLO_TRAINING.md](docs/YOLO_TRAINING.md)).
 - **2단계(지중·노출) 탐지**: `detection.register_detector('<이름>', 클래스)`. `detect(temps, valid_mask)` 가 `(ambient, dT, [Blob])` 을 돌려주면 3D 변환·등록·판정은 그대로 쓰입니다.
 - **CO 교차 확인**: `/hotspot/suspects` 에 CO 값을 붙이는 노드를 따로 두면 됩니다.
 
@@ -187,21 +246,22 @@ ros2 launch ember_vision vision.launch.py snapshot_http:=true snapshot_url_base:
 
 ```
 ember_vision/
-  thermal_model.py   라벨→온도 모델 (ROS 무관)
-  detection.py       임계값+blob 탐지, 탐지기 레지스트리
+  thermal_model.py   라벨→온도 모델, 열원 거리·시간에 따른 열 확산 (ROS 무관)
+  detection.py       임계값+blob 탐지, 번진 열의 봉우리 탐지, 잘린 열 판별, 탐지기 레지스트리
   geometry.py        역투영, 투영, TF 계산
   tracking.py        의심 지점 병합·상태
   verification.py    굴착 전후 측정·판정
-  image_utils.py     Image↔numpy (cv_bridge 불필요)
+  image_utils.py     Image↔numpy (cv_bridge 불필요), 열화상 색·온도 띠·온도 글자
   fake_scene.py      가짜 장면
   evaluation.py      3D 오차·탐지율·오탐 계산
   perf.py            FPS·처리 시간 통계
   ros_main.py        노드 공통 main (Ctrl-C 처리)
-  yolo_utils.py      YOLO 전처리·라벨 생성·데이터셋 저장·YOLO 탐지기
-  *_node.py          ROS 2 노드 6개 (dataset_recorder_node 포함)
+  yolo_utils.py      YOLO 탐지기(연기 RGB·열화상), 열화상 데이터셋 생성
+  *_node.py          ROS 2 노드 7개 (dataset_recorder_node, vision_spec_adapter_node 포함)
 tools/   isaac_export_ground_truth.py (Isaac 안에서 실행), check_lan.sh, train_yolo_colab.ipynb
 docs/    INTERFACE_SPEC_B.md, LAN_DDS_SETUP.md, YOLO_TRAINING.md, sample_compare_rock.png
 launch/  vision.launch.py, fake_test.launch.py, record_dataset.launch.py
 config/  vision.yaml, fake_ground_truth.yaml
-test/    test_core.py, test_review_fixes.py, test_yolo_dataset.py (ROS 없이 실행)
+test/    test_core.py, test_cut_off_heat.py, test_heat_peaks.py, test_heat_rise.py, test_heat_spread.py, test_review_fixes.py, test_spec_adapter.py, test_thermal_overlay.py, test_yolo_dataset.py, test_yolo_smoke.py (ROS 없이 실행), test_detector_node.py (ROS 2 필요, 없으면 건너뜀)
+best.pt  연기 YOLO 가중치 (Git 제외, 직접 복사)
 ```

@@ -1,0 +1,12 @@
+# Request
+string mission_id
+string mode                         # "BEFORE_EXCAVATE" | "AFTER_EXCAVATE"
+geometry_msgs/Point suspect_point   # 1차 의심 지점 World 좌표 (m)
+---
+# Response
+bool success                        # 서비스 실행 성공 여부
+bool verified                       # AFTER_EXCAVATE 시 노출 잔불 최종 확정 여부 (BEFORE 시 false)
+float32 max_temp_c                  # 측정 최고 온도 (°C)
+string rgb_path                     # 촬영된 RGB 스냅샷 로컬 경로
+string thermal_path                 # 촬영된 열화상 스냅샷 로컬 경로
+string message                      # 상세 로그 또는 실패 사유
