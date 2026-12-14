@@ -1,0 +1,12 @@
+# mission_manager 파라미터 설정 (INTERFACE_SPEC 1.3 / 2.3 / 2.4절 기준).
+# 연동: ember_mission/mission_manager_node.py, /excavate_ember, /vision/capture_verify.
+mission_manager:
+  ros__parameters:
+    use_sim_time: true
+    approach_standoff_m: 0.80      # 의심 지점 정면 정지 거리 (0.70 ~ 0.85 m)
+    shallow_dig_depth_m: 0.05      # 1차: 표층 낙엽·재 얕은 쓸기
+    deep_dig_depth_m: 0.15         # 2차: 온도 상승 + 미노출 시 힘 더 실어 깊은 파기
+    temp_rise_threshold_c: 5.0     # 2차 굴착 진입 최소 온도 상승 기준 (°C)
+    excavate_timeout_sec: 15.0
+    verify_timeout_sec: 5.0
+    use_navigate_to_pose: true

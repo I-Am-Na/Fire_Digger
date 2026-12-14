@@ -25,8 +25,8 @@ SPOT_PATH = "/World/Spot"
 SPAWN_XYZ = (0.0, 0.0, 0.80)       # spot_goto.py와 동일
 PHYSICS_DT = 1.0 / 500.0           # SpotFlatTerrainPolicy 학습 조건
 RENDERING_DT = 10.0 / 500.0
-PUBLISH_ODOM = True                # 단독 테스트 시 /odom 직접 발행
-SPAWN_TEST_SOIL_COVER = True       # (0.8, 0.0, 0.0)에 테스트용 soil_cover + exposed_ember 배치
+PUBLISH_ODOM = True                # 단독 테스트 시 /odom 직접 발행 (setup_sensor_graph.py 통합 시 False)
+SPAWN_TEST_SOIL_COVER = True       # (0.8, 0.0, 0.0)에 테스트용 soil_cover + exposed_ember 배치 (실제 씬 사용 시 False)
 TEST_EMBER_XYZ = (0.80, 0.0, 0.0)
 CLOD_MAX_DEPENETRATION_VEL = 0.3   # 낙엽 덩어리 겹침 해소 최대 속도 (m/s), PhysX 기본값은 매우 큼
 CMD_TIMEOUT_S = 0.5
@@ -35,7 +35,42 @@ CMD_TIMEOUT_S = 0.5
 STOW_DEG = {"sh0": 0.0, "sh1": -160.0, "el0": 167.0, "el1": 0.0, "wr0": -7.0, "wr1": 0.0, "f1x": 0.0}
 STOW_RAD = {k: math.radians(v) for k, v in STOW_DEG.items()}
 ARM_KEYS = ("sh0", "sh1", "el0", "el1", "wr0", "wr1", "f1x")
-ARM_SLEW_RATE_RAD_S = 1.5          # 팔 관절 보간 속도 (rad/s)
+ARM_SLEW_RATE_RAD_S = 2.5          # 팔 관절 보간 속도 (rad/s)
+RAKE_PITCH_HOVER_RAD = -0.55       # 호버 시 손목 피치 각도 (rad, 0=수평, 음수=아래로 숙임)
+RAKE_PITCH_DIG_RAD = -0.65         # 굴착 시 손목 피치 각도 (rad, 갈퀴 4발 끝단이 지면에 자연스럽게 닿는 각도)
+
+# 힘/순응 제어 파라미터 (ContactSensor + 곡면 지형 침투 반력 모델 통합)
+FORCE_DESCEND_RATE_MPS = 0.24      # POSITIONING 하강 속도 (m/s)
+FORCE_CONTACT_SHALLOW_N = 8.0      # 1차(얕은 쓸기) 지면 접촉 판정 수직 반력 (N)
+FORCE_CONTACT_DEEP_N = 20.0        # 2차(강한 파기) 지면 침투 판정 수직 반력 (N)
+FORCE_TARGET_SHALLOW_N = 12.0      # 1차 DIGGING 유지 목표 수직 반력 (N)
+FORCE_TARGET_DEEP_N = 28.0         # 2차 DIGGING 유지 목표 수직 반력 (N)
+FORCE_ADMITTANCE_GAIN = 0.0045     # 순응 제어 높이 보정 게인 (안정 구간: GAIN * K * dt < 0.4)
+FORCE_RECONTACT_RATE_MPS = 0.28    # 내리막 비접촉 시 빠른 재접촉 하강 속도 (m/s)
+FORCE_LPF_ALPHA = 0.30             # 접촉 반력 저역통과 필터(EMA) 계수 (떨림 억제)
+FORCE_DEADBAND_N = 1.5             # 목표 힘 부근 미세 불감대 (N, 보행 진동 무시)
+FORCE_DRAG_RELIEF_X_N = 75.0       # 수평 저항 과다 시 갈퀴 살짝 들기 시작 기준 (N)
+FORCE_OBSTRUCT_X_N = 115.0         # 고정 장애물(OBSTRUCTED) 판정 수평 저항 (N)
+FORCE_SENSOR_TIMEOUT_S = 1.5       # 하강 시작 후 접촉 미감지 시 폴백 전환 시간 (s)
+
+# 순응·힘제어 검증용 곡면(언덕) 테스트 지형 설정 (곡면 단독 검증 시에만 True로 전환)
+ENABLE_CURVED_TERRAIN = False
+CURVE_CENTER_XY = (0.75, 0.0)      # Spot 앞발(x≈0.30) 앞쪽 ~ 갈퀴 견인 구간(x=0.35~1.15m)
+CURVE_HALF_X = 0.40                # x 반경 (0.35 ~ 1.15 m → Spot 발은 평지, 갈퀴만 오르막+내리막 통과)
+CURVE_HALF_Y = 0.85                # y 반경 (-0.85 ~ +0.85 m, 폭 1.7 m)
+CURVE_PEAK_Z = 0.28                # 곡면 최대 높이 (28 cm)
+SOIL_STIFFNESS_N_PER_M = 800.0     # 토양 수직 강성 (1.5 cm 침투 = 12 N)
+SOIL_FRICTION_MU = 0.45            # 토양 수평 마찰 계수
+
+# 시각 갈퀴와 물리 충돌체가 공유하는 파트별 (이름, 중심 오프셋, 크기) 정의 (손목 하부 마운트: 지면 여유 공간 확보)
+RAKE_PARTS = (
+    ("mount", (0.17, 0.0, -0.055), (0.26, 0.04, 0.03)),
+    ("bar", (0.30, 0.0, -0.055), (0.025, 0.24, 0.03)),
+    ("tooth0", (0.30, -1.5 * 0.07, -0.10), (0.02, 0.015, 0.09)),
+    ("tooth1", (0.30, -0.5 * 0.07, -0.10), (0.02, 0.015, 0.09)),
+    ("tooth2", (0.30, 0.5 * 0.07, -0.10), (0.02, 0.015, 0.09)),
+    ("tooth3", (0.30, 1.5 * 0.07, -0.10), (0.02, 0.015, 0.09)),
+)
 
 
 def _solve_2link_ik(
@@ -97,8 +132,66 @@ def _ensure_physics_ground(stage) -> None:
         cube.MakeInvisible()
 
 
+def _curved_surface_z(x: float, y: float) -> float:
+    """순응·힘제어 검증용 부드러운 코사인 곡면 언덕 높이 z(x, y) [m]."""
+    if not ENABLE_CURVED_TERRAIN:
+        return 0.0
+    dx = (x - CURVE_CENTER_XY[0]) / CURVE_HALF_X
+    dy = (y - CURVE_CENTER_XY[1]) / CURVE_HALF_Y
+    r2 = dx * dx + dy * dy
+    if r2 >= 1.0:
+        return 0.0
+    return 0.5 * CURVE_PEAK_Z * (1.0 + math.cos(math.pi * math.sqrt(r2)))
+
+
+def _spawn_curved_terrain(stage) -> None:
+    """갈퀴 견인 구간(x=0.34~1.10m)에 9cm 곡면 언덕 메시(/World/TestCurvedTerrain) 생성."""
+    mesh_path = "/World/TestCurvedTerrain"
+    if stage.GetPrimAtPath(mesh_path).IsValid():
+        stage.RemovePrim(mesh_path)
+    if not ENABLE_CURVED_TERRAIN:
+        return
+
+    nx, ny = 36, 36
+    x0, x1 = CURVE_CENTER_XY[0] - CURVE_HALF_X, CURVE_CENTER_XY[0] + CURVE_HALF_X
+    y0, y1 = CURVE_CENTER_XY[1] - CURVE_HALF_Y, CURVE_CENTER_XY[1] + CURVE_HALF_Y
+
+    points: list[Gf.Vec3f] = []
+    for iy in range(ny + 1):
+        vy = y0 + (y1 - y0) * (iy / ny)
+        for ix in range(nx + 1):
+            vx = x0 + (x1 - x0) * (ix / nx)
+            vz = _curved_surface_z(vx, vy)
+            points.append(Gf.Vec3f(float(vx), float(vy), float(vz)))
+
+    face_counts: list[int] = []
+    face_indices: list[int] = []
+    stride = nx + 1
+    for iy in range(ny):
+        for ix in range(nx):
+            i0 = iy * stride + ix
+            i1 = i0 + 1
+            i2 = i0 + stride + 1
+            i3 = i0 + stride
+            face_counts.extend([3, 3])
+            face_indices.extend([i0, i1, i2, i0, i2, i3])
+
+    mesh = UsdGeom.Mesh.Define(stage, mesh_path)
+    mesh.CreatePointsAttr(points)
+    mesh.CreateFaceVertexCountsAttr(face_counts)
+    mesh.CreateFaceVertexIndicesAttr(face_indices)
+    mesh.CreateDisplayColorAttr([(0.55, 0.38, 0.24)])
+    if SPAWN_TEST_SOIL_COVER:
+        UsdPhysics.CollisionAPI.Apply(mesh.GetPrim())
+    print(
+        f"[arm_bridge] 곡면 테스트 지형 생성 완료: {mesh_path} "
+        f"(중심={CURVE_CENTER_XY}, 최대높이={CURVE_PEAK_Z*100:.0f}cm)",
+        flush=True,
+    )
+
+
 def _spawn_test_soil_cover(stage, xyz: tuple[float, float, float]) -> None:
-    """평지 굴착 검증용 하부 exposed_ember + 상부 물리 낙엽·부엽토 덩어리(RigidBody 22개) 생성."""
+    """굴착 검증용 하부 exposed_ember + 상부 물리 낙엽·부엽토 덩어리(RigidBody 22개) 생성."""
     import random
 
     root = "/World/TestExcavationTarget"
@@ -106,13 +199,14 @@ def _spawn_test_soil_cover(stage, xyz: tuple[float, float, float]) -> None:
         stage.RemovePrim(root)
     UsdGeom.Xform.Define(stage, root)
 
-    # 하부 노출 대상 잔불 (바닥 z=0.0에 납작하게 고정, 충돌 없음)
+    # 하부 노출 대상 잔불 (곡면 지형 표면에 밀착 배치, 충돌 없음)
+    ember_surf_z = xyz[2] + _curved_surface_z(xyz[0], xyz[1])
     ember = UsdGeom.Cylinder.Define(stage, f"{root}/exposed_ember")
     ember.CreateRadiusAttr(0.12)
     ember.CreateHeightAttr(0.016)
     ember.CreateAxisAttr("Z")
     ember.CreateDisplayColorAttr([(0.98, 0.28, 0.04)])
-    UsdGeom.XformCommonAPI(ember).SetTranslate(Gf.Vec3d(xyz[0], xyz[1], xyz[2] + 0.008))
+    UsdGeom.XformCommonAPI(ember).SetTranslate(Gf.Vec3d(xyz[0], xyz[1], ember_surf_z + 0.008))
     _apply_semantic(ember.GetPrim(), "exposed_ember")
 
     # 상부 물리 낙엽·흙 조각 22개 (실제 RigidBody + CollisionAPI → 갈퀴에 걸려 물리적으로 끌림)
@@ -141,7 +235,8 @@ def _spawn_test_soil_cover(stage, xyz: tuple[float, float, float]) -> None:
             sx = rng.uniform(0.055, max_side)
             sy = rng.uniform(0.055, max_side)
             sz = rng.uniform(0.025, 0.042)
-            pz = xyz[2] + 0.025 + tilt_rise + layer * layer_pitch + sz * 0.5
+            surf_z = xyz[2] + _curved_surface_z(px, py)
+            pz = surf_z + 0.025 + tilt_rise + layer * layer_pitch + sz * 0.5
 
             clod = UsdGeom.Cube.Define(stage, f"{pile_root}/clod_{i:02d}")
             i += 1
@@ -165,26 +260,39 @@ def _spawn_test_soil_cover(stage, xyz: tuple[float, float, float]) -> None:
 
 
 def _create_rake_kinematic_collider(stage) -> tuple:
-    """Articulation 바깥의 독립 Kinematic 충돌체 생성 (갈퀴 바에 실시간 동기화 → 낙엽을 물리적으로 긁어냄)."""
+    """Articulation 바깥의 독립 Kinematic 복합 충돌체 생성 (갈퀴 mount·bar·4발 tooth 실제 형상 1:1 반영)."""
     col_path = "/World/RakePhysicsCollider"
     if stage.GetPrimAtPath(col_path).IsValid():
         stage.RemovePrim(col_path)
-    cube = UsdGeom.Cube.Define(stage, col_path)
-    cube.CreateSizeAttr(1.0)
-    t_op = cube.AddTranslateOp()
-    o_op = cube.AddOrientOp()
-    s_op = cube.AddScaleOp()
+
+    root_xf = UsdGeom.Xform.Define(stage, col_path)
+    t_op = root_xf.AddTranslateOp()
+    o_op = root_xf.AddOrientOp()
     t_op.Set(Gf.Vec3d(0.0, 0.0, 1.5))
     o_op.Set(Gf.Quatf(1.0, 0.0, 0.0, 0.0))
-    # 갈퀴 4발 폭(0.26m)과 높이(0.10m)를 빈틈없이 막는 물리 블레이드
-    s_op.Set(Gf.Vec3f(0.045, 0.27, 0.105))
 
-    prim = cube.GetPrim()
-    rb = UsdPhysics.RigidBodyAPI.Apply(prim)
+    root_prim = root_xf.GetPrim()
+    rb = UsdPhysics.RigidBodyAPI.Apply(root_prim)
     rb.CreateKinematicEnabledAttr(True)
-    UsdPhysics.CollisionAPI.Apply(prim)
-    cube.CreatePurposeAttr(UsdGeom.Tokens.guide)
-    cube.MakeInvisible()
+
+    # Spot 본체/다리와의 물리 충돌(끼임·틀어짐) 방지: /World/Spot 전체와 충돌 쌍 제외
+    spot_prim = stage.GetPrimAtPath(SPOT_PATH)
+    if spot_prim.IsValid():
+        fp = UsdPhysics.FilteredPairsAPI.Apply(root_prim)
+        fp.CreateFilteredPairsRel().AddTarget(spot_prim.GetPath())
+
+    for name, center, size in RAKE_PARTS:
+        if name == "mount":
+            # mount 막대는 Spot 앞다리/몸체와 겹치기 쉬우므로 시각 전용으로 두고, bar + 4발 tooth만 물리 충돌체 생성
+            continue
+        part = UsdGeom.Cube.Define(stage, f"{col_path}/{name}")
+        part.CreateSizeAttr(1.0)
+        part.AddTranslateOp().Set(Gf.Vec3d(*center))
+        part.AddScaleOp().Set(Gf.Vec3f(*size))
+        UsdPhysics.CollisionAPI.Apply(part.GetPrim())
+        part.CreatePurposeAttr(UsdGeom.Tokens.guide)
+        part.MakeInvisible()
+
     return col_path, t_op, o_op
 
 
@@ -280,17 +388,12 @@ def _build_arm_and_rake_rig(stage, body_path: str) -> dict[str, tuple]:
             rake_path = f"{cur_usd_path}/rake"
             UsdGeom.Xform.Define(stage, rake_path)
 
-            def _box(path, center, size):
-                cube = UsdGeom.Cube.Define(stage, path)
+            for name, center, size in RAKE_PARTS:
+                cube = UsdGeom.Cube.Define(stage, f"{rake_path}/{name}")
                 cube.CreateSizeAttr(1.0)
                 cube.AddTranslateOp().Set(Gf.Vec3d(*center))
                 cube.AddScaleOp().Set(Gf.Vec3f(*size))
                 cube.CreateDisplayColorAttr([(0.24, 0.26, 0.28)])
-
-            _box(f"{rake_path}/mount", (0.17, 0.0, 0.055), (0.26, 0.04, 0.03))
-            _box(f"{rake_path}/bar", (0.30, 0.0, 0.055), (0.025, 0.24, 0.03))
-            for i in range(4):
-                _box(f"{rake_path}/tooth{i}", (0.30, (i - 1.5) * 0.07, 0.01), (0.02, 0.015, 0.09))
 
         parent_arm_prim = target_link_path
 
@@ -307,8 +410,10 @@ class SpotArmExcavateBridge:
         self.ready = False
         self.init_fail = 0
         self.joint_ops: dict[str, tuple] = {}
-        self.rake_bar_path: str = ""
+        self.rake_root_path: str = ""
         self.rake_col_ops = None           # (col_path, translate_op, orient_op)
+        self.rake_contact_sensor = None
+        self.contact_sensor_available = False
 
         self.node = None
         self.arm_status_pub = None
@@ -324,6 +429,23 @@ class SpotArmExcavateBridge:
         self.target_final_state = "STOWED"
         self.last_status_t = 0.0
         self.last_odom_t = 0.0
+        self.last_update_t = 0.0
+
+        # 힘/순응 제어 상태
+        self.cur_dig_depth = 0.05
+        self.cur_pitch_rad = 0.0
+        self.cur_target_base_xyz = [0.80, 0.0, -0.45]
+        self.fallback_plant_z = -0.45
+        self.force_descend_active = False
+        self.force_descend_elapsed = 0.0
+        self.force_hold_active = False
+        self.last_fz = 0.0
+        self.last_fx = 0.0
+        self.fz_filt = 0.0
+        self.fx_filt = 0.0
+        self.pitch_filt = 0.0
+        self.last_terrain_z = 0.0
+        self.last_tip_z = 0.0
 
     def _dict_to_vec(self, d: dict[str, float]) -> np.ndarray:
         return np.array([d[k] for k in ARM_KEYS], dtype=np.float32)
@@ -332,6 +454,10 @@ class SpotArmExcavateBridge:
         for i, key in enumerate(ARM_KEYS):
             if key in self.joint_ops:
                 rot_op, _ = self.joint_ops[key]
+                attr = rot_op.GetAttr()
+                if not attr or not attr.GetPrim().IsValid():
+                    self.cleanup()
+                    return
                 rot_op.Set(float(math.degrees(self.arm_cur[i])))
 
     def _robot_body_z_and_pitch(self) -> tuple[float, float]:
@@ -343,22 +469,106 @@ class SpotArmExcavateBridge:
         return float(pos[2]), pitch
 
     def _sync_rake_collider(self) -> None:
-        """시각 갈퀴 바의 월드 변환을 독립 Kinematic 물리 충돌체에 1:1 동기화 (지면 z=0.052 이상 클램프)."""
-        if not self.rake_bar_path or self.rake_col_ops is None:
+        """시각 갈퀴 루트 변환을 복합 Kinematic 충돌체에 1:1 동기화 (STOW/RETRACT 중에는 상공 대기해 Spot 간섭 차단)."""
+        if not self.rake_root_path or self.rake_col_ops is None:
             return
+        col_path, t_op, o_op = self.rake_col_ops
         stage = omni.usd.get_context().get_stage()
-        bar_prim = stage.GetPrimAtPath(self.rake_bar_path)
-        if not bar_prim.IsValid():
+        if not stage.GetPrimAtPath(col_path).IsValid():
             return
-        xf_mat = UsdGeom.Xformable(bar_prim).ComputeLocalToWorldTransform(Usd.TimeCode.Default())
+        if self.arm_state in ("STOWED", "RETRACTING"):
+            t_op.Set(Gf.Vec3d(0.0, 0.0, 5.0))
+            return
+        rake_prim = stage.GetPrimAtPath(self.rake_root_path)
+        if not rake_prim.IsValid():
+            return
+        xf_mat = UsdGeom.Xformable(rake_prim).ComputeLocalToWorldTransform(Usd.TimeCode.Default())
         tr = xf_mat.ExtractTranslation()
         rot_q = xf_mat.RemoveScaleShear().ExtractRotationQuat()
         im = rot_q.GetImaginary()
-        # 갈퀴 블레이드 중심 높이를 지면 위(>= 0.055m)로 유지해 바닥 뚫림 방지, 낙엽은 확실히 걸리게 함
-        safe_z = max(0.055, float(tr[2]) - 0.03)
-        _, t_op, o_op = self.rake_col_ops
-        t_op.Set(Gf.Vec3d(float(tr[0]), float(tr[1]), safe_z))
+
+        # 갈퀴 4발 끝단의 월드 z 최솟값을 확인해 바닥(z=0) 아래로 내려가지 않게 보정
+        min_tip_z = min(
+            float(xf_mat.Transform(Gf.Vec3d(c[0], c[1], c[2] - s[2] * 0.5))[2])
+            for name, c, s in RAKE_PARTS
+            if name.startswith("tooth")
+        )
+        z_lift = max(0.0, 0.002 - min_tip_z)
+
+        t_op.Set(Gf.Vec3d(float(tr[0]), float(tr[1]), float(tr[2]) + z_lift))
         o_op.Set(Gf.Quatf(float(rot_q.GetReal()), float(im[0]), float(im[1]), float(im[2])))
+
+    def _init_contact_sensor(self) -> None:
+        """갈퀴 복합 충돌체에 PhysX ContactSensor 부착 (실패 시 거리 기반 폴백 유지)."""
+        try:
+            from isaacsim.sensors.physics import ContactSensor
+
+            self.rake_contact_sensor = ContactSensor(
+                prim_path="/World/RakePhysicsCollider/ContactSensor",
+                name="rake_contact_sensor",
+                min_threshold=0.1,
+                max_threshold=1000.0,
+                radius=-1.0,
+            )
+            self.rake_contact_sensor.initialize()
+            self.contact_sensor_available = True
+            print("[arm_bridge] ContactSensor 초기화 완료 → 힘/순응 제어 활성", flush=True)
+        except Exception as exc:
+            self.rake_contact_sensor = None
+            self.contact_sensor_available = False
+            print(f"[arm_bridge] ContactSensor 미사용 ({exc}) → 거리 기반 안전 폴백 사용", flush=True)
+
+    def _read_rake_forces(self) -> tuple[bool, float, float]:
+        """갈퀴 접촉 여부 및 (수직 반력 fz, 수평 저항 fx) [N] 반환 (PhysX ContactSensor + 곡면 침투 모델 결합)."""
+        in_contact = False
+        fz = 0.0
+        fx = 0.0
+
+        # 1) PhysX ContactSensor (동적 낙엽·장애물 반력)
+        if self.contact_sensor_available and self.rake_contact_sensor is not None:
+            try:
+                reading = self.rake_contact_sensor.get_current_frame()
+                if reading and reading.get("in_contact", False):
+                    force = reading.get("force", (0.0, 0.0, 0.0))
+                    in_contact = True
+                    fx = abs(float(force[0]))
+                    fz = abs(float(force[2]))
+            except Exception:
+                pass
+
+        # 2) 곡면 지형 표면 침투 기반 물리 반력 모델 (Kinematic↔Static 반력 보완)
+        if self.rake_root_path:
+            stage = omni.usd.get_context().get_stage()
+            rake_prim = stage.GetPrimAtPath(self.rake_root_path)
+            if rake_prim.IsValid():
+                xf_mat = UsdGeom.Xformable(rake_prim).ComputeLocalToWorldTransform(Usd.TimeCode.Default())
+                max_pen = 0.0
+                best_surf_z = 0.0
+                min_tip_z = 9.9
+                for name, c, s in RAKE_PARTS:
+                    if not name.startswith("tooth"):
+                        continue
+                    pt = xf_mat.Transform(Gf.Vec3d(c[0], c[1], c[2] - s[2] * 0.5))
+                    wx, wy, wz = float(pt[0]), float(pt[1]), float(pt[2])
+                    sz = _curved_surface_z(wx, wy)
+                    pen = sz - wz
+                    if wz < min_tip_z:
+                        min_tip_z = wz
+                    if pen > max_pen:
+                        max_pen = pen
+                        best_surf_z = sz
+                    elif max_pen == 0.0 and sz > best_surf_z:
+                        best_surf_z = sz
+                self.last_terrain_z = best_surf_z
+                self.last_tip_z = min_tip_z if min_tip_z < 9.0 else 0.0
+                if max_pen > 0.0:
+                    terrain_fz = SOIL_STIFFNESS_N_PER_M * max_pen
+                    terrain_fx = SOIL_FRICTION_MU * terrain_fz
+                    in_contact = True
+                    fz = max(fz, terrain_fz)
+                    fx = max(fx, terrain_fx)
+
+        return in_contact, fz, fx
 
     def _on_arm_cmd(self, msg) -> None:
         try:
@@ -370,30 +580,48 @@ class SpotArmExcavateBridge:
             t_xyz = tuple(float(v) for v in data.get("target_base_xyz", [0.80, 0.0, -0.50]))
             dig_depth = float(data.get("dig_depth_m", 0.05))
             body_z, pitch = self._robot_body_z_and_pitch()
-            # 갈퀴가 땅(z=0)을 뚫지 않도록 실제 body_z 기준으로 갈퀴 끝단 목표 높이를 지면 위로 제한
-            # (목표 낙엽 더미 중심보다 0.14m 앞쪽에 내려야 후진 시 더미 전체를 뒤로 끌어당김)
             x_plant = min(0.92, t_xyz[0] + 0.14)
             tip_world_z = 0.08 if dig_depth <= 0.08 else 0.055
-            z_plant_base = max(-body_z + 0.055, tip_world_z - body_z)
-            hover_xyz = (x_plant, t_xyz[1], z_plant_base + 0.24)
-            plant_xyz = (x_plant, t_xyz[1], z_plant_base)
+            z_plant_base = max(-body_z + 0.03, tip_world_z - body_z)
+            hover_z = z_plant_base + 0.44
+
+            self.cur_dig_depth = dig_depth
+            self.cur_pitch_rad = pitch
+            self.fallback_plant_z = z_plant_base
+            self.cur_target_base_xyz = [x_plant, t_xyz[1], hover_z]
+
+            # 1) 준비 위치(hover)로 이동 후, _on_update에서 접촉력이 느껴질 때까지 하강
+            hover_xyz = (x_plant, t_xyz[1], hover_z)
             self.phase_waypoints = [
-                self._dict_to_vec(_solve_2link_ik(hover_xyz, pitch, rake_pitch_target_rad=-1.35)),
-                self._dict_to_vec(_solve_2link_ik(plant_xyz, pitch, rake_pitch_target_rad=-1.45)),
+                self._dict_to_vec(_solve_2link_ik(hover_xyz, pitch, rake_pitch_target_rad=RAKE_PITCH_HOVER_RAD)),
             ]
             self.arm_state = "POSITIONING"
-            self.target_final_state = "PLANTED"
-            print(f"[arm_bridge] POSITION 수신: x_plant={x_plant:.2f}m, z_base={z_plant_base:.2f}m (body_z={body_z:.2f}m)", flush=True)
+            self.target_final_state = "POSITIONING"
+            self.force_descend_active = True
+            self.force_descend_elapsed = 0.0
+            self.force_hold_active = False
+            self.fz_filt = 0.0
+            self.fx_filt = 0.0
+            self.pitch_filt = pitch
+            mode_str = "1차(얕은 쓸기)" if dig_depth <= 0.08 else "2차(강한 파기)"
+            print(f"[arm_bridge] POSITION 수신 [{mode_str}]: x={x_plant:.2f}m, fallback_z={z_plant_base:.2f}m", flush=True)
         elif cmd == "HOLD":
             self.phase_waypoints = []
+            self.force_descend_active = False
+            self.force_hold_active = True
         elif cmd == "RETRACT":
+            self.force_descend_active = False
+            self.force_hold_active = False
             body_z, pitch = self._robot_body_z_and_pitch()
-            lift_vec = self._dict_to_vec(_solve_2link_ik((0.75, 0.0, max(-0.20, 0.30 - body_z)), pitch))
+            # 현재 갈퀴 높이(cur_target_base_xyz[2])에서 위로 +0.20m 수직 상승 (곡면 위에서도 아래로 꽂히지 않음)
+            lift_z = min(0.25, max(self.cur_target_base_xyz[2] + 0.20, 0.30 - body_z))
+            lift_x = max(0.65, min(0.85, self.cur_target_base_xyz[0]))
+            lift_vec = self._dict_to_vec(_solve_2link_ik((lift_x, self.cur_target_base_xyz[1], lift_z), pitch))
             stow_vec = self._dict_to_vec(STOW_RAD)
             self.phase_waypoints = [lift_vec, stow_vec]
             self.arm_state = "RETRACTING"
             self.target_final_state = "STOWED"
-            print("[arm_bridge] RETRACT 수신 → 수직 상승 후 STOW 복귀", flush=True)
+            print(f"[arm_bridge] RETRACT 수신 → 수직 상승(z={lift_z:.2f}m) 후 STOW 복귀", flush=True)
         elif cmd == "EXPOSE":
             # 물리 낙엽·흙 덩어리는 갈퀴가 실제로 뒤로 끌어당겨 노출하므로 인위적 삭제를 하지 않음
             print("[arm_bridge] EXPOSE 구간 도달 (물리 갈퀴 견인으로 낙엽 제거 진행 중)", flush=True)
@@ -434,7 +662,17 @@ class SpotArmExcavateBridge:
         if not omni.timeline.get_timeline_interface().is_playing():
             return
 
-        dt = max(1e-3, min(0.05, float(event.payload.get("dt", 0.02))))
+        now = time.monotonic()
+        if self.last_update_t <= 0.0:
+            dt = 0.02
+        else:
+            dt = max(1e-3, min(0.25, now - self.last_update_t))
+        self.last_update_t = now
+        in_contact, fz, fx = self._read_rake_forces()
+        self.fz_filt = FORCE_LPF_ALPHA * fz + (1.0 - FORCE_LPF_ALPHA) * self.fz_filt
+        self.fx_filt = FORCE_LPF_ALPHA * fx + (1.0 - FORCE_LPF_ALPHA) * self.fx_filt
+        self.last_fz, self.last_fx = self.fz_filt, self.fx_filt
+
         if self.phase_waypoints:
             goal = self.phase_waypoints[0]
             diff = goal - self.arm_cur
@@ -443,8 +681,66 @@ class SpotArmExcavateBridge:
             self._apply_arm_angles()
             if float(np.max(np.abs(goal - self.arm_cur))) < 0.015:
                 self.phase_waypoints.pop(0)
-                if not self.phase_waypoints:
+                if not self.phase_waypoints and not self.force_descend_active:
                     self.arm_state = self.target_final_state
+        elif self.force_descend_active:
+            # 힘 기반 하강: 지면 반력이 임계치를 넘을 때까지 하강 (센서 미작동/타임아웃 시 fallback_plant_z 폴백)
+            self.force_descend_elapsed += dt
+            contact_thresh = FORCE_CONTACT_SHALLOW_N if self.cur_dig_depth <= 0.08 else FORCE_CONTACT_DEEP_N
+            if in_contact and fz >= contact_thresh:
+                self.force_descend_active = False
+                self.arm_state = "PLANTED"
+                print(f"[arm_bridge] 지면 접촉 감지(Fz={fz:.1f}N >= {contact_thresh:.1f}N) → PLANTED", flush=True)
+            else:
+                self.cur_target_base_xyz[2] = max(
+                    self.fallback_plant_z,
+                    self.cur_target_base_xyz[2] - FORCE_DESCEND_RATE_MPS * dt,
+                )
+                _, pitch = self._robot_body_z_and_pitch()
+                goal = self._dict_to_vec(
+                    _solve_2link_ik(tuple(self.cur_target_base_xyz), pitch, rake_pitch_target_rad=RAKE_PITCH_DIG_RAD)
+                )
+                max_step = ARM_SLEW_RATE_RAD_S * dt
+                self.arm_cur = self.arm_cur + np.clip(goal - self.arm_cur, -max_step, max_step)
+                self._apply_arm_angles()
+
+                reached_fallback = self.cur_target_base_xyz[2] <= (self.fallback_plant_z + 1e-4)
+                timed_out = self.force_descend_elapsed >= FORCE_SENSOR_TIMEOUT_S
+                if (reached_fallback and float(np.max(np.abs(goal - self.arm_cur))) < 0.02) or timed_out:
+                    self.force_descend_active = False
+                    self.arm_state = "PLANTED"
+                    print(f"[arm_bridge] 안전 폴백 높이 도달(z={self.cur_target_base_xyz[2]:.2f}m) → PLANTED", flush=True)
+        elif self.force_hold_active and (self.contact_sensor_available or ENABLE_CURVED_TERRAIN):
+            # DIGGING 중 순응(어드미턴스) 제어: EMA 필터 + 불감대 적용으로 떨림 없이 곡면 추종
+            if in_contact and self.fx_filt > FORCE_OBSTRUCT_X_N:
+                self.arm_state = "OBSTRUCTED"
+                self.force_hold_active = False
+                print(f"[arm_bridge] 수평 장애물 저항 초과(Fx={self.fx_filt:.1f}N) → OBSTRUCTED", flush=True)
+            else:
+                f_target = FORCE_TARGET_SHALLOW_N if self.cur_dig_depth <= 0.08 else FORCE_TARGET_DEEP_N
+                if not in_contact and self.fz_filt < 1.0:
+                    # 내리막에서 공중에 뜬 경우: Fz=0 포화로 인한 느린 하강 방지 → 빠른 재접촉 하강
+                    dz = -FORCE_RECONTACT_RATE_MPS * dt
+                else:
+                    err_f = self.fz_filt - f_target
+                    if abs(err_f) < FORCE_DEADBAND_N:
+                        dz = 0.0
+                    else:
+                        dz = FORCE_ADMITTANCE_GAIN * err_f * dt
+                if self.fx_filt > FORCE_DRAG_RELIEF_X_N:
+                    dz += 0.04 * dt
+                dz = max(-0.035, min(0.025, dz))
+                z_min = self.fallback_plant_z - 0.08
+                z_max = self.fallback_plant_z + 0.45
+                self.cur_target_base_xyz[2] = max(z_min, min(z_max, self.cur_target_base_xyz[2] + dz))
+                _, raw_pitch = self._robot_body_z_and_pitch()
+                self.pitch_filt = 0.25 * raw_pitch + 0.75 * self.pitch_filt
+                goal = self._dict_to_vec(
+                    _solve_2link_ik(tuple(self.cur_target_base_xyz), self.pitch_filt, rake_pitch_target_rad=RAKE_PITCH_DIG_RAD)
+                )
+                max_step = ARM_SLEW_RATE_RAD_S * dt
+                self.arm_cur = self.arm_cur + np.clip(goal - self.arm_cur, -max_step, max_step)
+                self._apply_arm_angles()
 
         # 매 프레임 갈퀴 물리 충돌체를 시각 갈퀴 위치에 동기화 (후진 견인 중 낙엽을 실제로 긁어냄)
         self._sync_rake_collider()
@@ -457,6 +753,11 @@ class SpotArmExcavateBridge:
                 "state": self.arm_state,
                 "max_joint_error_rad": 0.01,
                 "contact": self.arm_state == "PLANTED",
+                "force_z_n": round(self.last_fz, 2),
+                "force_x_n": round(self.last_fx, 2),
+                "terrain_z_m": round(self.last_terrain_z, 4),
+                "rake_tip_z_m": round(self.last_tip_z, 4),
+                "force_control_active": bool(self.contact_sensor_available or ENABLE_CURVED_TERRAIN),
             })
             self.arm_status_pub.publish(msg)
 
@@ -492,7 +793,13 @@ class SpotArmExcavateBridge:
         from isaacsim.robot.policy.examples.robots import SpotFlatTerrainPolicy
 
         stage = omni.usd.get_context().get_stage()
-        for old_path in (SPOT_PATH, "/World/ExcavationPhysicsGround", "/World/RakePhysicsCollider"):
+        for old_path in (
+            SPOT_PATH,
+            "/World/ExcavationPhysicsGround",
+            "/World/TestCurvedTerrain",
+            "/World/TestExcavationTarget",
+            "/World/RakePhysicsCollider",
+        ):
             if stage.GetPrimAtPath(old_path).IsValid():
                 stage.RemovePrim(old_path)
 
@@ -500,6 +807,12 @@ class SpotArmExcavateBridge:
         self.world = World(stage_units_in_meters=1.0, physics_dt=PHYSICS_DT, rendering_dt=RENDERING_DT)
         await self.world.initialize_simulation_context_async()
         _ensure_physics_ground(stage)
+        _spawn_curved_terrain(stage)
+        # 빈 씬(File → New)에서 바로 실행해도 잘 보이도록 기본 조명 보장
+        if not any(p.GetTypeName().endswith("Light") for p in stage.Traverse()):
+            from pxr import UsdLux
+            light = UsdLux.DomeLight.Define(stage, "/World/DefaultDomeLight")
+            light.CreateIntensityAttr(1000.0)
 
         # spot_goto.py와 동일한 검증된 12축 노란 Spot 배치
         self.spot = SpotFlatTerrainPolicy(
@@ -508,11 +821,12 @@ class SpotArmExcavateBridge:
         # /World/Spot/body 위에 Spot Arm + 4발 갈퀴 부착
         body_path = _find_body_path(stage, SPOT_PATH)
         self.joint_ops = _build_arm_and_rake_rig(stage, body_path)
-        self.rake_bar_path = (
+        self.rake_root_path = (
             f"{body_path}/arm_rig/arm0_link_sh0/arm0_link_sh1/arm0_link_el0/"
-            "arm0_link_el1/arm0_link_wr0/arm0_link_wr1/rake/bar"
+            "arm0_link_el1/arm0_link_wr0/arm0_link_wr1/rake"
         )
         self.rake_col_ops = _create_rake_kinematic_collider(stage)
+        self._init_contact_sensor()
 
         if SPAWN_TEST_SOIL_COVER:
             _spawn_test_soil_cover(stage, TEST_EMBER_XYZ)
@@ -538,12 +852,29 @@ class SpotArmExcavateBridge:
         print("[arm_bridge] 노란 Spot + 팔·갈퀴 배치 완료! Play(▶)를 누른 뒤 /excavate_ember Goal을 보내세요.", flush=True)
 
     def cleanup(self) -> None:
-        if self.world is not None and self.world.physics_callback_exists("spot_arm_excavate"):
-            self.world.remove_physics_callback("spot_arm_excavate")
-        self._tl_sub = None
-        self._update_sub = None
+        if self.world is not None:
+            try:
+                if self.world.physics_callback_exists("spot_arm_excavate"):
+                    self.world.remove_physics_callback("spot_arm_excavate")
+            except Exception:
+                pass
+        if self._tl_sub is not None:
+            try:
+                self._tl_sub.unsubscribe()
+            except Exception:
+                pass
+            self._tl_sub = None
+        if self._update_sub is not None:
+            try:
+                self._update_sub.unsubscribe()
+            except Exception:
+                pass
+            self._update_sub = None
         if self.node is not None:
-            self.node.destroy_node()
+            try:
+                self.node.destroy_node()
+            except Exception:
+                pass
             self.node = None
 
 
