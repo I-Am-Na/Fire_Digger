@@ -1,0 +1,285 @@
+"""/excavate_ember ROS 2 Jazzy Action 서버 노드 (Isaac Sim 팔 브리지와 표준 토픽으로 분리 연동).
+역할: ExcavateEmber Action 요청을 받아 ExcavationFSM을 20Hz로 구동하며,
+      /cmd_vel(후진 견인)과 /excavate/arm_command(팔 접지·고정·복귀·토양제거)를 발행한다.
+연동: ember_interfaces/action/ExcavateEmber, /odom, /spot/back/depth, /cmd_vel, /excavate/arm_{command,status}.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import threading
+import time
+from typing import Optional
+
+import numpy as np
+import rclpy
+from geometry_msgs.msg import Twist
+from nav_msgs.msg import Odometry
+from rclpy.action import ActionServer, CancelResponse, GoalResponse
+from rclpy.callback_groups import ReentrantCallbackGroup
+from rclpy.executors import MultiThreadedExecutor
+from rclpy.node import Node
+from rclpy.qos import QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
+from sensor_msgs.msg import Image
+from std_msgs.msg import String
+
+from ember_interfaces.action import ExcavateEmber
+
+from .excavation_core import ExcavationConfig, ExcavationFSM, RobotSnapshot, quat_to_rpy
+
+
+class ExcavateEmberServerNode(Node):
+    """후진 견인 굴착 Action 서버 (/excavate_ember)."""
+
+    def __init__(self) -> None:
+        super().__init__("excavate_ember_server")
+        self._cb_group = ReentrantCallbackGroup()
+        self._lock = threading.Lock()
+        self._active_goal = False
+
+        # YAML 파라미터 선언
+        dp = self.declare_parameter
+        self.cfg = ExcavationConfig(
+            default_dig_depth_m=float(dp("default_dig_depth_m", 0.15).value),
+            default_drag_distance_m=float(dp("default_drag_distance_m", 0.50).value),
+            default_timeout_sec=float(dp("default_timeout_sec", 15.0).value),
+            drag_speed_mps=float(dp("drag_speed_mps", 0.15).value),
+            reach_min_m=float(dp("reach_min_m", 0.65).value),
+            reach_max_m=float(dp("reach_max_m", 0.95).value),
+            lateral_max_m=float(dp("lateral_max_m", 0.35).value),
+            back_clear_margin_m=float(dp("back_clear_margin_m", 0.30).value),
+            back_stop_dist_m=float(dp("back_stop_dist_m", 0.35).value),
+            arm_error_rad_limit=float(dp("arm_error_rad_limit", 0.25).value),
+            stall_speed_mps=float(dp("stall_speed_mps", 0.03).value),
+            stall_duration_sec=float(dp("stall_duration_sec", 1.2).value),
+            max_tilt_deg=float(dp("max_tilt_deg", 28.0).value),
+            expose_trigger_dist_m=float(dp("expose_trigger_dist_m", 0.25).value),
+            retract_stop_hold_sec=float(dp("retract_stop_hold_sec", 0.30).value),
+            allow_missing_back_depth=bool(dp("allow_missing_back_depth", True).value),
+        )
+
+        # 최신 센서 상태
+        self._has_odom = False
+        self._x = self._y = self._z = 0.0
+        self._roll_deg = self._pitch_deg = 0.0
+        self._yaw_rad = 0.0
+        self._lin_vel_x = 0.0
+        self._back_clear_dist_m: Optional[float] = None
+        self._arm_state = "STOWED"
+        self._arm_max_error_rad = 0.0
+
+        reliable_qos = QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE)
+
+        # 구독: /odom, /spot/back/depth, /excavate/arm_status
+        self.create_subscription(Odometry, "/odom", self._on_odom, qos_profile_sensor_data, callback_group=self._cb_group)
+        self.create_subscription(Image, "/spot/back/depth", self._on_back_depth, qos_profile_sensor_data, callback_group=self._cb_group)
+        self.create_subscription(String, "/excavate/arm_status", self._on_arm_status, reliable_qos, callback_group=self._cb_group)
+
+        # 발행: /cmd_vel, /excavate/arm_command
+        self._cmd_vel_pub = self.create_publisher(Twist, "/cmd_vel", reliable_qos)
+        self._arm_cmd_pub = self.create_publisher(String, "/excavate/arm_command", reliable_qos)
+
+        # Action 서버
+        self._action_server = ActionServer(
+            self,
+            ExcavateEmber,
+            "/excavate_ember",
+            execute_callback=self._execute_cb,
+            goal_callback=self._goal_cb,
+            cancel_callback=self._cancel_cb,
+            callback_group=self._cb_group,
+        )
+        self.get_logger().info("[excavate_ember_server] Ready on /excavate_ember (20 Hz)")
+
+    # ── 콜백 ──
+    def _on_odom(self, msg: Odometry) -> None:
+        p = msg.pose.pose.position
+        q = msg.pose.pose.orientation
+        roll, pitch, yaw = quat_to_rpy(q.x, q.y, q.z, q.w)
+        with self._lock:
+            self._has_odom = True
+            self._x, self._y, self._z = float(p.x), float(p.y), float(p.z)
+            self._roll_deg = math.degrees(roll)
+            self._pitch_deg = math.degrees(pitch)
+            self._yaw_rad = yaw
+            self._lin_vel_x = float(msg.twist.twist.linear.x)
+
+    def _on_back_depth(self, msg: Image) -> None:
+        if msg.encoding != "32FC1" or msg.width <= 0 or msg.height <= 0:
+            return
+        arr = np.frombuffer(msg.data, dtype=np.float32).reshape((msg.height, msg.width))
+        # 중앙 ROI (가로 40%, 세로 40%)
+        y0, y1 = int(msg.height * 0.30), int(msg.height * 0.70)
+        x0, x1 = int(msg.width * 0.30), int(msg.width * 0.70)
+        roi = arr[y0:y1, x0:x1]
+        valid = roi[np.isfinite(roi) & (roi >= 0.15) & (roi <= 15.0)]
+        dist = float(np.percentile(valid, 5)) if valid.size > 0 else None
+        with self._lock:
+            self._back_clear_dist_m = dist
+
+    def _on_arm_status(self, msg: String) -> None:
+        try:
+            data = json.loads(msg.data)
+        except json.JSONDecodeError:
+            return
+        with self._lock:
+            self._arm_state = str(data.get("state", self._arm_state))
+            self._arm_max_error_rad = float(data.get("max_joint_error_rad", 0.0))
+
+    def _snapshot(self) -> RobotSnapshot:
+        with self._lock:
+            return RobotSnapshot(
+                x=self._x,
+                y=self._y,
+                z=self._z,
+                roll_deg=self._roll_deg,
+                pitch_deg=self._pitch_deg,
+                yaw_rad=self._yaw_rad,
+                lin_vel_x=self._lin_vel_x,
+                back_clear_dist_m=self._back_clear_dist_m,
+                arm_state=self._arm_state,
+                arm_max_error_rad=self._arm_max_error_rad,
+            )
+
+    def _publish_cmd_vel(self, vx: float) -> None:
+        msg = Twist()
+        msg.linear.x = float(vx)
+        self._cmd_vel_pub.publish(msg)
+
+    def _publish_arm_cmd(self, payload: dict) -> None:
+        msg = String()
+        msg.data = json.dumps(payload)
+        self._arm_cmd_pub.publish(msg)
+
+    # ── Action 핸들러 ──
+    def _goal_cb(self, _goal_request: ExcavateEmber.Goal) -> GoalResponse:
+        with self._lock:
+            if self._active_goal:
+                self.get_logger().warn("[excavate_ember_server] Rejecting goal: another excavation is active")
+                return GoalResponse.REJECT
+            self._active_goal = True
+        return GoalResponse.ACCEPT
+
+    def _cancel_cb(self, _goal_handle) -> CancelResponse:
+        self.get_logger().info("[excavate_ember_server] Cancel requested")
+        return CancelResponse.ACCEPT
+
+    def _execute_cb(self, goal_handle) -> ExcavateEmber.Result:
+        goal = goal_handle.request
+        fsm = ExcavationFSM(self.cfg)
+        t_start = time.monotonic()
+        result = ExcavateEmber.Result()
+
+        try:
+            snap = self._snapshot()
+            if snap.back_clear_dist_m is None and self.cfg.allow_missing_back_depth:
+                self.get_logger().warn("[excavate_ember_server] /spot/back/depth not received; proceeding (allow_missing_back_depth=true)")
+
+            target_xyz = (float(goal.target_point.x), float(goal.target_point.y), float(goal.target_point.z))
+            early = fsm.start(
+                target_map_xyz=target_xyz,
+                dig_depth_m=float(goal.dig_depth_m),
+                drag_distance_m=float(goal.drag_distance_m),
+                timeout_sec=float(goal.timeout_sec),
+                snap=snap,
+            )
+            if early is not None:
+                self._publish_cmd_vel(0.0)
+                goal_handle.abort()
+                result.success = False
+                result.error_code = early.error_code
+                result.message = early.message
+                result.elapsed_sec = float(time.monotonic() - t_start)
+                result.dragged_distance_m = 0.0
+                return result
+
+            dt = 0.05  # 20 Hz
+            last_arm_cmd = None
+            while rclpy.ok():
+                loop_t0 = time.monotonic()
+                snap = self._snapshot()
+                out = fsm.step(dt, snap, cancel_requested=goal_handle.is_cancel_requested)
+
+                # /cmd_vel 발행
+                self._publish_cmd_vel(out.cmd_vel_x)
+
+                # 팔 브리지 명령 발행 (상태 변경 또는 주기적 유지)
+                if out.arm_cmd == "POSITION" and last_arm_cmd != "POSITION":
+                    self._publish_arm_cmd({
+                        "cmd": "POSITION",
+                        "target_base_xyz": list(fsm.target_base_xyz),
+                        "dig_depth_m": fsm.dig_depth_m,
+                    })
+                    last_arm_cmd = "POSITION"
+                elif out.arm_cmd == "HOLD" and last_arm_cmd != "HOLD":
+                    self._publish_arm_cmd({"cmd": "HOLD"})
+                    last_arm_cmd = "HOLD"
+                elif out.arm_cmd == "RETRACT" and last_arm_cmd != "RETRACT":
+                    self._publish_arm_cmd({"cmd": "RETRACT"})
+                    last_arm_cmd = "RETRACT"
+
+                if out.trigger_expose:
+                    self._publish_arm_cmd({
+                        "cmd": "EXPOSE",
+                        "target_map_xyz": list(target_xyz),
+                        "dig_depth_m": fsm.dig_depth_m,
+                    })
+
+                # Feedback 발행
+                fb = ExcavateEmber.Feedback()
+                fb.phase = out.phase
+                fb.progress = float(out.progress)
+                goal_handle.publish_feedback(fb)
+
+                if out.done:
+                    self._publish_cmd_vel(0.0)
+                    result.success = bool(out.success)
+                    result.error_code = str(out.error_code)
+                    result.message = str(out.message)
+                    result.elapsed_sec = float(time.monotonic() - t_start)
+                    result.dragged_distance_m = float(out.dragged_distance_m)
+                    if out.error_code == "CANCELED":
+                        goal_handle.canceled()
+                    elif out.success:
+                        goal_handle.succeed()
+                    else:
+                        goal_handle.abort()
+                    return result
+
+                sleep_s = dt - (time.monotonic() - loop_t0)
+                if sleep_s > 0.0:
+                    time.sleep(sleep_s)
+
+            # 노드 종료 시 안전 정지
+            self._publish_cmd_vel(0.0)
+            goal_handle.abort()
+            result.success = False
+            result.error_code = "CANCELED"
+            result.message = "Node shutdown during excavation"
+            result.elapsed_sec = float(time.monotonic() - t_start)
+            result.dragged_distance_m = float(fsm.dragged_distance_m)
+            return result
+        finally:
+            self._publish_cmd_vel(0.0)
+            with self._lock:
+                self._active_goal = False
+
+
+def main(args=None) -> None:
+    rclpy.init(args=args)
+    node = ExcavateEmberServerNode()
+    executor = MultiThreadedExecutor(num_threads=4)
+    executor.add_node(node)
+    try:
+        executor.spin()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node._publish_cmd_vel(0.0)
+        node.destroy_node()
+        rclpy.shutdown()
+
+
+if __name__ == "__main__":
+    main()
