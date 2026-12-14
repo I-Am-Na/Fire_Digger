@@ -1,11 +1,13 @@
-"""Spot 체크포인트를 같은 PostFire 출발점과 전진 명령으로 재생해 MP4를 저장한다.
+"""Spot 체크포인트를 PostFire 고정 명령 시험으로 재생해 MP4를 저장한다.
 spot_evaluation의 고정 출발 자세와 Isaac Lab Play의 첫 종료 조건을 사용한다.
-녹화는 로봇 한 대의 19~20° 출발 구간에서 수행한다.
+연속 시험의 초기화와 재생에 같은 추론 모드를 적용하고 실패한 시험의 예외를 남긴다.
+선택한 접촉 시험에서는 다리 접촉 뒤 최대 1초간 관찰하고 링크 자세·힘과 PhysX 접촉점을 기록한다.
 """
 
 import json
 import math
 import re
+import traceback
 from datetime import datetime
 from pathlib import Path
 
@@ -49,15 +51,17 @@ def capture_frame(base, offset):
     return base.render()
 
 
-def record_clip(env, policy, commands, case, seed, seconds, path, app):
+def record_clip(env, policy, commands, case, seed, seconds, path, app, trace=None):
     import imageio.v2 as imageio
     import torch
     from spot_evaluation import REASONS
 
     base = env.unwrapped
-    base.reset(seed=seed)
-    base.command_manager.get_command("base_velocity").copy_(commands)
-    obs = env.get_observations()
+    # 직전 스텝에서 생성된 추론 텐서를 Isaac Lab이 리셋 도중 제자리 갱신한다.
+    with torch.inference_mode():
+        base.reset(seed=seed)
+        base.command_manager.get_command("base_velocity").copy_(commands)
+        obs = env.get_observations()
     yaw = case["yaw"]
     offset = (-1.45 * math.cos(yaw) - 2.25 * math.sin(yaw), -1.45 * math.sin(yaw) + 2.25 * math.cos(yaw))
     stride = 2
@@ -80,6 +84,8 @@ def record_clip(env, policy, commands, case, seed, seconds, path, app):
 
             def save_terminal_frame():
                 nonlocal reason
+                if trace is not None:
+                    trace.sample()
                 reason = next((name for name in reversed(REASONS) if base.termination_manager.get_term(name)[0]),
                               "terminated")
                 frame = capture_frame(base, offset)
@@ -95,6 +101,8 @@ def record_clip(env, policy, commands, case, seed, seconds, path, app):
                     obs, _, done, _ = env.step(policy(obs))
                     if done[0]:
                         break
+                    if trace is not None:
+                        trace.sample()
                     if step % stride == 0:
                         writer.append_data(capture_frame(base, offset))
         if not temporary.is_file() or temporary.stat().st_size == 0:
@@ -106,7 +114,36 @@ def record_clip(env, policy, commands, case, seed, seconds, path, app):
     return {"end": reason, "sim_seconds": round(step * base.step_dt, 3)}
 
 
-def record_checkpoints(source, seed, device, seconds, app, every=None):
+def record_contact_clip(env, policy, commands, case, seed, seconds, path, app, surfaces):
+    from omni.physx import get_physx_simulation_interface
+    from spot_contact_replay import ContactReplay, ContactTrace
+    from spot_terrain_evaluation import ContactDiagnostics
+
+    base = env.unwrapped
+    setting = "/physics/disableContactProcessing"
+    previous = base.sim.carb_settings.get(setting)
+    replay = ContactReplay(base, surfaces)
+    trace = ContactTrace(base)
+    meter = ContactDiagnostics(base)
+    subscription = None
+    try:
+        base.sim.carb_settings.set_bool(setting, False)
+        subscription = get_physx_simulation_interface().subscribe_contact_report_events(replay.on_contact)
+        base.fd_contact_diagnostics = meter
+        result = record_clip(env, policy, commands, case, seed, seconds, path, app, trace)
+    finally:
+        base.fd_contact_diagnostics = None
+        del subscription
+        base.sim.carb_settings.set_bool(setting, previous)
+    result.update(replay.report(case, result, meter))
+    trace.save(path.with_suffix(".npz"))
+    result["trace"] = path.with_suffix(".npz").name
+    for link in result["links"]:
+        print(f"[접촉] {link['first_s']:.2f}초 {link['link']} → {', '.join(link['surfaces'])}", flush=True)
+    return result
+
+
+def record_checkpoints(source, seed, device, seconds, app, every=None, contact_trials=None, trials=100):
     import gymnasium as gym
     import torch
     from isaaclab.managers import DatasetExportMode, RecorderTerm, RecorderTermCfg
@@ -131,10 +168,24 @@ def record_checkpoints(source, seed, device, seconds, app, every=None):
     out = directory / "videos" / datetime.now().strftime("%Y%m%d_%H%M%S_%f")
     out.mkdir(parents=True)
     points = json.loads((Path(WORLD_DIR) / "spawn_points.json").read_text())["points"]
-    case = scenarios(points, 1, seed)[-1]
+    if contact_trials:
+        from spot_contact_replay import approach_cases, load_surfaces, select_cases
+        from spot_terrain_evaluation import diagnostic_contact
+
+        available = scenarios(points, trials, seed)
+        if any(key.startswith("target:") for key in contact_trials):
+            world = json.loads((Path(WORLD_DIR) / "world_gt.json").read_text())
+            available.extend(approach_cases(points, world, contact_trials))
+        cases = select_cases(available, contact_trials)
+        surfaces = load_surfaces(WORLD_DIR)
+    else:
+        cases = [scenarios(points, 1, seed)[-1]]
 
     cfg = parse_env_cfg(TASK_PLAY, device=device, num_envs=1)
     cfg.seed = seed
+    if contact_trials:
+        cfg.episode_length_s = 20.0
+        cfg.terminations.body_contact.func = diagnostic_contact
     cfg.viewer.resolution = (960, 544)
     cfg.events.reset_base.func = reset_trial
     cfg.events.reset_base.params = {}
@@ -145,22 +196,42 @@ def record_checkpoints(source, seed, device, seconds, app, every=None):
     cfg.recorders.terminal_frame = RecorderTermCfg(class_type=TerminalFrame)
     agent = load_cfg_from_registry(TASK_PLAY, "rsl_rl_cfg_entry_point")
     raw = gym.make(TASK_PLAY, cfg=cfg, render_mode="rgb_array")
-    index = {"seed": seed, "case": case, "videos": []}
+    index = {"seed": seed, "world_dir": str(WORLD_DIR), "videos": []}
+    if contact_trials:
+        index.update(eval_trials=trials, mode="contact_diagnostic", requested_trials=contact_trials)
+    else:
+        index["case"] = cases[0]
     try:
         base = raw.unwrapped
-        commands = prepare_trials(base, [case], WORLD_DIR)
+        prepare_trials(base, [cases[0]], WORLD_DIR)
         env = RslRlVecEnvWrapper(raw, clip_actions=agent.clip_actions)
         runner = OnPolicyRunner(env, agent.to_dict(), log_dir=None, device=base.device)
         for checkpoint in checkpoints:
             state = torch.load(checkpoint, map_location="cpu", weights_only=True)
             runner.alg.policy.load_state_dict(state["model_state_dict"])
             policy = runner.get_inference_policy(device=base.device)
-            path = out / f"{checkpoint.stem}.mp4"
-            result = record_clip(env, policy, commands, case, seed, seconds, path, app)
-            index["videos"].append(dict(file=path.name, checkpoint=str(checkpoint), **result))
-            (out / "videos.json").write_text(json.dumps(index, ensure_ascii=False, indent=2), encoding="utf-8")
-            print(f"[영상 저장] {path} ({result['end']}, {result['sim_seconds']:g}초)", flush=True)
+            for case in cases:
+                print(f"[영상 시작] {checkpoint.name} {case['band']}:{case['trial']}", flush=True)
+                commands = prepare_trials(base, [case], WORLD_DIR)
+                suffix = f"_band{case['band']}_trial{case['trial']}" if contact_trials else ""
+                path = out / f"{checkpoint.stem}{suffix}.mp4"
+                if contact_trials:
+                    result = record_contact_clip(env, policy, commands, case, seed, seconds, path, app, surfaces)
+                else:
+                    result = record_clip(env, policy, commands, case, seed, seconds, path, app)
+                index["videos"].append(dict(file=path.name, checkpoint=str(checkpoint), case=case, **result))
+                (out / "videos.json").write_text(json.dumps(index, ensure_ascii=False, indent=2), encoding="utf-8")
+                print(f"[영상 저장] {path} ({result['end']}, {result['sim_seconds']:g}초)", flush=True)
         print(f"[영상 완료] {out}", flush=True)
+    except Exception:
+        # Kit의 빠른 종료가 Python 예외 출력을 생략할 수 있으므로 종료 전에 기록한다.
+        detail = traceback.format_exc()
+        print(f"[영상 오류] {out}\n{detail}", flush=True)
+        try:
+            (out / "error.log").write_text(detail, encoding="utf-8")
+        except OSError as error:
+            print(f"[영상 오류] 로그 저장 실패: {error}", flush=True)
+        raise
     finally:
         base = raw.unwrapped
         try:

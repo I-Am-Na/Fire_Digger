@@ -1,13 +1,12 @@
-"""PostFireMountain.usd 지형·바닥색(정점 색)을 가져와 잔불(노출 1종 exposed_ember)·돌·통나무·그루터기를 1:1:1:1로 고르게 배치 + 낙엽 큰 더미 LITTER_PILES 곳 + 옆면 단면 + Flow 연기(잔불마다). 나무는 넣지 않음. EMBERS_ENABLED=False 면 잔불·연기 없음(RL 보행용). Script Editor 실행(Stop 상태).
-시맨틱: class + temperature 라벨 — exposed_ember 220~380°C(INTERFACE_SPEC 2.2, 잔불은 이 1종만), ground·rock·log·stump·litter(TEMPS_C). log·stump·litter 는 추가 클래스(스펙 반영 필요).
-물리: 마찰 재질은 create_random_world.py 와 동일(GROUND_STATE). 낙엽 더미는 무른 충돌체(PhysX compliant contact, 발이 눌려 들어감), 잔불·연기는 충돌 없음. 통행 검사: 장애물 + 지형 경사 > SLOPE_LIMIT_DEG 를 막힌 곳으로 보고 스폰에서 모든 잔불에 닿는지 확인.
-출력: isaac_sim/postfire_world/{terrain_height.npy, terrain_meta.json, world_gt.json, embers_gt.json, collision_mesh.usd, litter_collision.usd} (map 좌표 m). 원본 PostFireMountain.usd 는 읽기만 함.
-RL(Spot 기본 정책 파인튜닝, 이 맵 하나): collision_mesh.usd = 지형 + 돌·통나무·그루터기 충돌체만 합친 삼각형 메시 1개 (Isaac Lab terrain_type="usd", 낙엽·잔불·연기 제외),
-litter_collision.usd = 낙엽 더미 무른 충돌 메시 (compliant 재질 포함, 지형과 따로 정적 에셋으로 추가),
-spawn_points.json = 맵 전체에 고르게 뽑은 시작점 (통행 가능·국소 경사 ≤ 20°·장애물·낙엽 더미 밖, z = 지면, 점마다 max_slope_deg).
-겉모습: 돌·통나무·그루터기는 isaac_sim/assets/debris/ 실사 모델(convert_debris_assets.py, 출처 assets/CREDITS.md)을 쓰고 기존 도형은 숨긴 충돌체로만 남김. 낙엽은 활엽 1종(아틀라스 잎 사각형)을 둔덕 위에 여러 겹·여러 각도로 쌓음.
-연기: Flow(omni.flowusd) Fire 프리셋을 연기 전용으로 바꿔 /World/PostFireSmoke 에 생성. 잔불마다 방출구 1개, 연기 양 ∝ 온도(_smoke_strength), 최대 SMOKE_MAX_SOURCES 개. semantic·depth 에 안 찍힘(RGB 전용) → 연기 YOLO 라벨은 world_gt.json 의 smoke 항목(위치·기둥 크기)으로 투영.
+"""PostFireMountain의 지형에 잔불·바위·통나무·그루터기·낙엽과 Flow 연기를 배치한다.
+외부 에셋의 삼각형으로 정적 충돌체를 만들고 Isaac Lab용 지형·낙엽 메시를 별도 저장한다.
+Isaac Sim Script Editor에서 Stop 상태로 실행한다. postfire_world에 GT·높이·스폰 정보도 덮어쓴다.
+통행은 배치용 근사 치수로 계산하고 스폰은 실제 충돌체와 Spot의 초기 자세 범위로 추가 검사한다.
 """
+
+# PostFireMountain.usd 지형·바닥색(정점 색)을 가져와 잔불(노출 1종 exposed_ember)·돌·통나무·그루터기를 1:1:1:1로 고르게 배치 + 낙엽 큰 더미 LITTER_PILES 곳 + 옆면 단면 + Flow 연기(잔불마다). 나무는 넣지 않음. EMBERS_ENABLED=False 면 잔불·연기 없음(RL 보행용). Script Editor 실행(Stop 상태).
+# 시맨틱: class + temperature 라벨 — exposed_ember 220~380°C(INTERFACE_SPEC 2.2, 잔불은 이 1종만), ground·rock·log·stump·litter(TEMPS_C). log·stump·litter 는 추가 클래스(스펙 반영 필요).
+# 물리: 마찰 재질은 create_random_world.py 와 동일(GROUND_STATE). 낙엽 더미는 무른 충돌체(PhysX compliant contact, 발이 눌려 들어감), 잔불·연기는 충돌 없음. 통행 검사: 장애물 + 지형 경사 > SLOPE_LIMIT_DEG 를 막힌 곳으로 보고 스폰에서 모든 잔불에 닿는지 확인.
 
 import asyncio
 import glob
@@ -19,7 +18,6 @@ from collections import deque
 from pathlib import Path
 
 import numpy as np
-import omni.usd
 from pxr import Gf, Sdf, Usd, UsdGeom, UsdPhysics, UsdShade, Vt
 
 # ---------------- 기본 ----------------
@@ -28,6 +26,10 @@ REPO_CANDIDATES = [Path.home() / "rokey3_ws/Fire_Digger", Path.home() / "workspa
 SRC_USD = "isaac_sim/PostFireMountain.usd"   # 지형 원본 (읽기만)
 SRC_TERRAIN = "/World/ForestFloor"            # 원본 지형 메시 (201×201, 0.1 m, map −10~10 m)
 SRC_LOOK = "/World/Looks/PostFire/BurntSoil"  # 원본 바닥 재질 (정점 색 displayColor)
+# 출력: isaac_sim/postfire_world/{terrain_height.npy, terrain_meta.json, world_gt.json, embers_gt.json, collision_mesh.usd, litter_collision.usd} (map 좌표 m). 원본 PostFireMountain.usd 는 읽기만 함.
+# RL(Spot 기본 정책 파인튜닝, 이 맵 하나): collision_mesh.usd = 지형 + 돌·통나무·그루터기 충돌체만 합친 삼각형 메시 1개 (Isaac Lab terrain_type="usd", 낙엽·잔불·연기 제외),
+# litter_collision.usd = 낙엽 더미 무른 충돌 메시 (compliant 재질 포함, 지형과 따로 정적 에셋으로 추가),
+# spawn_points.json = 맵 전체에 고르게 뽑은 시작점 (통행 가능·국소 경사 ≤ 20°·장애물·낙엽 더미 밖, z = 지면, 점마다 max_slope_deg).
 OUT_SUBDIR = "isaac_sim/postfire_world"
 COLLISION_MESH_FILE = "collision_mesh.usd"  # RL(Isaac Lab) 용: 지형 + 돌·통나무·그루터기를 합친 정적 메시 1개
 LITTER_COLLISION_FILE = "litter_collision.usd"  # RL 용: 낙엽 더미 무른 충돌 메시 (compliant 재질, 지형 위에 따로 얹음)
@@ -61,6 +63,9 @@ SPAWN_MAX_SLOPE_DEG = 20.0            # 반경 SPAWN_SLOPE_R_M 안 최대 경사
 SPAWN_SLOPE_R_M = 0.5                 # Spot 몸통 길이 ≈ 1.1 m 의 절반
 SPAWN_EDGE_M = 1.0                    # 맵 가장자리 여백
 SPAWN_MIN_DIST_M = 1.0                # 후보끼리 최소 간격 (맵 전체에 고르게)
+# 접힌 갈퀴 바깥 모서리 0.714 m, 초기 관절 ±0.2 rad 표본에서 발 최대 약 0.703 m. yaw 전 방향을 포함한다.
+SPAWN_RADIUS_M = 0.75
+SPAWN_XY_NOISE_M = 0.20               # postfire_env_cfg.py의 reset_base.xy_noise_m (X·Y 각 축)
 SPAWN_BASE_Z_HINT_M = 0.6             # 참고값: 지면 위 몸통 높이 (Isaac Lab Spot 초기 자세 값으로 확인 후 학습 쪽에서 사용)
 
 # ---------------- 물체 크기 (m) ----------------
@@ -117,7 +122,8 @@ VISUAL_ASSETS = {"rock": ["rock_76.usd"], "log": ["log_dry.usd"], "stump": ["stu
 LEAF_ATLAS = "textures/leafset030_{}.png"   # 활엽 낙엽: 4×4 아틀라스(ambientCG LeafSet030) 잎 모양 사각형, 없으면 납작한 원기둥
 LEAF_SIZE_M = 0.12                    # 아틀라스 한 칸이 덮는 크기 (잎 길이 ≈ 0.8 칸)
 LEAF_BRIGHTNESS = 0.8                 # 잎 색 배율 (1 = 원본 마른 잎 색)
-# 충돌은 기존 도형(돌 convexHull·통나무 캡슐·그루터기 원기둥)을 숨겨서 그대로 씀 → collision_mesh·스폰·통행 검사·RL 조건 불변
+# 겉모습: 돌·통나무·그루터기는 isaac_sim/assets/debris/ 실사 모델(convert_debris_assets.py, 출처 assets/CREDITS.md)을 쓰고 해당 외형과 같은 삼각형을 충돌에 사용함. 낙엽은 활엽 1종(아틀라스 잎 사각형)을 둔덕 위에 여러 겹·여러 각도로 쌓음.
+# 에셋이 없을 때만 기존 도형의 충돌을 유지한다. 배치 난수 순서는 양쪽 모두 같다.
 
 COLORS = {"char": (0.045, 0.04, 0.035), "log": (0.16, 0.12, 0.09), "log_char": (0.06, 0.05, 0.045),
           "stump": (0.20, 0.14, 0.09), "stump_cut": (0.30, 0.22, 0.14),
@@ -200,7 +206,7 @@ def _xform(stage, path, u, t=(0, 0, 0), tilt=(0, 0), yaw=0.0, scale=None):
 _ASSET_FILES = {}                      # main() 에서 채움: 종류 → 존재하는 정규화 USD 절대 경로 목록
 
 
-def _asset_visual(stage, path, kind, u, scale):
+def _asset_visual(stage, path, kind, u, scale, proxy, phys):
     """정규화 에셋(크기 1)을 path 에 reference 하고 scale (m) 배. 없으면 None (도형 유지)."""
     files = _ASSET_FILES.get(kind) or []
     if not files:
@@ -209,12 +215,73 @@ def _asset_visual(stage, path, kind, u, scale):
     xf = UsdGeom.Xform.Define(stage, path)
     xf.AddScaleOp().Set(Gf.Vec3f(*[float(v) * u for v in scale]))
     xf.GetPrim().GetReferences().AddReference(f)
+    _replace_asset_collider(xf.GetPrim(), proxy, phys)
     return xf
 
 
 def _hide(*prims):
     for p in prims:
         UsdGeom.Imageable(p).MakeInvisible()                       # 렌더·depth·semantic 에서 빠짐, PhysX 충돌은 유지
+
+
+def _close_asset_base(v, f, path):
+    """stump_b의 열린 밑면만 닫는다. 옆면·뿌리 사이를 볼록 껍질로 메우지 않는다."""
+    edges = np.vstack((f[:, [0, 1]], f[:, [1, 2]], f[:, [2, 0]]))
+    _, first, counts = np.unique(np.sort(edges, axis=1), axis=0, return_index=True, return_counts=True)
+    rim = edges[first[counts == 1]]
+    if np.any(counts > 2):
+        raise ValueError(f"세 면 이상이 공유하는 충돌 모서리: {path}")
+    if not len(rim):
+        return v, f
+    # 정규화한 모델의 로컬 Z 최하단에서 중심을 향해 부채꼴로 분할할 수 있어야 한다.
+    a, b = v[rim[:, 0]], v[rim[:, 1]]
+    center = a.mean(axis=0)
+    if (not np.allclose(a[:, 2], v[:, 2].min(), rtol=0, atol=1e-6)
+            or not np.array_equal(np.sort(rim[:, 0]), np.sort(rim[:, 1]))
+            or np.any(np.cross(a - center, b - center)[:, 2] <= 0)):
+        raise ValueError(f"평평한 밑면 외에 열린 충돌 표면이 있음: {path}")
+    cap = np.column_stack((rim[:, 1], rim[:, 0], np.full(len(rim), len(v))))
+    return np.vstack((v, center)), np.vstack((f, cap))
+
+
+def _replace_asset_collider(visual, proxy, phys):
+    """외부 모델을 부모 좌표로 한 번만 변환해 씬과 RL 내보내기가 같은 삼각형을 쓰게 한다."""
+    stage = visual.GetStage()
+    parent = visual.GetParent()
+    meshes = [p for p in Usd.PrimRange(visual) if p.IsA(UsdGeom.Mesh)
+              and UsdGeom.Imageable(p).ComputeVisibility() != UsdGeom.Tokens.invisible]
+    # 현재 정규화 에셋 4종은 각각 단일 삼각형 메시다. 깨진 참조를 빈 충돌체로 내보내지 않는다.
+    if len(meshes) != 1 or proxy.GetParent() != parent:
+        raise ValueError(f"충돌체용 단일 메시 또는 부모 경로 확인 필요: {visual.GetPath()}")
+    source = meshes[0]
+    mesh = UsdGeom.Mesh(source)
+    if set(mesh.GetFaceVertexCountsAttr().Get()) != {3} or mesh.GetSubdivisionSchemeAttr().Get() != "none":
+        raise ValueError(f"삼각형으로 변환된 에셋 필요: {source.GetPath()}")
+    transform, reset = UsdGeom.XformCache().ComputeRelativeTransform(source, parent)
+    if reset:
+        raise ValueError(f"부모 변환을 무시하는 에셋: {source.GetPath()}")
+    v = np.asarray(mesh.GetPointsAttr().Get(), dtype=np.float64)
+    v = (np.c_[v, np.ones(len(v))] @ np.asarray(transform))[:, :3]
+    f = np.asarray(mesh.GetFaceVertexIndicesAttr().Get(), dtype=np.int64).reshape(-1, 3)
+    if not np.isfinite(v).all() or f.min() < 0 or f.max() >= len(v):
+        raise ValueError(f"잘못된 충돌 정점 또는 면 인덱스: {source.GetPath()}")
+    if (mesh.GetOrientationAttr().Get() == UsdGeom.Tokens.leftHanded) != (transform.GetDeterminant() < 0):
+        f = f[:, [0, 2, 1]]
+    v, f = _close_asset_base(v, f, source.GetPath())
+    collider = UsdGeom.Mesh.Define(stage, parent.GetPath().AppendChild("Collider"))
+    collider.CreatePointsAttr(Vt.Vec3fArray.FromNumpy(v.astype(np.float32)))
+    collider.CreateFaceVertexCountsAttr(Vt.IntArray.FromNumpy(np.full(len(f), 3, np.int32)))
+    collider.CreateFaceVertexIndicesAttr(Vt.IntArray.FromNumpy(f.astype(np.int32).ravel()))
+    collider.CreateSubdivisionSchemeAttr("none")
+    collider.CreateExtentAttr([Gf.Vec3f(*v.min(axis=0).tolist()), Gf.Vec3f(*v.max(axis=0).tolist())])
+    _collider(collider.GetPrim(), "none")
+    _bind_physics(collider.GetPrim(), phys)
+    _hide(collider.GetPrim())
+    # visibility만 끄면 이전 도형까지 중복 충돌한다.
+    proxy.RemoveAPI(UsdPhysics.CollisionAPI)
+    if proxy.HasAPI(UsdPhysics.MeshCollisionAPI):
+        proxy.RemoveAPI(UsdPhysics.MeshCollisionAPI)
+    return collider.GetPrim()
 
 
 def _place_gprim(gprim, u, t=(0, 0, 0), rot=None, scale=None):
@@ -620,8 +687,9 @@ def _build_rock(stage, path, rng, q, H, u, mats, phys):
     rz = q["rz"]
     root = _xform(stage, path, u, (x, y, 0.0), _tilt_deg(H, x, y), rng.uniform(0, 360))
     top = _rock_mesh(stage, f"{path}/Mesh", rng, rx, ry, rz, u, mats["rock"][rng.randrange(3)], phys)
-    if _asset_visual(stage, f"{path}/Visual", "rock", u, (rx, ry, top)) is not None:   # 윗면 높이를 충돌 메시와 같게
-        _hide(stage.GetPrimAtPath(f"{path}/Mesh"))
+    proxy = stage.GetPrimAtPath(f"{path}/Mesh")
+    if _asset_visual(stage, f"{path}/Visual", "rock", u, (rx, ry, top), proxy, phys) is not None:   # 윗면 높이를 충돌 메시와 같게
+        _hide(proxy)
     if q["kind"] == "rock_embedded":
         zc = hc + q["exposed"] - top                               # 실제 메시 윗면이 지면 위 exposed m 만 나오게
     else:
@@ -663,7 +731,7 @@ def _build_log(stage, path, rng, q, H, u, mats, phys):
                 off = (side * (length / 2 - radius * 0.3), rng.uniform(-0.5, 0.5) * radius, rng.uniform(-0.4, 0.4) * radius)
                 _place_gprim(cone, u, off, rot=(0, 0, 0 if side > 0 else 180))
                 _bind(cone.GetPrim(), mats["stump_cut"])
-    if _asset_visual(stage, f"{path}/Axis/Visual", "log", u, (length, radius, radius)) is not None:
+    if _asset_visual(stage, f"{path}/Axis/Visual", "log", u, (length, radius, radius), cap.GetPrim(), phys) is not None:
         _hide(*[c for c in stage.GetPrimAtPath(f"{path}/Axis").GetChildren() if c.GetName() != "Visual"])
     return root, {"type": "whole" if q["kind"] == "log_whole" else "broken", "length_m": round(length, 2),
                   "radius_m": round(radius, 3), "yaw_deg": round(yaw, 1)}
@@ -708,7 +776,7 @@ def _build_stump(stage, path, rng, q, H, u, mats, phys):
         char.CreateHeightAttr(hh * rng.uniform(0.5, 0.9) * u)
         _place_gprim(char, u, (0, 0, hh * 0.35))
         _bind(char.GetPrim(), mats["char"])
-    if _asset_visual(stage, f"{path}/Visual", "stump", u, (r, r, hh)) is not None:   # 줄기 = 충돌 원기둥, 뿌리는 겉모습만
+    if _asset_visual(stage, f"{path}/Visual", "stump", u, (r, r, hh), cyl.GetPrim(), phys) is not None:
         _hide(*[c for c in root.GetPrim().GetChildren() if c.GetName() != "Visual"])
     return root, {"type": "low" if q["kind"] == "stump_low" else "tall", "height_m": round(h, 2), "radius_m": round(r, 2)}
 
@@ -836,7 +904,78 @@ def _max_filter(a, k):
     return out
 
 
-def _spawn_points(H, slope, xs, reach, blocked, main_spawn, rng, avoid=()):
+def _spawn_distance(xy, triangles, noise):
+    """XY 변동 사각형부터 장애물 삼각형들의 수평 투영까지 최단 거리(m). 수직 면도 포함한다."""
+    tri = triangles - xy
+    edge = np.roll(tri, -1, axis=1) - tri
+    # 사각형의 X·Y축과 삼각형의 변 법선으로 교차 검사. 한쪽이 다른 쪽 안에 있는 경우도 잡는다.
+    overlap = ((tri.min(axis=1) <= noise) & (tri.max(axis=1) >= -noise)).all(axis=1)
+    normal = np.stack((-edge[..., 1], edge[..., 0]), axis=-1)
+    side = (normal * tri).sum(axis=-1)
+    opposite = (normal * np.roll(tri, 1, axis=1)).sum(axis=-1)
+    radius = noise * np.abs(normal).sum(axis=-1)
+    overlap &= ((np.minimum(side, opposite) <= radius) & (np.maximum(side, opposite) >= -radius)).all(axis=1)
+    if overlap.any():
+        return 0.0
+
+    # 떨어진 도형은 한쪽 꼭짓점과 반대쪽 변 사이에서 최단 거리가 나온다.
+    best_sq = np.square(np.maximum(np.abs(tri) - noise, 0)).sum(axis=-1).min()
+    length_sq = np.square(edge).sum(axis=-1)
+    for corner in ((-noise, -noise), (-noise, noise), (noise, -noise), (noise, noise)):
+        delta = corner - tri
+        t = np.clip((delta * edge).sum(axis=-1) / np.maximum(length_sq, 1e-30), 0., 1.)
+        best_sq = min(best_sq, np.square(delta - t[..., None] * edge).sum(axis=-1).min())
+    return math.sqrt(best_sq)
+
+
+def _spawn_obstacles(stage):
+    """RL 내보내기와 동일한 좌표·단위로 장애물과 무른 낙엽 충돌면을 모은다."""
+    cache = UsdGeom.XformCache()
+    mpu = UsdGeom.GetStageMetersPerUnit(stage)
+    obstacles = {}
+    for group in ("Rocks", "Logs", "Stumps", "Litter"):
+        for obj in stage.GetPrimAtPath(f"{ROOT}/{group}").GetChildren():
+            parts = []
+            for prim in Usd.PrimRange(obj):
+                if prim.HasAPI(UsdPhysics.CollisionAPI):
+                    vertices, faces = _world_collider(prim, cache, mpu)
+                    parts.append(vertices[faces, :2])
+            if not parts:
+                raise ValueError(f"스폰 검사용 충돌체 없음: {obj.GetPath()}")
+            triangles = np.concatenate(parts)
+            if not len(triangles) or not np.isfinite(triangles).all():
+                raise ValueError(f"잘못된 스폰 충돌면: {obj.GetPath()}")
+            obstacles[obj.GetName()] = triangles
+    return obstacles
+
+
+def _filter_spawns(points, obstacles):
+    """기존 순서를 유지해 후보를 거르고 원래 인덱스별 가장 가까운 장애물과 여유를 남긴다."""
+    bounds = [(name, tri.min(axis=(0, 1)), tri.max(axis=(0, 1))) for name, tri in obstacles.items()]
+    kept, checks = [], []
+    for i, point in enumerate(points):
+        xy = np.array([point["x"], point["y"]])
+        # 경계 상자 거리순으로 검사해 이미 찾은 최단 거리보다 먼 장애물은 생략한다.
+        nearby = sorted((np.linalg.norm(np.maximum(np.maximum(lo - xy, xy - hi) - SPAWN_XY_NOISE_M, 0)), name)
+                        for name, lo, hi in bounds)
+        distance, nearest = float("inf"), None
+        for lower, name in nearby:
+            if lower >= distance:
+                break
+            d = _spawn_distance(xy, obstacles[name], SPAWN_XY_NOISE_M)
+            if d < distance:
+                distance, nearest = d, name
+        margin = distance - SPAWN_RADIUS_M
+        keep = margin > 1e-6
+        checks.append(dict(index=i, nearest=nearest, margin_m=margin, new_index=len(kept) if keep else None))
+        if keep:
+            kept.append(point)
+    if not kept or checks[0]["new_index"] is None:
+        raise ValueError("기본 스폰이 장애물과 겹칩니다. 배치를 재검토하세요.")
+    return kept, checks
+
+
+def _spawn_points(H, slope, xs, reach, blocked, main_spawn, rng, avoid, obstacles):
     """스폰 후보: 스폰에서 갈 수 있음(reach) ∧ 장애물·급경사(로봇 반경만큼 부풀림) 밖 ∧ 국소 경사 ≤ SPAWN_MAX_SLOPE_DEG
     ∧ 가장자리 여백 ∧ avoid 원(x, y, r: 낙엽 더미) + 로봇 반경 밖. 첫 점은 기본 스폰, 나머지는 무작위 순서로 SPAWN_MIN_DIST_M 간격 (Poisson-disc 근사)."""
     local = _max_filter(slope, int(round(SPAWN_SLOPE_R_M / GRID_M)))
@@ -860,12 +999,19 @@ def _spawn_points(H, slope, xs, reach, blocked, main_spawn, rng, avoid=()):
         jx, jy = _idx(x, y, len(xs))
         pts.append({"x": round(x, 2), "y": round(y, 2), "z": round(_height_at(H, x, y), 3),
                     "max_slope_deg": round(float(local[jy, jx]), 1)})
+    pts, checks = _filter_spawns(pts, obstacles)
+    return pts, _spawn_stats(pts, len(checks), round(float(ok.mean()), 3))
+
+
+def _spawn_stats(pts, original_count, candidate_area_frac):
+    """candidate_area_frac는 간격 표본 추출 전 격자 비율이다. 개수는 충돌 검사 후 기준이다."""
     cells = np.zeros((4, 4), int)                                  # 5×5 m 칸별 개수 (고르게 퍼졌는지)
     for q in pts:
         cells[min(int((q["y"] + HALF_M) // 5), 3), min(int((q["x"] + HALF_M) // 5), 3)] += 1
-    stats = {"count": len(pts), "candidate_area_frac": round(float(ok.mean()), 3),
-             "per_5m_cell_min": int(cells.min()), "per_5m_cell_max": int(cells.max())}
-    return pts, stats
+    return {"count": len(pts), "candidate_area_frac": candidate_area_frac,
+            "per_5m_cell_min": int(cells.min()), "per_5m_cell_max": int(cells.max()),
+            "excluded_count": original_count - len(pts), "spawn_radius_m": SPAWN_RADIUS_M,
+            "xy_noise_m": SPAWN_XY_NOISE_M}
 
 
 # ======================= RL 용 충돌 메시 내보내기 =======================
@@ -942,6 +1088,13 @@ def _gprim_tris(prim):
     raise RuntimeError(f"충돌 메시 내보내기: 지원 안 하는 형식 {t} ({prim.GetPath()})")
 
 
+def _world_collider(prim, cache, mpu):
+    v, f = _gprim_tris(prim)
+    matrix = np.asarray(cache.GetLocalToWorldTransform(prim), np.float64)
+    w = (np.c_[v, np.ones(len(v))] @ matrix)[:, :3] * mpu
+    return w.astype(np.float32), f
+
+
 def _export_collision_mesh(stage, terrain, out_path, mpu, groups=("Rocks", "Logs", "Stumps"), prim_name="CollisionMesh",
                            friction=None, compliant=None):
     """지형(terrain, None 이면 빼고) + groups 충돌체를 map 좌표(m) 메시 1개로 합쳐 저장.
@@ -955,9 +1108,7 @@ def _export_collision_mesh(stage, terrain, out_path, mpu, groups=("Rocks", "Logs
         return {"file": out_path.name, "prim_path": None, "vertices": 0, "triangles": 0, "parts": {}}
     V, F, off, per = [], [], 0, {}
     for p in prims:
-        v, f = _gprim_tris(p)
-        M = np.array(cache.GetLocalToWorldTransform(p), np.float64)  # 행 벡터 규약: p' = [p, 1] · M
-        w = (np.c_[v, np.ones(len(v))] @ M)[:, :3] * mpu
+        w, f = _world_collider(p, cache, mpu)
         V.append(w)
         F.append(f + off)
         off += len(w)
@@ -993,6 +1144,7 @@ def _export_collision_mesh(stage, terrain, out_path, mpu, groups=("Rocks", "Logs
 
 
 # ======================= 연기 (Flow) =======================
+# 연기: Flow(omni.flowusd) Fire 프리셋을 연기 전용으로 바꿔 /World/PostFireSmoke 에 생성. 잔불마다 방출구 1개, 연기 양 ∝ 온도(_smoke_strength), 최대 SMOKE_MAX_SOURCES 개. semantic·depth 에 안 찍힘(RGB 전용) → 연기 YOLO 라벨은 world_gt.json 의 smoke 항목(위치·기둥 크기)으로 투영.
 def _smoke_strength(temp_c):
     """연기 세기 0~1: (T − 지면 온도) / (잔불 최고 − 지면 온도). 220°C → 0.56, 380°C → 1.0."""
     return min(1.0, max(0.0, (temp_c - SMOKE_AMBIENT_C) / (EMBER_TEMP_C[1] - SMOKE_AMBIENT_C)))
@@ -1040,6 +1192,7 @@ def _set(prim_or_none, name, value):
 async def _create_smoke(sources):
     """Fire 프리셋 1벌(시뮬레이션·렌더) + 방출구를 잔불 수만큼. 불꽃(연료·연소) 끄고 회색 연기만."""
     import omni.kit.app
+    import omni.usd
     app = omni.kit.app.get_app()
     stage = omni.usd.get_context().get_stage()
     if stage.GetPrimAtPath(SMOKE_PATH).IsValid():
@@ -1100,12 +1253,17 @@ async def _create_smoke(sources):
 
 # ======================= 메인 =======================
 def main():
-    stage = omni.usd.get_context().get_stage()
+    import omni.usd
+
+    repo = _repo()
+    return generate_world(omni.usd.get_context().get_stage(), repo, repo / OUT_SUBDIR)
+
+
+def generate_world(stage, repo, out_dir, label_prim=_label):
+    """지정한 스테이지와 출력 경로에서 월드를 만든다. 앱 없이 검사할 때는 OpenUSD 라벨 함수를 받는다."""
     if UsdGeom.GetStageUpAxis(stage) != UsdGeom.Tokens.z:
         print("[postfire] WARN: Stage up axis 가 Z 가 아님 — 좌표가 어긋날 수 있음")
     u = 1.0 / UsdGeom.GetStageMetersPerUnit(stage)
-    repo = _repo()
-    out_dir = repo / OUT_SUBDIR
     _ASSET_FILES.clear()
     if USE_ASSET_VISUALS:
         for kind, names in VISUAL_ASSETS.items():
@@ -1128,7 +1286,7 @@ def main():
     n = H.shape[0]
     xs = np.linspace(-HALF_M, HALF_M, n)
     slope = _slope_deg(H)[0]
-    _label(terrain, "ground", TEMPS_C["ground"])
+    label_prim(terrain, "ground", TEMPS_C["ground"])
     phys = {"ground": _physics_mat(stage, f"{looks}/PhysGround", *GROUND_FRICTION[GROUND_STATE])}
     phys.update({k: _physics_mat(stage, f"{looks}/Phys_{k}", *v, compliant=LITTER_COMPLIANT if k == "litter" else None)
                  for k, v in OBJECT_FRICTION.items()})
@@ -1183,7 +1341,7 @@ def main():
             path = f"{ROOT}/Embers/{name}"
             root, ztop = _build_ember(stage, path, rng, q, H, u, glow)
             temp, label = temp_rng.randint(*EMBER_TEMP_C), "exposed_ember"
-            _label(root.GetPrim(), label, temp)
+            label_prim(root.GetPrim(), label, temp)
             gt["embers"].append({"id": name, "prim_path": path, "label": label, "kind": "exposed",
                                  "x": round(q["x"], 3), "y": round(q["y"], 3), "z": round(ztop, 3), "temp_c": temp,
                                  "radius_m": EMBER_DIAMETER_M / 2, "thickness_m": round(q["thickness"], 3)})
@@ -1196,22 +1354,22 @@ def main():
         elif grp == "rock":
             name = f"Rock_{k:02d}"
             root, info = _build_rock(stage, f"{ROOT}/Rocks/{name}", rng, q, H, u, mats, phys["rock"])
-            _label(root.GetPrim(), "rock", TEMPS_C["rock"])
+            label_prim(root.GetPrim(), "rock", TEMPS_C["rock"])
             gt["rocks"].append({"id": name, "x": round(q["x"], 3), "y": round(q["y"], 3), **info})
         elif grp == "log":
             name = f"Log_{k:02d}"
             root, info = _build_log(stage, f"{ROOT}/Logs/{name}", rng, q, H, u, mats, phys["log"])
-            _label(root.GetPrim(), "log", TEMPS_C["log"])
+            label_prim(root.GetPrim(), "log", TEMPS_C["log"])
             gt["logs"].append({"id": name, "x": round(q["x"], 3), "y": round(q["y"], 3), **info})
         elif grp == "stump":
             name = f"Stump_{k:02d}"
             root, info = _build_stump(stage, f"{ROOT}/Stumps/{name}", rng, q, H, u, mats, phys["stump"])
-            _label(root.GetPrim(), "stump", TEMPS_C["stump"])
+            label_prim(root.GetPrim(), "stump", TEMPS_C["stump"])
             gt["stumps"].append({"id": name, "x": round(q["x"], 3), "y": round(q["y"], 3), **info})
         else:
             name = f"Litter_{k:02d}"
             root, info = _build_litter(stage, f"{ROOT}/Litter/{name}", rng, q, H, u, mats, phys["litter"])
-            _label(root.GetPrim(), "litter", TEMPS_C["litter"])
+            label_prim(root.GetPrim(), "litter", TEMPS_C["litter"])
             gt["litter"].append({"id": name, "x": round(q["x"], 3), "y": round(q["y"], 3), **info})
 
     for p in DEACTIVATE_PATHS:
@@ -1233,6 +1391,9 @@ def main():
             "ground_state": GROUND_STATE, "ground_friction": GROUND_FRICTION[GROUND_STATE],
             "traversability": {**trav, "slope_limit_deg": SLOPE_LIMIT_DEG, "step_ok_m": STEP_OK_M,
                                "robot_radius_m": ROBOT_RADIUS_M}}
+    litter_avoid = [(q["x"], q["y"], q["r"]) for q in placed if q["kind"] == "litter_pile"]
+    spawn_pts, spawn_stats = _spawn_points(H, slope, xs, reach, blocked, (sx, sy), random.Random(SEED + 2),
+                                          litter_avoid, _spawn_obstacles(stage))
     np.save(out_dir / "terrain_height.npy", H.astype(np.float32))
     meta["collision_mesh"] = _export_collision_mesh(stage, terrain, out_dir / COLLISION_MESH_FILE,
                                                     UsdGeom.GetStageMetersPerUnit(stage))
@@ -1241,8 +1402,6 @@ def main():
                                                       prim_name="LitterMesh", friction=OBJECT_FRICTION["litter"],
                                                       compliant=LITTER_COMPLIANT)
     meta["litter_collision"]["compliant_rand"] = LITTER_COMPLIANT_RAND
-    litter_avoid = [(q["x"], q["y"], q["r"]) for q in placed if q["kind"] == "litter_pile"]
-    spawn_pts, spawn_stats = _spawn_points(H, slope, xs, reach, blocked, (sx, sy), random.Random(SEED + 2), litter_avoid)
     meta["spawn_points"] = {"file": SPAWN_POINTS_FILE, **spawn_stats}
     files = {
         SPAWN_POINTS_FILE: {"frame": "map", "unit": "m", "seed": SEED, "z": "ground (지면 높이, 몸통 높이는 학습 쪽에서 더함)",
@@ -1279,5 +1438,6 @@ def main():
     return smoke_src
 
 
-_smoke_sources = main()
-asyncio.ensure_future(_create_smoke(_smoke_sources))
+if __name__ == "__main__":
+    _smoke_sources = main()
+    asyncio.ensure_future(_create_smoke(_smoke_sources))

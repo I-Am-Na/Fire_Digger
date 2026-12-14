@@ -1,5 +1,5 @@
 """PostFire 험지 Spot 학습용 MDP 함수: 스폰 후보 리셋, 맵 밖·추락 종료, 단계 커리큘럼.
-입력: isaac_sim/postfire_world/{spawn_points.json, terrain_height.npy, terrain_meta.json} (create_postfire_world.py 출력).
+입력: isaac_sim/postfire_world_refined/{spawn_points.json, terrain_height.npy, terrain_meta.json} (create_postfire_world.py 출력).
 모든 환경이 맵 1장(20×20 m, map 좌표 m)을 같이 쓰므로 env_origins 를 무시하고 world 절대 좌표로 놓는다.
 발 높이와 주변 지지면 경사는 지형 높이맵을 쌍선형 보간하여 계산한다.
 """

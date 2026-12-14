@@ -1,5 +1,5 @@
 /* Spot 모니터의 실행 목록, 진행률, 추세 판단, 보상 분해 막대, 접는 섹션과 시계열 레이아웃을 정의한다.
-   index.html과 monitor.js, metrics.js가 사용하는 판정과 정책 통계 표를 포함한다.
+   index.html과 monitor.js, metrics.js가 사용하는 판정, 정책 통계 표와 차트 해석 안내를 포함한다.
    Isaac Lab·MuJoCo 실행 비교와 macOS·Linux의 반응형 레이아웃을 지원한다. */
 :root {
   color-scheme: dark;
@@ -148,6 +148,9 @@ progress::-moz-progress-bar { background: var(--teal); border-radius: 10px; }
 .chart h3 i { width: 7px; height: 7px; border-radius: 2px; background: var(--chart-color); flex: none; }
 .chart header span { font: 11px/1.5 var(--mono); color: var(--muted); }
 .chart canvas { display: block; width: 100%; height: 158px; margin-top: 6px; }
+.chart-guide { margin: 8px 0 3px; font-size: 12px; line-height: 1.65; word-break: keep-all; }
+.chart-guide b { margin-right: 8px; font-size: 11px; color: var(--teal); }
+.chart-guide span { display: block; margin-top: 3px; color: var(--muted); }
 .chart-hint { margin: 2px 0 4px; color: var(--muted); font-size: 11px; }
 .trends + .trends { margin-top: 24px; }
 

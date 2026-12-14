@@ -1,12 +1,13 @@
 """Isaac Sim 5.1 Spot 보행 모델에 접힌 팔과 갈퀴를 고정한 학습용 USD를 만든다.
 spot_with_arm.usd의 링크별 관성·형상을 spot.usd 몸통에 합쳐 다리 12축을 유지한다.
+갈퀴는 지지대·가로대·이빨 4개의 외형을 그대로 충돌체로 사용한다.
 Isaac Sim Python과 pxr만 사용하며 앱이나 학습을 시작하지 않는다.
 """
 from pathlib import Path
 from urllib.request import urlretrieve
 
 import numpy as np
-from pxr import Gf, Usd, UsdGeom, UsdPhysics
+from pxr import Gf, Sdf, Usd, UsdGeom, UsdPhysics
 
 ASSETS = Path(__file__).resolve().parent / ".assets"
 MODEL = ASSETS / "spot_stowed.usda"
@@ -22,16 +23,21 @@ def mass_part(prim, rot, pos):
     return mass.GetMassAttr().Get(), center, axes @ np.diag(mass.GetDiagonalInertiaAttr().Get()) @ axes.T
 
 
-def box(stage, path, center, size, collider=False):
+def rake_box(stage, path, center, size):
     cube = UsdGeom.Cube.Define(stage, path)
     cube.CreateSizeAttr(1)
     cube.AddTranslateOp().Set(Gf.Vec3d(*center))
     cube.AddScaleOp().Set(Gf.Vec3f(*size))
-    if collider:
-        UsdPhysics.CollisionAPI.Apply(cube.GetPrim())
-        cube.CreatePurposeAttr(UsdGeom.Tokens.guide)
-    else:
-        cube.CreateDisplayColorAttr([(0.24, 0.26, 0.28)])
+    cube.CreateDisplayColorAttr([(0.24, 0.26, 0.28)])
+    UsdPhysics.CollisionAPI.Apply(cube.GetPrim())
+
+
+def add_rake(stage, rake):
+    UsdGeom.Xform.Define(stage, rake)
+    rake_box(stage, rake + "/mount", (0.17, 0, 0.055), (0.26, 0.04, 0.03))
+    rake_box(stage, rake + "/bar", (0.30, 0, 0.055), (0.025, 0.24, 0.03))
+    for i in range(4):
+        rake_box(stage, rake + f"/tooth{i}", (0.30, (i - 1.5) * 0.07, 0.01), (0.02, 0.015, 0.09))
 
 
 def build():
@@ -76,15 +82,10 @@ def build():
         stage.OverridePrim(path + "/visuals").GetReferences().AddReference(
             str(ASSETS / "spot_with_arm.usd"), parent + "/visuals")
         if name == "wr1":
-            rake = path + "/rake"
-            UsdGeom.Xform.Define(stage, rake)
-            box(stage, rake + "/mount", (0.17, 0, 0.055), (0.26, 0.04, 0.03))
-            box(stage, rake + "/bar", (0.30, 0, 0.055), (0.025, 0.24, 0.03))
-            for i in range(4):
-                box(stage, rake + f"/tooth{i}", (0.30, (i - 1.5) * 0.07, 0.01), (0.02, 0.015, 0.09))
+            add_rake(stage, path + "/rake")
+            # 충돌 형상만 비교할 수 있도록 기존 관성 계산용 치수와 질량 중심을 유지한다.
             size = np.array([0.28, 0.24, 0.105])
             offset = np.array([0.18, 0, 0.0175])
-            box(stage, rake + "/collision", offset, size, True)
             inertia = np.diag(size @ size - size**2) * RAKE_KG / 12
             parts.append((RAKE_KG, pos + rot @ offset, rot @ inertia @ rot.T))
 
@@ -103,7 +104,12 @@ def build():
     mass.GetPrincipalAxesAttr().Set(Gf.Quatf(Gf.Matrix3d(axes.T.tolist()).ExtractRotation().GetQuat()))
     if len([p for p in stage.Traverse() if p.IsA(UsdPhysics.RevoluteJoint)]) != 12:
         raise RuntimeError("Spot 보행 관절 수 불일치")
-    if not stage.GetRootLayer().Export(str(MODEL)):
+    # 배포본의 로컬 USD 참조를 재생성 후에도 유지한다.
+    layer = Sdf.Layer.CreateAnonymous()
+    layer.TransferContent(stage.GetRootLayer())
+    for name in ("spot.usd", "spot_with_arm.usd"):
+        layer.UpdateCompositionAssetDependency(str(ASSETS / name), "./" + name)
+    if not layer.Export(str(MODEL)):
         raise RuntimeError(f"USD 저장 실패: {MODEL}")
     print(f"Spot 몸통 합산 {total:.3f} kg, CoM {com} m → {MODEL}")
 

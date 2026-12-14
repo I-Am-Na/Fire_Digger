@@ -44,8 +44,8 @@
   "collision_mesh": {
     "file": "collision_mesh.usd",
     "prim_path": "/World/CollisionMesh",
-    "vertices": 42791,
-    "triangles": 84684,
+    "vertices": 49881,
+    "triangles": 98896,
     "parts": {
       "terrain": 1,
       "rocks": 8,
@@ -110,9 +110,12 @@
   },
   "spawn_points": {
     "file": "spawn_points.json",
-    "count": 151,
+    "count": 78,
     "candidate_area_frac": 0.361,
-    "per_5m_cell_min": 3,
-    "per_5m_cell_max": 14
+    "per_5m_cell_min": 2,
+    "per_5m_cell_max": 9,
+    "excluded_count": 73,
+    "spawn_radius_m": 0.75,
+    "xy_noise_m": 0.2
   }
 }

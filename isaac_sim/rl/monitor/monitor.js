@@ -1,5 +1,5 @@
 /* Isaac Lab·MuJoCo의 학습 및 평가 실행을 선택하고 두 실행의 결과를 비교한다.
-   metrics.js의 정책 검정과 PPO 진단, 보상 분해, Canvas 차트와 커리큘럼 경계를 표시한다.
+   metrics.js의 정책 검정과 PPO 진단, 보상 분해, Canvas 차트, 기본 차트별 해석 안내와 커리큘럼 경계를 표시한다.
    TensorBoard 태그(Episode_Reward · Episode_Termination · Loss · Policy)는 한국어 이름으로 바꿔 그린다. */
 "use strict";
 
@@ -30,6 +30,14 @@ const chartDefinitions = [
   ["length", "평균 에피소드 길이", "스텝", "#cfbf76"],
   ["slope", "스폰 경사 상한", "°", "#a7c4ff"],
 ];
+const chartGuides = {
+  reward: ["높을수록 좋음", "같은 보상 설정과 단계에서 비교하세요. 오래 버티기만 해도 보상이 오를 수 있습니다.", "에피소드 길이 · 고정 명령 평가 성공률"],
+  outside: ["낮을수록 좋음", "이탈이 줄어도 먼저 넘어져 종료됐다면 개선으로 보기 어렵습니다.", "에피소드 길이 · 평가 접촉 종료율"],
+  velocity: ["낮을수록 좋음", "이동 명령을 잘 따르는지 봅니다. 조기 종료가 늘었다면 고정 평가에서도 오차가 줄었는지 확인하세요.", "에피소드 길이 · 수평 오차"],
+  yaw: ["낮을수록 좋음", "회전 명령에 가까워지는지 봅니다. 평균이 내려가도 한쪽 회전만 나빠질 수 있습니다.", "평가 보고서의 좌우 회전 오차"],
+  length: ["높을수록 좋음", "에피소드가 길어지면 조기 종료가 줄었을 수 있습니다. 제자리에서 버티는지도 확인하세요.", "수평·회전 오차 · 평가 완주율"],
+  slope: ["설정값", "상한이 올라가면 더 가파른 곳에서 시작할 수 있습니다. 단계 전환 뒤 같은 난이도에서 오차가 다시 안정되는지 보세요.", "경사별 성공률 · 맵 이탈"],
+};
 const assessmentMetrics = [
   ["outside", "맵 이탈", "줄면 경계 이탈이 줄고 있습니다."],
   ["velocity", "수평 속도 오차", "줄면 이동 명령에 더 가깝게 따라갑니다."],
@@ -420,6 +428,20 @@ class Chart {
       note.className = "chart-hint";
       note.textContent = hint;
       article.append(note);
+    }
+    const guideText = chartGuides[key];
+    if (guideText) {
+      const [goal, text, peer] = guideText;
+      const guide = document.createElement("p");
+      guide.id = "guide-" + key;
+      guide.className = "chart-guide";
+      const badge = document.createElement("b");
+      badge.textContent = goal;
+      const related = document.createElement("span");
+      related.textContent = "함께 보기 · " + peer;
+      guide.append(badge, document.createTextNode(text), related);
+      this.canvas.setAttribute("aria-describedby", guide.id);
+      article.append(guide);
     }
     byId(container).append(article);
     this.canvas.addEventListener("pointermove", event => this.move(event.offsetX));

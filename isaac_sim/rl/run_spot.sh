@@ -2,6 +2,7 @@
 # PostFire Spot 학습, 자동 평가, 재생과 체크포인트 영상 저장을 지원한다.
 # prepare_spot.py로 만든 고정 팔 모델과 train_postfire.py, play_postfire.py를 사용한다.
 # monitor는 macOS·Linux의 Python에서 Isaac Lab과 MuJoCo 결과를 읽는다.
+# 기본 맵은 postfire_world_refined이고 FIRE_DIGGER_WORLD_DIR로 다른 맵 폴더를 선택할 수 있다.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 lab="${ISAACLAB_PATH:-$HOME/IsaacLab}"
@@ -37,11 +38,14 @@ case "$mode" in
     play) set -- "$root/play_postfire.py" "$@" ;;
     *) echo "Usage: $0 [smoke|train|evaluate|video|play|tensorboard|monitor] [options]" >&2; exit 2 ;;
 esac
-for file in collision_mesh.usd litter_collision.usd spawn_points.json terrain_height.npy terrain_meta.json; do
-    if [[ ! -s "$root/../postfire_world/$file" ]]; then
-        echo "PostFire 맵 파일 누락: $file (create_postfire_world.py 출력 확인)" >&2
+world="$(realpath -e -- "${FIRE_DIGGER_WORLD_DIR:-$root/../postfire_world_refined}")"
+export FIRE_DIGGER_WORLD_DIR="$world"
+for file in collision_mesh.usd litter_collision.usd spawn_points.json terrain_height.npy terrain_meta.json world_gt.json; do
+    if [[ ! -s "$world/$file" ]]; then
+        echo "PostFire 맵 파일 누락: $world/$file (create_postfire_world.py 출력 확인)" >&2
         exit 1
     fi
 done
+echo "[PostFire] 맵 $world"
 cd "$lab"
 exec ./isaaclab.sh -p "$@"

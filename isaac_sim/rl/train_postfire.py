@@ -52,6 +52,7 @@ parser.add_argument("--eval_rough_diagnostics", action="store_true", help="장�
 parser.add_argument("--skip_eval", action="store_true", help="학습 후 평가 생략")
 parser.add_argument("--video_every", type=int, help="지정한 추가 학습 반복마다 모델을 저장하고 학습 종료 후 MP4 생성")
 parser.add_argument("--video_from", type=Path, help="기존 학습 폴더 또는 체크포인트를 MP4로 재생")
+parser.add_argument("--contact_trials", nargs="+", help="영상과 첫 접촉을 함께 기록할 고정 명령 시험 (예: 20:42 20:6)")
 parser.add_argument("--video_seconds", type=float, default=8.0, help="영상당 최대 시뮬레이션 시간 (기본 8초)")
 AppLauncher.add_app_launcher_args(parser)
 args_cli = parser.parse_args()
@@ -71,6 +72,8 @@ if not 0.1 <= args_cli.video_seconds <= 20.0:
     parser.error("--video_seconds는 0.1~20 범위여야 합니다.")
 if sum((bool(args_cli.evaluate), bool(args_cli.video_from), args_cli.video_every is not None)) > 1:
     parser.error("--evaluate, --video_from 및 --video_every 중 하나만 사용할 수 있습니다.")
+if args_cli.contact_trials and not (args_cli.video_from and args_cli.video_from.expanduser().is_file()):
+    parser.error("--contact_trials는 video 모드에서 단일 체크포인트 파일을 지정해야 합니다.")
 if args_cli.video_from or args_cli.video_every is not None:
     args_cli.enable_cameras = True
 
@@ -279,7 +282,8 @@ def main(status):
 
         if args_cli.video_from:
             record_checkpoints(args_cli.video_from.expanduser().resolve(), args_cli.eval_seed, args_cli.device,
-                               args_cli.video_seconds, simulation_app)
+                               args_cli.video_seconds, simulation_app, contact_trials=args_cli.contact_trials,
+                               trials=args_cli.eval_trials)
             return
     if args_cli.evaluate:
         directory = args_cli.evaluate.expanduser().resolve()

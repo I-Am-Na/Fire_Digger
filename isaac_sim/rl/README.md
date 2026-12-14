@@ -11,6 +11,18 @@
 ./isaac_sim/rl/run_spot.sh train --num_envs 1024
 ```
 
+### 학습 맵 선택
+
+학습 맵은 `isaac_sim/postfire_world_refined/`만 사용한다. 기존 `isaac_sim/postfire_world/`는 문제가 있어 사용하지 않는다. 위 명령은 별도 지정 없이 refined 맵을 쓰고, 시작 시 터미널에 `[PostFire] 맵 <경로>`로 표시된다. 지형, 낙엽, 스폰, 평가가 모두 같은 폴더를 쓴다.
+
+다른 맵을 시험할 때만 `FIRE_DIGGER_WORLD_DIR`로 폴더를 바꾼다.
+
+```bash
+FIRE_DIGGER_WORLD_DIR=/path/to/other_world ./isaac_sim/rl/run_spot.sh smoke
+```
+
+맵 폴더에는 `collision_mesh.usd`, `litter_collision.usd`, `spawn_points.json`, `terrain_height.npy`, `terrain_meta.json`, `world_gt.json`이 있어야 한다. 하나라도 없으면 `run_spot.sh`가 시작 전에 멈춘다. 같은 실험끼리 비교할 때는 학습과 평가에 같은 맵을 지정한다.
+
 시험에서 Actor 최대 가중치 변화가 양수이고 로그 폴더에 model_4.pt가 생기는지 확인한다. 물리 검증 시 다리가 지면을 뚫거나 다른 환경의 로봇과 충돌하는지도 확인한다. 화면에서 여러 환경이 겹쳐 보이면 smoke에 --num_envs 1을 붙여 자세를 본다.
 
 로그 위치는 ~/fire_digger_rl_logs/rsl_rl/spot_postfire/ 이다. 아래 경로는 실제 체크포인트로 바꾼다.
@@ -41,6 +53,20 @@ checkpoint="$HOME/fire_digger_rl_logs/rsl_rl/spot_postfire/2026-12-12_18-00-27/m
 ```bash
 ./isaac_sim/rl/run_spot.sh video "$checkpoint" --video_seconds 6
 ```
+
+### 접촉을 확인할 시험만 다시 촬영하기
+
+아래 명령은 기존 500회 정책 한 개를 불러와 학습 없이 여섯 건을 차례로 녹화한다. `20:42`는 출발 경사 19~20° 구간의 42번째 시험이다. 평가 당시의 `--eval_seed`와 경사별 `--eval_trials`를 맞춰야 출발점, 방향, 명령이 일치한다. 병렬 평가와 한 대씩 재생할 때는 관절 초기값과 물성 난수 등이 달라져 다른 결과가 나올 수 있다.
+
+```bash
+./isaac_sim/rl/run_spot.sh video ~/fire_digger_rl_logs/rsl_rl/spot_postfire/2026-12-12_18-00-27/model_499.pt \
+  --eval_seed 116 --eval_trials 100 --video_seconds 20 --contact_trials 20:42 20:30 20:29 20:6 20:37 20:17
+```
+
+- 42·30번은 출발 직후 종료, 29·6번은 정강이 접촉 후 회복 여부가 달랐던 시험이다. 37·17번은 후진 종료 위치가 각각 통나무 근처와 장애물에서 먼 곳이었다.
+- 진단 영상에서만 다리 접촉 뒤 최대 1초까지 계속 촬영한다. 몸통 접촉 시 즉시 종료한다. 마지막 0.3초 내내 해당 부위 접촉이 없고 몸통 기울기가 30° 이하면 `recovered=true`다. 주행 재개 여부는 영상에서 별도로 확인한다. 관찰 시간이 부족하면 `window_truncated`로 기록한다.
+- `videos/<시각>/videos.json`의 `videos[].links[]`에서 `first=true`인 부위, 최초 검출 시각·힘·기울기, 최대 힘, 최장 연속 검출 시간, `surfaces`를 확인한다. `points`에는 같은 센서 이력 구간에 보고된 PhysX 접촉 위치(m), 충돌체, 면 번호가 들어 있다. `physx_headers`가 0이면 물리 엔진의 접촉 보고 수신을 확인해야 한다.
+- PostFire USD의 연결 성분을 물체별로 나눠 지면과 장애물을 구분한다. 물체 중심과 `world_gt.json`의 대응은 20cm 이내에서 유일해야 한다. 보고된 면과 접촉점 간 거리가 3cm를 넘거나 면 번호·보고가 없으면 `unknown`으로 남긴다. 이때 `nearby`는 접촉점 3cm 이내 표면 후보로만 해석한다. 두 거리는 진단용 대조 기준이다. 학습과 일반 평가의 종료 규칙은 그대로 유지한다.
 
 ## 500회 정책에서 맵 이탈 종료 처리 비교
 
@@ -240,8 +266,8 @@ ppo.update(value_loss=value_loss, policy_loss=policy_loss, entropy=entropy,
 
 ## 모델과 보상
 
-- prepare_spot.py가 NVIDIA 5.1 spot.usd에 spot_with_arm.usd의 접힌 팔 형상을 고정하고 관성, 질량, 무게중심을 합산한다. 팔은 주행 중 고정되며 굴착 제어는 포함하지 않는다. 팔 자체는 시각 형상이고 갈퀴에는 단일 박스 충돌체가 있다.
+- prepare_spot.py가 NVIDIA 5.1 spot.usd에 spot_with_arm.usd의 접힌 팔 형상을 고정하고 관성, 질량, 무게중심을 합산한다. 팔은 주행 중 고정되며 굴착 제어는 포함하지 않는다. 팔 자체는 시각 형상이다. 갈퀴는 지지대와 가로대, 이빨 4개의 외형에 각각 충돌 판정을 적용한다. 기존 갈퀴 질량 0.6 kg, 질량 중심과 관성은 유지한다.
 - STOW 각도와 갈퀴 치수, 질량 0.6 kg은 설계 가정이다. 합산 몸통 24.775 kg에 ±2.5 kg, 무게중심 x/z ±2 cm, y ±1 cm 편차를 적용한다.
 - 관측 48개, 다리 제어 12축, 50 Hz. 발 높이 보상은 terrain_height.npy 지면 기준이며 돌과 통나무 표면은 별도로 추적하지 않는다.
 - 스폰 경사 상한은 0회부터 15°, 300회부터 18°, 800회부터 20°다. 속도 범위는 저속, 주행 노드 설정, 해당 설정의 1.2배 순으로 넓힌다.
-- 로컬 .assets/는 Git 제외 대상이다. 다른 PC에서는 최초 모델과 정책 다운로드에 네트워크가 필요하며 postfire_world/는 별도로 준비한다.
+- 로컬 .assets/는 Git 제외 대상이다. 다른 PC에서는 최초 모델과 정책 다운로드에 네트워크가 필요하며 학습 맵 postfire_world_refined/는 저장소에 포함되어 있다.

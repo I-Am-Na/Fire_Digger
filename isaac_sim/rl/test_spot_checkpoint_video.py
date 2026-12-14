@@ -1,6 +1,6 @@
 """Isaac Sim 앱 없이 Spot 영상 대상 선택과 MP4 출력을 검증한다.
 spot_checkpoint_video에 모의 Play 환경과 리셋 직전 콜백을 넘긴다.
-실제 imageio-ffmpeg로 인코딩한 영상을 임시 폴더에서 다시 읽는다.
+연속 시험의 자세 버퍼 초기화와 imageio-ffmpeg로 저장한 MP4를 검사한다.
 """
 
 import json
@@ -45,18 +45,26 @@ class CheckpointVideoTest(unittest.TestCase):
             (run / "run_status.json").write_text(json.dumps(dict(resume=str(resume), phase="interrupted")))
             self.assertEqual(recording_checkpoints(run), [resume, saved])
 
-    def test_mp4_keeps_terminal_frame_instead_of_reset_frame(self):
+    def test_consecutive_clips_reset_pose_and_keep_terminal_frame(self):
         command = torch.zeros(1, 3)
         color = [0, 180, 0]
+        robot = SimpleNamespace(data=SimpleNamespace(root_pos_w=torch.zeros(1, 3)))
+
+        def reset(seed):
+            color[:] = [0, 180, 0]
+            robot.data.root_pos_w[0] = torch.zeros(3)
+
         base = SimpleNamespace(step_dt=0.02, max_episode_length=1000,
-                               scene={"robot": SimpleNamespace(data=SimpleNamespace(root_pos_w=torch.zeros(1, 3)))},
+                               scene={"robot": robot},
                                sim=SimpleNamespace(set_camera_view=lambda *args: None),
                                cfg=SimpleNamespace(viewer=SimpleNamespace(cam_prim_path="/Camera")),
                                command_manager=SimpleNamespace(get_command=lambda name: command),
                                termination_manager=SimpleNamespace(get_term=lambda name: [name == "body_contact"]),
-                               reset=lambda seed: None, render=lambda: np.full((32, 48, 3), color, dtype=np.uint8))
+                               reset=reset, render=lambda: np.full((32, 48, 3), color, dtype=np.uint8))
 
         def step(_actions):
+            # Isaac Lab은 스텝에서 만든 자세 버퍼를 다음 리셋에서 제자리 갱신한다.
+            robot.data.root_pos_w = robot.data.root_pos_w.clone()
             color[:] = [180, 0, 0]
             base.fd_video_terminal()
             color[:] = [0, 0, 180]
@@ -64,9 +72,11 @@ class CheckpointVideoTest(unittest.TestCase):
 
         env = SimpleNamespace(unwrapped=base, get_observations=lambda: None, step=step)
         with TemporaryDirectory() as temp:
-            path = Path(temp) / "model_509.mp4"
-            result = record_clip(env, lambda obs: None, torch.tensor([[0.4, 0, 0]]), {"yaw": 0.0}, 116,
-                                 8.0, path, SimpleNamespace(is_running=lambda: True))
+            for trial in (42, 30, 12):
+                path = Path(temp) / f"trial_{trial}.mp4"
+                result = record_clip(env, lambda obs: None, torch.tensor([[0.4, 0, 0]]), {"yaw": 0.0}, 116,
+                                     8.0, path, SimpleNamespace(is_running=lambda: True))
+                self.assertGreater(path.stat().st_size, 0)
             self.assertEqual(result, {"end": "body_contact", "sim_seconds": 0.02})
             self.assertIsNone(base.fd_video_terminal)
             self.assertFalse(path.with_suffix(".part.mp4").exists())
