@@ -36,7 +36,62 @@ case "$mode" in
         exec "$python" "$root/spot_monitor.py" "$@"
         ;;
     play) set -- "$root/play_postfire.py" "$@" ;;
-    *) echo "Usage: $0 [smoke|train|evaluate|video|play|tensorboard|monitor] [options]" >&2; exit 2 ;;
+    # ── 산지 계층적 강화학습 (Spot + 접힌 팔/갈퀴, RTX 5060 VRAM 자동 산정) ──
+    mountain-smoke)
+        unset PYTHONPATH ROS_DISTRO AMENT_PREFIX_PATH COLCON_PREFIX_PATH
+        set -- "$root/scripts/train_phase.py" --phase 1 --smoke --headless "$@"
+        ;;
+    mountain-phase1)
+        unset PYTHONPATH ROS_DISTRO AMENT_PREFIX_PATH COLCON_PREFIX_PATH
+        set -- "$root/scripts/train_phase.py" --phase 1 --headless "$@"
+        ;;
+    mountain-phase2)
+        unset PYTHONPATH ROS_DISTRO AMENT_PREFIX_PATH COLCON_PREFIX_PATH
+        set -- "$root/scripts/train_phase.py" --phase 2 --headless "$@"
+        ;;
+    mountain-phase3)
+        unset PYTHONPATH ROS_DISTRO AMENT_PREFIX_PATH COLCON_PREFIX_PATH
+        set -- "$root/scripts/train_phase.py" --phase 3 --headless "$@"
+        ;;
+    mountain-phase4)
+        unset PYTHONPATH ROS_DISTRO AMENT_PREFIX_PATH COLCON_PREFIX_PATH
+        set -- "$root/scripts/train_phase.py" --phase 4 --headless "$@"
+        ;;
+    mountain-eval)
+        unset PYTHONPATH ROS_DISTRO AMENT_PREFIX_PATH COLCON_PREFIX_PATH
+        set -- "$root/scripts/eval_cutoff.py" --headless "$@"
+        ;;
+    mountain-export)
+        unset PYTHONPATH ROS_DISTRO AMENT_PREFIX_PATH COLCON_PREFIX_PATH
+        python="${ISAACLAB_PYTHON:-$lab/_isaac_sim/python.sh}"
+        [[ -x "$python" ]] || python=python3
+        exec "$python" "$root/scripts/export_deploy.py" "$@"
+        ;;
+    mountain-pipeline)
+        unset PYTHONPATH ROS_DISTRO AMENT_PREFIX_PATH COLCON_PREFIX_PATH
+        ckpt_dir="$root/checkpoints"
+        echo "=== [1/6] OOM Smoke Test (Phase 1, 10 iters) ==="
+        (cd "$lab" && ./isaaclab.sh -p "$root/scripts/train_phase.py" --phase 1 --smoke --headless "$@")
+        echo "=== [2/6] Phase 1 학습 + Cutoff 평가 ==="
+        (cd "$lab" && ./isaaclab.sh -p "$root/scripts/train_phase.py" --phase 1 --headless "$@")
+        (cd "$lab" && ./isaaclab.sh -p "$root/scripts/eval_cutoff.py" --phase 1 --low_ckpt "$ckpt_dir/phase1_best.pt" --headless)
+        echo "=== [3/6] Phase 2 학습 + Cutoff 평가 ==="
+        (cd "$lab" && ./isaaclab.sh -p "$root/scripts/train_phase.py" --phase 2 --init_ckpt "$ckpt_dir/phase1_best.pt" --headless "$@")
+        (cd "$lab" && ./isaaclab.sh -p "$root/scripts/eval_cutoff.py" --phase 2 --low_ckpt "$ckpt_dir/phase2_best.pt" --headless)
+        echo "=== [4/6] Phase 3 학습 + Cutoff 평가 (+ 실제 postfire_world_refined 평가) ==="
+        (cd "$lab" && ./isaaclab.sh -p "$root/scripts/train_phase.py" --phase 3 --init_ckpt "$ckpt_dir/phase2_best.pt" --headless "$@")
+        (cd "$lab" && ./isaaclab.sh -p "$root/scripts/eval_cutoff.py" --phase 3 --low_ckpt "$ckpt_dir/phase3_low_level_final.pt" --headless)
+        (cd "$lab" && ./isaaclab.sh -p "$root/scripts/eval_cutoff.py" --phase 3 --low_ckpt "$ckpt_dir/phase3_low_level_final.pt" --real_map --headless || true)
+        echo "=== [5/6] Phase 4 상위 주행 학습 + Cutoff 평가 ==="
+        (cd "$lab" && ./isaaclab.sh -p "$root/scripts/train_phase.py" --phase 4 --low_ckpt "$ckpt_dir/phase3_low_level_final.pt" --headless "$@")
+        (cd "$lab" && ./isaaclab.sh -p "$root/scripts/eval_cutoff.py" --phase 4 --low_ckpt "$ckpt_dir/phase3_low_level_final.pt" --high_ckpt "$ckpt_dir/phase4_high_level_final.pt" --headless)
+        echo "=== [6/6] Phase 5 FSM 통합 평가 + TorchScript 배포 아티팩트 내보내기 ==="
+        (cd "$lab" && ./isaaclab.sh -p "$root/scripts/eval_cutoff.py" --phase 5 --low_ckpt "$ckpt_dir/phase3_low_level_final.pt" --high_ckpt "$ckpt_dir/phase4_high_level_final.pt" --headless)
+        exec "$lab/_isaac_sim/python.sh" "$root/scripts/export_deploy.py" \
+            --low_ckpt "$ckpt_dir/phase3_low_level_final.pt" \
+            --high_ckpt "$ckpt_dir/phase4_high_level_final.pt"
+        ;;
+    *) echo "Usage: $0 [smoke|train|evaluate|video|play|tensorboard|monitor|mountain-smoke|mountain-phase1..4|mountain-eval|mountain-export|mountain-pipeline] [options]" >&2; exit 2 ;;
 esac
 world="$(realpath -e -- "${FIRE_DIGGER_WORLD_DIR:-$root/../postfire_world_refined}")"
 export FIRE_DIGGER_WORLD_DIR="$world"
