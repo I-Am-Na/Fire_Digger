@@ -15,6 +15,8 @@ setup(
         ('share/' + package_name + '/config', glob('config/*.yaml')),
         ('share/' + package_name + '/tools', glob('tools/*')),
         ('share/' + package_name + '/docs', glob('docs/*')),
+        # YOLO 가중치는 Git 에 없다. 패키지 폴더에 best.pt 를 두고 빌드하면 함께 설치된다
+        ('share/' + package_name + '/models', glob('best.pt')),
     ],
     install_requires=['setuptools'],
     zip_safe=True,

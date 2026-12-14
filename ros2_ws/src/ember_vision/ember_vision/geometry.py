@@ -104,6 +104,18 @@ OPTICAL_FROM_BODY = np.array([[0, -1, 0], [0, 0, -1], [1, 0, 0]], dtype=np.float
 OPTICAL_FROM_USD = np.array([[1, 0, 0], [0, -1, 0], [0, 0, -1]], dtype=np.float64)   # usd(-z앞)->optical
 
 
+def depth_to_points(depth, K: Intrinsics, R, t):
+    """깊이 영상(H×W, m) -> 픽셀마다의 좌표 (H×W×3). optical 좌표에 (R, t) 를 적용한다.
+
+    깊이가 없는 픽셀(하늘 등)은 nan.
+    """
+    h, w = depth.shape
+    z = np.where(np.isfinite(depth) & (depth > 0), depth, np.nan)
+    u, v = np.meshgrid(np.arange(w), np.arange(h))
+    p = backproject(u, v, z, K).reshape(3, -1)
+    return apply_rt(R, np.reshape(t, (3, 1)), p).T.reshape(h, w, 3)
+
+
 def optical_to_frame_rotation(convention):
     """optical 좌표 -> 이미지 header.frame_id 좌표로 바꾸는 회전.
 

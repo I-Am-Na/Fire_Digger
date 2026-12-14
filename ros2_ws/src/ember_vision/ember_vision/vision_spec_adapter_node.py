@@ -1,8 +1,9 @@
 """ember_vision ↔ docs/INTERFACE_SPEC.md(2.1·2.3절) 경계 어댑터 노드.
 
 /hotspot/suspects와 /mission/state를 결합해 PATROL 중 신규 열원을 /ember/detected(JSON)로
-발행하고 스냅샷(/tmp/fire_digger_snapshots)을 저장하며, /vision/set_algorithm ↔
-/hotspot/set_algorithm 및 /vision/algorithm_status 브리지를 제공한다.
+발행하고 스냅샷(/tmp/fire_digger_snapshots)을 저장한다. /vision/set_algorithm 은
+/hotspot/set_algorithm 으로 넘기고, 실제 전환 결과(/hotspot/algorithm_status)를 받아
+/vision/algorithm_status 로 알린다. RGB 연기만 보인 지점은 stage=suspect 로 보고한다.
 
 설계 의도:
 - 기존 hotspot_detector_node·eval_node·단위 테스트를 수정해 깨뜨리지 않고, 외부 인터페이스
@@ -23,6 +24,7 @@ import numpy as np
 from .image_utils import dumps_safe, guarded, imgmsg_to_numpy, to_bgr8
 
 SPEC_TO_INTERNAL_ALGO = {'opencv': 'threshold', 'yolo': 'yolo'}
+STAGE_RANK = {'suspect': 0, 'confirmed': 1}
 INTERNAL_TO_SPEC_ALGO = {'threshold': 'opencv', 'opencv': 'opencv', 'yolo': 'yolo'}
 
 
@@ -60,8 +62,8 @@ class SpecAdapterCore:
         self.mission_id: str | None = None
         self.mission_state: str = 'IDLE'
         self.algorithm: str = 'opencv'
-        self._reported_ids: set[int] = set()
-        self._reported_positions: list[tuple[float, float, float]] = []
+        self._reported_ids: dict[int, int] = {}      # 지점 id -> 보고한 stage 순위
+        self._reported_positions: list[tuple[float, float, float, int]] = []
 
     def on_mission_state(self, data: dict) -> bool:
         """/mission/state JSON 반영. 새 mission_id 진입 시 중복 제거 캐시를 초기화한다."""
@@ -81,8 +83,12 @@ class SpecAdapterCore:
         self.mission_state = state
         return reset
 
-    def set_algorithm(self, raw_payload: str) -> tuple[bool, str | None, dict]:
-        """/vision/set_algorithm 페이로드를 해석해 (성공여부, 내부알고리즘명, status_dict) 반환."""
+    def set_algorithm(self, raw_payload: str) -> tuple[bool, str | None, dict | None]:
+        """/vision/set_algorithm 페이로드를 해석해 (성공여부, 내부알고리즘명, 오류 status) 반환.
+
+        요청이 올바르면 status 는 None 이다. 모델 로딩이 실패할 수 있으므로 전환 여부는
+        on_detector_status 로 탐지기의 보고를 받은 뒤에만 확정한다.
+        """
         requested = ''
         text = str(raw_payload).strip()
         if text.startswith('{'):
@@ -101,26 +107,34 @@ class SpecAdapterCore:
                 'ready': False,
                 'message': f"Unsupported algorithm '{requested}' (allowed: opencv, yolo)",
             }
-        self.algorithm = requested
-        return True, internal, {
+        return True, internal, None
+
+    def on_detector_status(self, data: dict) -> dict:
+        """탐지기가 실제로 쓰는 알고리즘을 반영하고 /vision/algorithm_status 내용을 만든다."""
+        self.algorithm = internal_to_spec_algorithm(data.get('algorithm', ''))
+        return {
             'algorithm': self.algorithm,
-            'ready': True,
-            'message': f'Switched vision algorithm to {self.algorithm}',
+            'ready': bool(data.get('ready', False)),
+            'message': str(data.get('message', '')),
         }
 
-    def _is_duplicate_pos(self, x: float, y: float, z: float) -> bool:
+    def _stage(self, source: str) -> str:
+        """열화상 근거 없이 연기만 보인 지점은 suspect 로 보고한다."""
+        return 'suspect' if source == 'smoke' else self.default_stage
+
+    def _is_duplicate_pos(self, x: float, y: float, z: float, rank: int) -> bool:
         r2 = self.merge_radius_m * self.merge_radius_m
-        for px, py, pz in self._reported_positions:
-            if (x - px) ** 2 + (y - py) ** 2 + (z - pz) ** 2 <= r2:
+        for px, py, pz, reported in self._reported_positions:
+            if reported >= rank and (x - px) ** 2 + (y - py) ** 2 + (z - pz) ** 2 <= r2:
                 return True
         return False
 
     def is_duplicate(self, item: dict) -> bool:
-        """이미 보고된 ID 또는 merge_radius_m 이내 근접 좌표인지 검사한다."""
-        sid = int(item['id'])
-        if sid in self._reported_ids:
+        """같거나 높은 stage 로 이미 보고한 ID 또는 merge_radius_m 이내 근접 좌표인지 검사한다."""
+        rank = STAGE_RANK[item['stage']]
+        if self._reported_ids.get(int(item['id']), -1) >= rank:
             return True
-        return self._is_duplicate_pos(float(item['x']), float(item['y']), float(item['z']))
+        return self._is_duplicate_pos(float(item['x']), float(item['y']), float(item['z']), rank)
 
     def collect_new_suspects(self, suspects_payload: dict) -> list[dict]:
         """보고 대상인 신규 열원 후보만 추려낸다 (cleared/candidate 상태 제외)."""
@@ -144,13 +158,15 @@ class SpecAdapterCore:
             if sid is None or not isinstance(pos, (list, tuple)) or len(pos) < 3:
                 continue
             sid_int = int(sid)
-            if sid_int in self._reported_ids:
+            stage = self._stage(str(s.get('source', 'thermal')))
+            rank = STAGE_RANK[stage]
+            if self._reported_ids.get(sid_int, -1) >= rank:
                 continue
             x, y, z = float(pos[0]), float(pos[1]), float(pos[2])
             if not (math.isfinite(x) and math.isfinite(y) and math.isfinite(z)):
                 continue
-            if self._is_duplicate_pos(x, y, z):
-                self._reported_ids.add(sid_int)
+            if self._is_duplicate_pos(x, y, z, rank):
+                self._reported_ids[sid_int] = rank
                 continue
             fresh.append({
                 'id': sid_int,
@@ -160,13 +176,18 @@ class SpecAdapterCore:
                 'max_temp_c': round(float(s.get('last_peak_c', 0.0)), 2),
                 'max_dt_k': float(s.get('max_dt_k', 0.0)),
                 'hits': int(s.get('hits', 3)),
+                'stage': stage,
+                'score': s.get('score'),
+                'algorithm': internal_to_spec_algorithm(s.get('algorithm') or self.algorithm),
             })
         return fresh
 
     def mark_reported(self, item: dict) -> None:
         """보고 완료된 열원을 캐시에 기록한다."""
-        self._reported_ids.add(int(item['id']))
-        self._reported_positions.append((float(item['x']), float(item['y']), float(item['z'])))
+        rank = STAGE_RANK[item['stage']]
+        self._reported_ids[int(item['id'])] = rank
+        self._reported_positions.append(
+            (float(item['x']), float(item['y']), float(item['z']), rank))
 
     def build_detected_payload(
         self,
@@ -176,15 +197,20 @@ class SpecAdapterCore:
         detected_at: str | None = None,
     ) -> dict:
         """INTERFACE_SPEC 2.3절 /ember/detected JSON 페이로드를 생성한다."""
+        score = item.get('score')
+        if score is None or item['algorithm'] != 'yolo':
+            confidence = estimate_confidence(item.get('max_dt_k', 0.0), item.get('hits', 3))
+        else:
+            confidence = round(min(1.0, max(0.0, float(score))), 3)
         return {
             'mission_id': self.mission_id or 'standalone',
-            'stage': self.default_stage,
+            'stage': item['stage'],
             'x': float(item['x']),
             'y': float(item['y']),
             'z': float(item['z']),
             'max_temp_c': float(item['max_temp_c']),
-            'confidence': estimate_confidence(item.get('max_dt_k', 0.0), item.get('hits', 3)),
-            'algorithm': internal_to_spec_algorithm(self.algorithm),
+            'confidence': confidence,
+            'algorithm': item['algorithm'],
             'rgb_path': rgb_path,
             'thermal_path': thermal_path,
             'before_rgb_path': None,
@@ -225,6 +251,7 @@ def _create_ros_node_class():
             dp('detected_topic', '/ember/detected')
             dp('set_algorithm_topic', '/vision/set_algorithm')
             dp('internal_algorithm_topic', '/hotspot/set_algorithm')
+            dp('internal_status_topic', '/hotspot/algorithm_status')
             dp('algorithm_status_topic', '/vision/algorithm_status')
             dp('snapshot_dir', '/tmp/fire_digger_snapshots')
             dp('merge_radius_m', 0.5)
@@ -259,11 +286,9 @@ def _create_ros_node_class():
             self.create_subscription(Image, g('rgb_topic'), self._on_rgb, qos_profile_sensor_data)
             self.create_subscription(Image, g('thermal_color_topic'), self._on_thermal, reliable)
 
-            self.pub_algo_status.publish(String(data=dumps_safe({
-                'algorithm': self.core.algorithm,
-                'ready': True,
-                'message': 'OpenCV detector ready',
-            })))
+            # 탐지기가 latched 로 보내므로 실행 순서와 관계없이 현재 상태를 받는다
+            self.create_subscription(String, g('internal_status_topic'), self._on_detector_status,
+                                     latched)
             self.get_logger().info(
                 f"vision_spec_adapter 시작: {g('suspects_topic')} -> {g('detected_topic')} "
                 f"(snapshot_dir={self.snapshot_dir}, require_patrol={g('require_patrol')})"
@@ -293,12 +318,24 @@ def _create_ros_node_class():
         @guarded
         def _on_set_algorithm(self, msg):
             ok, internal, status = self.core.set_algorithm(msg.data)
-            if ok and internal is not None:
+            if ok:
                 self.pub_internal_algo.publish(String(data=internal))
-                self.get_logger().info(f"알고리즘 전환 요청: {status['algorithm']} (internal={internal})")
-            else:
-                self.get_logger().warn(status['message'])
+                self.get_logger().info(f'알고리즘 전환 요청: {internal}')
+                return
+            self.get_logger().warn(status['message'])
             self.pub_algo_status.publish(String(data=dumps_safe(status)))
+
+        @guarded
+        def _on_detector_status(self, msg):
+            try:
+                data = json.loads(msg.data)
+            except json.JSONDecodeError:
+                return
+            if not isinstance(data, dict):
+                return
+            status = self.core.on_detector_status(data)
+            self.pub_algo_status.publish(String(data=dumps_safe(status)))
+            self.get_logger().info(f'알고리즘 상태: {status}')
 
         def _capture_snapshots(self, mission_id: str, suspect_id: int) -> tuple[str, str] | None:
             ts = int(time.time() * 1000)
@@ -355,7 +392,7 @@ def _create_ros_node_class():
                 self.get_logger().info(
                     f"/ember/detected 발행: mission={payload['mission_id']} "
                     f"pos=({payload['x']}, {payload['y']}, {payload['z']}) "
-                    f"temp={payload['max_temp_c']}°C"
+                    f"temp={payload['max_temp_c']}°C stage={payload['stage']}"
                 )
 
     return _VisionSpecAdapterNode
