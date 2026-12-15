@@ -1,0 +1,41 @@
+<!doctype html>
+<!-- Vision 혼합 지형 실험별 진행 상황과 독립 평가 목표를 표시한다.
+     vision.js가 /api/vision을 조회해 검증과 학습 추이를 갱신한다.
+     기본 시간축은 첫 구간부터 현재까지의 누적 시도 회차다. -->
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Spot Vision · 10×10 혼합 지형</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/vision.css">
+<script defer src="/vision-chart.js"></script>
+<script defer src="/vision.js"></script>
+</head>
+<body><main>
+<header><a href="/">‹ Spot 모니터</a><span id="sync" role="status">기록 읽는 중</span></header>
+<h1>Vision <span>/</span> 10×10 혼합 지형</h1>
+<section id="summary">
+<article><h2>독립 평가 2117 · 최고 완주율</h2><strong id="score">—</strong>
+<progress id="goal" max="680" value="0" aria-label="680건 목표 진행률"></progress>
+<p id="gap">목표 85% · 680/800</p></article>
+<article><h2>전체 학습 시도</h2><strong id="total">—</strong><p id="counts"></p></article>
+<article><h2>검증 2116 · 최고 완주율</h2><strong id="best">—</strong><p id="bestAt"></p></article>
+</section>
+<div class="tools">
+<label>실험 <select id="run"><option value="">전체 실험</option></select></label>
+<label>그래프 범위 <select id="period"><option value="0">처음부터 전체</option><option value="500">최근 500회</option><option value="100">최근 100회</option></select></label>
+<span id="span"></span></div>
+<p id="notice" role="status"></p>
+<section class="plots">
+<article class="wide"><h2>검증 완주율 · 2116 (%)</h2><div id="success"></div>
+<p>점은 검증 결과, 세로선은 실험 경계입니다. 가로축은 복구 전후를 합친 학습 시도 횟수입니다. 85% 달성 여부는 독립 평가로 판단합니다.</p></article>
+<article><h2>검증 실패 · 100건 기준</h2><div id="failures"></div></article>
+<article><h2>명령 추종 오차 · 낮을수록 좋음</h2><div id="tracking"></div></article>
+<article><h2>평균 보상</h2><div id="reward"></div></article>
+<article><h2>평균 에피소드 길이 · 스텝</h2><div id="length"></div></article>
+</section>
+<article class="records"><h2>실험별 현황</h2>
+<table><thead><tr><th>실험</th><th>상태</th><th>시도 / 계획</th><th>최근 검증</th><th>최고 검증</th><th>복구</th><th>독립 평가</th></tr></thead>
+<tbody id="list"></tbody></table></article>
+</main></body></html>

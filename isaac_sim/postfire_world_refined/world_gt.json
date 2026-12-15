@@ -1,0 +1,449 @@
+{
+  "frame": "map",
+  "unit": "m",
+  "seed": 0,
+  "temps_c": {
+    "ground": 20,
+    "rock": 50,
+    "log": 35,
+    "stump": 25,
+    "litter": 22
+  },
+  "spawn_xyz": [
+    -7.5,
+    4.5,
+    1.108
+  ],
+  "embers": [
+    {
+      "id": "Ember_00",
+      "prim_path": "/World/PostFireWorld/Embers/Ember_00",
+      "label": "exposed_ember",
+      "kind": "exposed",
+      "x": 8.002,
+      "y": 7.48,
+      "z": 1.652,
+      "temp_c": 254,
+      "radius_m": 0.075,
+      "thickness_m": 0.038
+    },
+    {
+      "id": "Ember_01",
+      "prim_path": "/World/PostFireWorld/Embers/Ember_01",
+      "label": "exposed_ember",
+      "kind": "exposed",
+      "x": -2.862,
+      "y": -1.073,
+      "z": -0.5,
+      "temp_c": 365,
+      "radius_m": 0.075,
+      "thickness_m": 0.043
+    },
+    {
+      "id": "Ember_02",
+      "prim_path": "/World/PostFireWorld/Embers/Ember_02",
+      "label": "exposed_ember",
+      "kind": "exposed",
+      "x": -9.098,
+      "y": 7.237,
+      "z": 1.404,
+      "temp_c": 236,
+      "radius_m": 0.075,
+      "thickness_m": 0.041
+    },
+    {
+      "id": "Ember_03",
+      "prim_path": "/World/PostFireWorld/Embers/Ember_03",
+      "label": "exposed_ember",
+      "kind": "exposed",
+      "x": 4.316,
+      "y": -9.051,
+      "z": -0.849,
+      "temp_c": 285,
+      "radius_m": 0.075,
+      "thickness_m": 0.036
+    },
+    {
+      "id": "Ember_04",
+      "prim_path": "/World/PostFireWorld/Embers/Ember_04",
+      "label": "exposed_ember",
+      "kind": "exposed",
+      "x": 4.589,
+      "y": 1.631,
+      "z": 0.038,
+      "temp_c": 250,
+      "radius_m": 0.075,
+      "thickness_m": 0.038
+    },
+    {
+      "id": "Ember_05",
+      "prim_path": "/World/PostFireWorld/Embers/Ember_05",
+      "label": "exposed_ember",
+      "kind": "exposed",
+      "x": -8.622,
+      "y": 2.092,
+      "z": 0.734,
+      "temp_c": 346,
+      "radius_m": 0.075,
+      "thickness_m": 0.047
+    },
+    {
+      "id": "Ember_06",
+      "prim_path": "/World/PostFireWorld/Embers/Ember_06",
+      "label": "exposed_ember",
+      "kind": "exposed",
+      "x": -1.574,
+      "y": 6.608,
+      "z": 1.378,
+      "temp_c": 335,
+      "radius_m": 0.075,
+      "thickness_m": 0.045
+    },
+    {
+      "id": "Ember_07",
+      "prim_path": "/World/PostFireWorld/Embers/Ember_07",
+      "label": "exposed_ember",
+      "kind": "exposed",
+      "x": -5.382,
+      "y": -4.814,
+      "z": -1.639,
+      "temp_c": 340,
+      "radius_m": 0.075,
+      "thickness_m": 0.05
+    }
+  ],
+  "rocks": [
+    {
+      "id": "Rock_00",
+      "x": 1.989,
+      "y": 3.624,
+      "radius_m": 0.38,
+      "exposed_m": 0.07,
+      "embedded": true
+    },
+    {
+      "id": "Rock_01",
+      "x": 7.487,
+      "y": -7.203,
+      "radius_m": 0.5,
+      "exposed_m": 0.08,
+      "embedded": true
+    },
+    {
+      "id": "Rock_02",
+      "x": -7.289,
+      "y": 0.026,
+      "radius_m": 0.52,
+      "exposed_m": 0.12,
+      "embedded": true
+    },
+    {
+      "id": "Rock_03",
+      "x": -2.695,
+      "y": -6.99,
+      "radius_m": 0.46,
+      "exposed_m": 0.09,
+      "embedded": true
+    },
+    {
+      "id": "Rock_04",
+      "x": -8.667,
+      "y": -7.382,
+      "radius_m": 0.28,
+      "exposed_m": 0.11,
+      "embedded": false
+    },
+    {
+      "id": "Rock_05",
+      "x": 4.902,
+      "y": -0.987,
+      "radius_m": 0.3,
+      "exposed_m": 0.19,
+      "embedded": false
+    },
+    {
+      "id": "Rock_06",
+      "x": -0.163,
+      "y": -1.553,
+      "radius_m": 0.36,
+      "exposed_m": 0.18,
+      "embedded": false
+    },
+    {
+      "id": "Rock_07",
+      "x": 4.935,
+      "y": 8.744,
+      "radius_m": 0.37,
+      "exposed_m": 0.16,
+      "embedded": false
+    }
+  ],
+  "logs": [
+    {
+      "id": "Log_00",
+      "x": 7.842,
+      "y": -1.432,
+      "type": "whole",
+      "length_m": 2.29,
+      "radius_m": 0.123,
+      "yaw_deg": 96.9
+    },
+    {
+      "id": "Log_01",
+      "x": -5.869,
+      "y": -7.456,
+      "type": "whole",
+      "length_m": 2.06,
+      "radius_m": 0.166,
+      "yaw_deg": 209.9
+    },
+    {
+      "id": "Log_02",
+      "x": -3.124,
+      "y": 3.365,
+      "type": "whole",
+      "length_m": 2.1,
+      "radius_m": 0.125,
+      "yaw_deg": 175.6
+    },
+    {
+      "id": "Log_03",
+      "x": 5.052,
+      "y": 5.926,
+      "type": "whole",
+      "length_m": 2.48,
+      "radius_m": 0.14,
+      "yaw_deg": 198.5
+    },
+    {
+      "id": "Log_04",
+      "x": 3.261,
+      "y": -5.709,
+      "type": "broken",
+      "length_m": 0.97,
+      "radius_m": 0.152,
+      "yaw_deg": 5.1
+    },
+    {
+      "id": "Log_05",
+      "x": 1.518,
+      "y": 0.605,
+      "type": "broken",
+      "length_m": 1.07,
+      "radius_m": 0.183,
+      "yaw_deg": 161.1
+    },
+    {
+      "id": "Log_06",
+      "x": -2.045,
+      "y": -3.545,
+      "type": "broken",
+      "length_m": 1.08,
+      "radius_m": 0.159,
+      "yaw_deg": 199.1
+    },
+    {
+      "id": "Log_07",
+      "x": -6.454,
+      "y": -2.545,
+      "type": "broken",
+      "length_m": 0.95,
+      "radius_m": 0.188,
+      "yaw_deg": 200.0
+    }
+  ],
+  "stumps": [
+    {
+      "id": "Stump_00",
+      "x": -8.757,
+      "y": -3.584,
+      "type": "low",
+      "height_m": 0.36,
+      "radius_m": 0.3
+    },
+    {
+      "id": "Stump_01",
+      "x": 1.609,
+      "y": 8.847,
+      "type": "low",
+      "height_m": 0.36,
+      "radius_m": 0.28
+    },
+    {
+      "id": "Stump_02",
+      "x": 1.933,
+      "y": -3.005,
+      "type": "low",
+      "height_m": 0.39,
+      "radius_m": 0.33
+    },
+    {
+      "id": "Stump_03",
+      "x": 7.211,
+      "y": 2.964,
+      "type": "low",
+      "height_m": 0.36,
+      "radius_m": 0.35
+    },
+    {
+      "id": "Stump_04",
+      "x": 8.958,
+      "y": -4.454,
+      "type": "tall",
+      "height_m": 0.83,
+      "radius_m": 0.21
+    },
+    {
+      "id": "Stump_05",
+      "x": -0.767,
+      "y": 1.184,
+      "type": "tall",
+      "height_m": 0.68,
+      "radius_m": 0.24
+    },
+    {
+      "id": "Stump_06",
+      "x": -6.902,
+      "y": 8.668,
+      "type": "tall",
+      "height_m": 0.76,
+      "radius_m": 0.22
+    },
+    {
+      "id": "Stump_07",
+      "x": -0.894,
+      "y": -5.951,
+      "type": "tall",
+      "height_m": 0.77,
+      "radius_m": 0.22
+    }
+  ],
+  "litter": [
+    {
+      "id": "Litter_00",
+      "x": 0.747,
+      "y": -7.454,
+      "type": "pile",
+      "radius_m": 1.53,
+      "height_m": 0.168,
+      "fluff_m": 0.05,
+      "leaves": 3825,
+      "compliant": {
+        "stiffness": 2500.0,
+        "damping": 250.0
+      },
+      "friction": [
+        0.6,
+        0.5
+      ]
+    },
+    {
+      "id": "Litter_01",
+      "x": -4.752,
+      "y": 7.606,
+      "type": "pile",
+      "radius_m": 1.59,
+      "height_m": 0.179,
+      "fluff_m": 0.05,
+      "leaves": 4104,
+      "compliant": {
+        "stiffness": 2500.0,
+        "damping": 250.0
+      },
+      "friction": [
+        0.6,
+        0.5
+      ]
+    }
+  ],
+  "smoke": [
+    {
+      "id": "Smoke_00",
+      "ember_id": "Ember_00",
+      "x": 8.002,
+      "y": 7.48,
+      "z_base": 1.633,
+      "plume_height_m": 1.5,
+      "plume_radius_m": 0.5,
+      "strength": 0.65,
+      "enabled": true
+    },
+    {
+      "id": "Smoke_01",
+      "ember_id": "Ember_01",
+      "x": -2.862,
+      "y": -1.073,
+      "z_base": -0.522,
+      "plume_height_m": 1.5,
+      "plume_radius_m": 0.5,
+      "strength": 0.958,
+      "enabled": true
+    },
+    {
+      "id": "Smoke_02",
+      "ember_id": "Ember_02",
+      "x": -9.098,
+      "y": 7.237,
+      "z_base": 1.384,
+      "plume_height_m": 1.5,
+      "plume_radius_m": 0.5,
+      "strength": 0.6,
+      "enabled": true
+    },
+    {
+      "id": "Smoke_03",
+      "ember_id": "Ember_03",
+      "x": 4.316,
+      "y": -9.051,
+      "z_base": -0.867,
+      "plume_height_m": 1.5,
+      "plume_radius_m": 0.5,
+      "strength": 0.736,
+      "enabled": true
+    },
+    {
+      "id": "Smoke_04",
+      "ember_id": "Ember_04",
+      "x": 4.589,
+      "y": 1.631,
+      "z_base": 0.02,
+      "plume_height_m": 1.5,
+      "plume_radius_m": 0.5,
+      "strength": 0.639,
+      "enabled": true
+    },
+    {
+      "id": "Smoke_05",
+      "ember_id": "Ember_05",
+      "x": -8.622,
+      "y": 2.092,
+      "z_base": 0.71,
+      "plume_height_m": 1.5,
+      "plume_radius_m": 0.5,
+      "strength": 0.906,
+      "enabled": true
+    },
+    {
+      "id": "Smoke_06",
+      "ember_id": "Ember_06",
+      "x": -1.574,
+      "y": 6.608,
+      "z_base": 1.356,
+      "plume_height_m": 1.5,
+      "plume_radius_m": 0.5,
+      "strength": 0.875,
+      "enabled": true
+    },
+    {
+      "id": "Smoke_07",
+      "ember_id": "Ember_07",
+      "x": -5.382,
+      "y": -4.814,
+      "z_base": -1.664,
+      "plume_height_m": 1.5,
+      "plume_radius_m": 0.5,
+      "strength": 0.889,
+      "enabled": true
+    }
+  ]
+}

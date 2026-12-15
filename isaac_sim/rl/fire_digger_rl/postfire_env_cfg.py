@@ -1,10 +1,12 @@
 """PostFire 지형에서 팔과 갈퀴를 고정한 Spot 보행 정책을 학습한다.
 prepare_spot.py의 12축 모델과 Isaac Lab SpotFlat의 48차원 관측을 사용한다.
 mdp.py에서 지면 기준 보상, 리셋, 단계별 속도와 경사를 처리한다.
+기본 맵은 postfire_world_refined이며, FIRE_DIGGER_WORLD_DIR가 설정되면 지형·낙엽·스폰·평가에 그 폴더를 함께 사용한다.
 """
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import isaaclab.sim as sim_utils
@@ -32,7 +34,8 @@ from . import mdp as fd_mdp
 # 맵·로봇 상수 (값 출처를 옆에 적는다)
 ##
 
-WORLD_DIR = str(Path(__file__).resolve().parents[2] / "postfire_world")  # create_postfire_world.py 출력
+DEFAULT_WORLD_DIR = Path(__file__).resolve().parents[2] / "postfire_world_refined"  # postfire_world는 문제가 있어 사용하지 않음
+WORLD_DIR = str(Path(os.environ.get("FIRE_DIGGER_WORLD_DIR") or DEFAULT_WORLD_DIR).expanduser().resolve())
 TERRAIN_USD = f"{WORLD_DIR}/collision_mesh.usd"  # 지형 + 돌·통나무·그루터기, 마찰 0.8/0.7 (USD 안 재질)
 LITTER_USD = f"{WORLD_DIR}/litter_collision.usd"  # 낙엽 더미 2곳, compliant 2500 N/m · 250 N·s/m, 마찰 0.6/0.5
 MAP_HALF_M = 10.0  # terrain_meta.json bounds ±10 m

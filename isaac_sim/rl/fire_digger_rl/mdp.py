@@ -1,7 +1,7 @@
 """PostFire 험지 Spot 학습용 MDP 함수: 스폰 후보 리셋, 맵 밖·추락 종료, 단계 커리큘럼.
-입력: isaac_sim/postfire_world/{spawn_points.json, terrain_height.npy, terrain_meta.json} (create_postfire_world.py 출력).
+입력: isaac_sim/postfire_world_refined/{spawn_points.json, terrain_height.npy, terrain_meta.json} (create_postfire_world.py 출력).
 모든 환경이 맵 1장(20×20 m, map 좌표 m)을 같이 쓰므로 env_origins 를 무시하고 world 절대 좌표로 놓는다.
-발 높이 보상은 지형 높이맵을 쌍선형 보간하여 계산한다.
+발 높이와 주변 지지면 경사는 지형 높이맵을 쌍선형 보간하여 계산한다.
 """
 
 from __future__ import annotations
@@ -64,23 +64,30 @@ def _load_spawn_table(world_dir: str, footprint_radius_m: float, device) -> dict
     return table
 
 
-def terrain_foot_clearance(env, asset_cfg, target_height, std, tanh_mult, world_dir):
-    """Spot 보상의 절대 z를 각 발 아래 지면에 대한 상대 높이로 바꾼다."""
-    data = env.scene[asset_cfg.name].data
-    feet = data.body_pos_w[:, asset_cfg.body_ids]
+def ground_height(env, xy, world_dir):
+    """월드 좌표 (환경, 표본, xy)에서 지형 높이를 조회한다."""
     if not hasattr(env, "fd_ground"):
         env.fd_ground = _load_spawn_table(world_dir, 0.8, env.device)
     table = env.fd_ground
     height = table["height"]
     ny, nx = height.shape
-    grid = (feet[..., :2] - table["origin"]) / table["resolution"]
+    grid = (xy - table["origin"]) / table["resolution"]
     grid[..., 0] *= 2 / (nx - 1)
     grid[..., 1] *= 2 / (ny - 1)
-    ground = torch.nn.functional.grid_sample(
+    return torch.nn.functional.grid_sample(
         height[None, None], (grid - 1)[None], padding_mode="border", align_corners=True
     )[0, 0]
+
+
+def terrain_foot_clearance(env, asset_cfg, target_height, std, tanh_mult, world_dir, high_scale=1.0):
+    """각 발 아래의 지면을 기준으로 목표 높이 편차를 감점한다."""
+    data = env.scene[asset_cfg.name].data
+    feet = data.body_pos_w[:, asset_cfg.body_ids]
+    ground = ground_height(env, feet[..., :2], world_dir)
     speed = torch.linalg.vector_norm(data.body_lin_vel_w[:, asset_cfg.body_ids, :2], dim=-1)
-    error = (feet[..., 2] - ground - target_height).square() * torch.tanh(tanh_mult * speed)
+    delta = feet[..., 2] - ground - target_height
+    squared = delta.square()
+    error = torch.where(delta > 0, high_scale * squared, squared) * torch.tanh(tanh_mult * speed)
     return torch.exp(-error.sum(dim=1) / std)
 
 
