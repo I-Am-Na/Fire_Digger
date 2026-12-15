@@ -308,3 +308,47 @@ def test_capture_verify_rejects_stale_frame_and_frame_max():
         measurement_method='projected',
     )
     assert ok_new is True and ver_new is True and pay_new is not None
+
+
+def _thermal_item(id, x, peak_c, dt_k):
+    return {'id': id, 'state': 'suspect', 'position': [x, 0.0, 0.0], 'hits': 5,
+            'max_dt_k': dt_k, 'last_peak_c': peak_c, 'source': 'thermal', 'algorithm': 'threshold'}
+
+
+def test_auto_stage_buried_ember_is_suspect_and_exposed_is_confirmed():
+    """기본(auto): 지중 잔불(55~95°C)은 suspect(굴착 대상), 노출 잔불(220~380°C)은 confirmed."""
+    core = SpecAdapterCore()
+    assert core.default_stage == 'auto'
+    core.on_mission_state({'mission_id': 'm_1', 'state': 'PATROL'})
+    batch = {'suspects': [
+        _thermal_item(1, 2.0, peak_c=75.0, dt_k=55.0),     # buried_ember_zone 표면
+        _thermal_item(2, 6.0, peak_c=290.0, dt_k=270.0),   # exposed_ember
+    ]}
+    stages = {x['id']: x['stage'] for x in core.collect_new_suspects(batch)}
+    assert stages == {1: 'suspect', 2: 'confirmed'}
+
+
+def test_auto_stage_threshold_matches_capture_verify_criteria():
+    core = SpecAdapterCore(expose_confirm_temp_c=180.0, expose_confirm_dt_k=120.0)
+    assert core._stage('thermal', 179.9, 119.9) == 'suspect'
+    assert core._stage('thermal', 180.0, 0.0) == 'confirmed'
+    assert core._stage('thermal', 100.0, 120.0) == 'confirmed'
+    assert core._stage('smoke', 300.0, 280.0) == 'suspect'
+
+
+def test_forced_stage_modes_still_supported():
+    assert SpecAdapterCore(default_stage='confirmed')._stage('thermal', 60.0, 40.0) == 'confirmed'
+    assert SpecAdapterCore(default_stage='suspect')._stage('thermal', 300.0, 280.0) == 'suspect'
+    assert SpecAdapterCore(default_stage='bogus').default_stage == 'auto'
+
+
+def test_buried_suspect_reported_again_as_confirmed_after_excavation():
+    """굴착 전 suspect 로 보고된 지점이 노출 후 같은 위치에서 confirmed 로 승격 보고될 수 있다."""
+    core = SpecAdapterCore()
+    core.on_mission_state({'mission_id': 'm_1', 'state': 'PATROL'})
+    first = core.collect_new_suspects({'suspects': [_thermal_item(1, 2.0, 75.0, 55.0)]})
+    assert first[0]['stage'] == 'suspect'
+    core.mark_reported(first[0])
+    assert core.collect_new_suspects({'suspects': [_thermal_item(1, 2.0, 80.0, 60.0)]}) == []
+    hot = core.collect_new_suspects({'suspects': [_thermal_item(1, 2.0, 300.0, 280.0)]})
+    assert hot[0]['stage'] == 'confirmed'

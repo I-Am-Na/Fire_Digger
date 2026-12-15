@@ -1,6 +1,7 @@
 """테스트용 Mock /vision/capture_verify 서비스 서버 노드.
-역할: ember_vision의 실제 CaptureVerify 서버 연동 전, 1차(얕은 쓸기) → 2차(강한 파기)
-      온도 변화 및 잔불 노출 시나리오를 검증하고 확정 시 /ember/detected(stage='confirmed')를 발행한다.
+역할: ember_vision의 실제 CaptureVerify 서버 연동 전, 지중 잔불 반복 굴착(굴착 후 촬영만, 굴착 전 촬영 없음)의
+      잔불 노출 시나리오를 검증하고 확정 시 /ember/detected(stage='confirmed', before_* = null)를 발행한다.
+      시나리오: expose_on_first | expose_on_second(기본) | never_exposed (구 이름 no_temp_rise 도 허용).
 연동: /vision/capture_verify (ember_interfaces/srv/CaptureVerify), /ember/detected (std_msgs/String).
 """
 
@@ -25,8 +26,7 @@ class MockCaptureVerifyNode(Node):
         self.declare_parameter("mock_scenario", "expose_on_second")
         self._scenario = str(self.get_parameter("mock_scenario").value)
         self._after_count = 0
-        self._before_rgb = "/tmp/fire_digger_snapshots/mock_before_rgb.jpg"
-        self._before_thermal = "/tmp/fire_digger_snapshots/mock_before_thermal.jpg"
+        self._last_point: tuple[float, float] | None = None
 
         reliable_qos = QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE)
         self._detected_pub = self.create_publisher(String, "/ember/detected", reliable_qos)
@@ -35,16 +35,17 @@ class MockCaptureVerifyNode(Node):
 
     def _on_verify(self, req: CaptureVerify.Request, res: CaptureVerify.Response) -> CaptureVerify.Response:
         res.success = True
-        if req.mode == "BEFORE_EXCAVATE":
-            self._after_count = 0
+        if req.mode == "BEFORE_EXCAVATE":  # 미션은 더 이상 호출하지 않지만 스펙상 허용 모드
             res.verified = False
             res.max_temp_c = 72.0
-            res.rgb_path = self._before_rgb
-            res.thermal_path = self._before_thermal
             res.message = "Mock BEFORE_EXCAVATE captured"
             return res
 
-        # AFTER_EXCAVATE
+        # AFTER_EXCAVATE: 의심 지점이 바뀌면 굴착 횟수를 새로 센다
+        point = (round(float(req.suspect_point.x), 2), round(float(req.suspect_point.y), 2))
+        if point != self._last_point:
+            self._after_count = 0
+            self._last_point = point
         self._after_count += 1
         res.rgb_path = f"/tmp/fire_digger_snapshots/mock_after_{self._after_count}_rgb.jpg"
         res.thermal_path = f"/tmp/fire_digger_snapshots/mock_after_{self._after_count}_thermal.jpg"
@@ -53,10 +54,10 @@ class MockCaptureVerifyNode(Node):
             res.verified = True
             res.max_temp_c = 310.0
             res.message = "Ember exposed on 1st attempt"
-        elif self._scenario == "no_temp_rise":
+        elif self._scenario in ("never_exposed", "no_temp_rise"):
             res.verified = False
             res.max_temp_c = 73.0
-            res.message = "No significant temp rise (+1.0C)"
+            res.message = f"Still covered after excavation #{self._after_count}"
         else:  # expose_on_second (기본값)
             if self._after_count == 1:
                 res.verified = False
@@ -79,8 +80,8 @@ class MockCaptureVerifyNode(Node):
                 "algorithm": "opencv",
                 "rgb_path": res.rgb_path,
                 "thermal_path": res.thermal_path,
-                "before_rgb_path": self._before_rgb,
-                "before_thermal_path": self._before_thermal,
+                "before_rgb_path": None,
+                "before_thermal_path": None,
                 "detected_at": utc_now_iso(),
             }
             msg = String()

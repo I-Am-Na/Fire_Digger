@@ -1,7 +1,7 @@
 """
 depth_avoid_nav_node: Nav2 없이 사방 depth 카메라만으로 나무를 피해 목표까지 가는 국소 회피 노드.
 구독: 카메라별 depth(32FC1)·camera_info, /odom, /goal_pose
-발행: /cmd_vel, /avoid/state, /avoid/polar, /avoid/heading
+발행: /cmd_vel (Goal 실행 중에만 주기 발행, 대기 시 전이 직후 정지 1회 — 굴착 서버와 단일 발행자 규약), /avoid/state, /avoid/polar, /avoid/heading
 액션 서버: /follow_waypoints (순찰), /navigate_to_pose (Coarse 회피 → Fine 3자유도 정밀 정렬).
 단일 스레드 executor로 실행하며, 웨이포인트·포즈 접근 진행은 15Hz 제어 루프가 처리한다.
 """
@@ -232,7 +232,7 @@ class DepthAvoidNavNode(Node):
         # 제어 루프 / 안전
         d('control_rate', 15.0)
         d('sensor_timeout', 0.5)
-        d('publish_zero_when_idle', True)
+        d('publish_zero_when_idle', False)   # True 면 대기 중에도 매 주기 정지 명령 → 굴착 서버 /cmd_vel 과 충돌
         d('accel_x', 0.6)
         d('accel_y', 0.6)
         d('accel_yaw', 1.5)

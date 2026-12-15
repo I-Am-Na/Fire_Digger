@@ -80,7 +80,7 @@ depth_avoid_nav_node:
     # ---------------- 제어 루프 / 안전
     control_rate: 15.0
     sensor_timeout: 0.5              # depth(전 카메라)·odom 중 하나라도 끊기면 즉시 정지
-    publish_zero_when_idle: true
+    publish_zero_when_idle: false    # 대기(Goal 없음) 중에는 상태 전이 시 정지 1회만 발행 → 굴착 서버 후진 견인 /cmd_vel 과 충돌 방지 (INTERFACE_SPEC 1.2 단일 발행자 규약)
     accel_x: 0.6                     # m/s^2
     accel_y: 0.6
     accel_yaw: 1.5                   # rad/s^2

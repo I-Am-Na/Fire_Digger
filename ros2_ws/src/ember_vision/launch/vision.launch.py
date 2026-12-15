@@ -48,8 +48,9 @@ def generate_launch_description():
                               description='INTERFACE_SPEC 경계 어댑터(/ember/detected, /mission/state, /vision/*) 실행'),
         DeclareLaunchArgument('spec_snapshot_dir', default_value='/tmp/fire_digger_snapshots',
                               description='/ember/detected 로컬 스냅샷 임시 저장 경로'),
-        DeclareLaunchArgument('default_stage', default_value='confirmed',
-                              description='1차 MVP: confirmed | 2차 굴착 연동: suspect'),
+        DeclareLaunchArgument('default_stage', default_value='auto',
+                              description='auto: 온도 판정(지중 잔불→suspect 굴착, 노출 잔불→confirmed) | '
+                                          'suspect / confirmed: 열화상 탐지 전체 강제'),
 
         Node(package='ember_vision', executable='thermal_sim_node', output='screen',
              parameters=[params, sim_time,

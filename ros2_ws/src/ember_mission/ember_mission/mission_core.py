@@ -1,6 +1,6 @@
 """미션 매니저 순수 상태/의사결정 로직 모듈 (ROS 2 비의존).
-역할: 2단계 굴착(1차 얕은 쓸기 → 온도 상승+잔불 미노출 시 2차 강한 파기) 의사결정,
-      접근 목표 포즈 계산 및 /mission/state JSON 페이로드 생성을 담당한다.
+역할: 지중 잔불 반복 굴착(굴착 → 관측 포즈로 후퇴·촬영 → 미노출 시 재접근·더 깊이 굴착, 최대 N회) 의사결정,
+      접근·관측 목표 포즈 계산 및 /mission/state JSON 페이로드 생성을 담당한다.
 연동: mission_manager_node.py, docs/INTERFACE_SPEC.md (/mission/command, /mission/state, /vision/capture_verify).
 """
 
@@ -19,14 +19,14 @@ VALID_END_REASONS = (None, "COMPLETED", "STOPPED", "FAILED")
 
 @dataclass
 class MissionConfig:
-    approach_standoff_m: float = 0.80        # INTERFACE_SPEC 1.3절: 0.70 ~ 0.85 m
-    shallow_dig_depth_m: float = 0.05        # 1차: 표층 낙엽·재 얕은 쓸기
-    deep_dig_depth_m: float = 0.15           # 2차: 힘 더 실어 부엽토 깊은 파기
-    temp_rise_threshold_c: float = 5.0       # 1차 후 미노출 시 2차 진입 최소 온도 상승폭 (°C)
+    approach_standoff_m: float = 0.80        # INTERFACE_SPEC 1.3절: 0.70 ~ 0.85 m (갈퀴 리치)
+    view_standoff_m: float = 1.50            # 굴착 후 촬영 관측 거리: 전방 카메라(수평, 수직 FOV ±33°)에 목표가 들어오는 거리
+    shallow_dig_depth_m: float = 0.05        # 1회차: 표층 낙엽·재 얕은 쓸기
+    deep_dig_depth_m: float = 0.15           # 2회차 이후: 힘 더 실어 부엽토 깊은 파기
+    max_excavation_attempts: int = 3         # 굴착→촬영 반복 최대 횟수 (미노출 시 종료)
     excavate_timeout_sec: float = 15.0
     verify_timeout_sec: float = 5.0
     use_navigate_to_pose: bool = True
-    reapproach_before_second_dig: bool = True  # 1차 후진 굴착 후 2차 전 1차 진입 포즈로 재정렬(방식 A)
 
 
 def utc_now_iso() -> str:
@@ -52,52 +52,39 @@ def compute_approach_pose(
     return (goal_x, goal_y, yaw)
 
 
-def select_second_approach_pose(
-    first_approach_pose: Optional[tuple[float, float, float]],
-    current_robot_xy: tuple[float, float],
+def compute_view_pose(
+    approach_pose: tuple[float, float, float],
     suspect_xyz: tuple[float, float, float],
-    standoff_m: float = 0.80,
-    reuse_first_pose: bool = True,
+    view_standoff_m: float = 1.50,
 ) -> tuple[float, float, float]:
-    """2차 굴착 전 재접근 목표 포즈를 결정한다.
+    """굴착 후 촬영용 관측 포즈: 접근 포즈와 같은 방향(같은 굴착 라인)으로 목표 정면 view_standoff_m 지점.
 
-    방식 A(reuse_first_pose=True, 기본값): 1차 접근 포즈를 재사용해 검증된 후방 공간과
-    동일 굴착 라인으로 3자유도(vx, vy, wz) 복귀한다.
-    방식 B(reuse_first_pose=False): 현재 로봇 위치 기준으로 최단 접근 포즈를 재계산한다.
+    굴착 견인으로 이미 후진한 경로 위라 험지에서도 추가 후진 거리가 짧고 지형이 검증되어 있다.
     """
-    if reuse_first_pose and first_approach_pose is not None:
-        return first_approach_pose
-    return compute_approach_pose(current_robot_xy, suspect_xyz, standoff_m=standoff_m)
+    yaw = approach_pose[2]
+    return (
+        suspect_xyz[0] - math.cos(yaw) * view_standoff_m,
+        suspect_xyz[1] - math.sin(yaw) * view_standoff_m,
+        yaw,
+    )
 
 
-def decide_after_first_excavation(
-    before_temp_c: float,
-    after_temp_c: float,
-    verified: bool,
-    temp_rise_threshold_c: float = 5.0,
-) -> tuple[str, str]:
-    """1차 굴착 후 재검증 결과를 바탕으로 다음 행동을 결정한다.
+def dig_depth_for_attempt(attempt: int, shallow_m: float = 0.05, deep_m: float = 0.15) -> float:
+    """굴착 회차(1부터)별 깊이: 1회차 얕은 쓸기, 이후 깊은 긁기."""
+    return shallow_m if attempt <= 1 else deep_m
+
+
+def decide_after_excavation(verified: bool, attempt: int, max_attempts: int) -> tuple[str, str]:
+    """굴착 후 촬영·재검증 결과로 다음 행동을 결정한다.
 
     Returns:
-        ("CONFIRMED" | "RETRY_DEEPER" | "ABORT_NO_EMBER", 사유 메시지)
+        ("CONFIRMED" | "RETRY" | "GIVE_UP", 사유 메시지)
     """
     if verified:
-        return (
-            "CONFIRMED",
-            f"Ember exposed after 1st shallow excavation ({after_temp_c:.1f}C)",
-        )
-
-    delta_t = after_temp_c - before_temp_c
-    if delta_t >= temp_rise_threshold_c:
-        return (
-            "RETRY_DEEPER",
-            f"Temp rose +{delta_t:.1f}C (>= {temp_rise_threshold_c:.1f}C) but ember not yet exposed; retrying deeper",
-        )
-
-    return (
-        "ABORT_NO_EMBER",
-        f"Unverified and temp rise insufficient ({delta_t:+.1f}C < +{temp_rise_threshold_c:.1f}C)",
-    )
+        return "CONFIRMED", f"Ember exposed after excavation #{attempt}"
+    if attempt < max_attempts:
+        return "RETRY", f"Not exposed after excavation #{attempt}; digging again ({attempt + 1}/{max_attempts})"
+    return "GIVE_UP", f"Not exposed after {attempt} excavations (max {max_attempts})"
 
 
 def build_mission_state_payload(

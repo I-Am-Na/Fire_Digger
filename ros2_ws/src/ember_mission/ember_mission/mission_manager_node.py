@@ -1,6 +1,7 @@
-"""2차 미션 매니저 ROS 2 노드 (/mission/command → 순찰 → 접근 → 2단계 굴착/열화상 검증 → /mission/state).
-역할: /mission/command를 받아 /follow_waypoints 순찰을 수행하고, /ember/detected(stage='suspect') 수신 시
-      접근 후 [1차 얕은 쓸기 → 온도/노출 확인 → 온도 상승+미노출 시 2차 강한 파기 → 재확인]을 실행한다.
+"""2차 미션 매니저 ROS 2 노드 (/mission/command → 순찰 → 지중 잔불 반복 굴착·촬영 → /mission/state).
+역할: /mission/command를 받아 /follow_waypoints 순찰을 수행하고, /ember/detected(stage='suspect', 지중 잔불) 수신 시
+      [접근(0.8 m) → 굴착 → 관측 포즈(1.5 m)로 후퇴 → 굴착 후 촬영·재검증]을 노출 확인 또는 최대 횟수까지 반복한다.
+      지상 노출 잔불(stage='confirmed')은 탐지 시점 스냅샷으로 비전이 바로 보고하므로 여기서 처리하지 않는다.
 연동: /mission/command, /mission/state, /ember/detected, /odom, /follow_waypoints,
       /navigate_to_pose, /excavate_ember, /vision/capture_verify.
 """
@@ -32,10 +33,11 @@ from .mission_core import (
     MissionConfig,
     build_mission_state_payload,
     compute_approach_pose,
-    decide_after_first_excavation,
+    compute_view_pose,
+    decide_after_excavation,
+    dig_depth_for_attempt,
     parse_ember_detected,
     parse_mission_command,
-    select_second_approach_pose,
 )
 
 
@@ -55,13 +57,13 @@ class MissionManagerNode(Node):
         dp = self.declare_parameter
         self.cfg = MissionConfig(
             approach_standoff_m=float(dp("approach_standoff_m", 0.80).value),
+            view_standoff_m=float(dp("view_standoff_m", 1.50).value),
             shallow_dig_depth_m=float(dp("shallow_dig_depth_m", 0.05).value),
             deep_dig_depth_m=float(dp("deep_dig_depth_m", 0.15).value),
-            temp_rise_threshold_c=float(dp("temp_rise_threshold_c", 5.0).value),
+            max_excavation_attempts=max(1, int(dp("max_excavation_attempts", 3).value)),
             excavate_timeout_sec=float(dp("excavate_timeout_sec", 15.0).value),
             verify_timeout_sec=float(dp("verify_timeout_sec", 5.0).value),
             use_navigate_to_pose=bool(dp("use_navigate_to_pose", True).value),
-            reapproach_before_second_dig=bool(dp("reapproach_before_second_dig", True).value),
         )
 
         self._mission_id: Optional[str] = None
@@ -364,82 +366,62 @@ class MissionManagerNode(Node):
                     self._approach_send_future = None
 
     def _run_excavate_and_verify(self, suspect: dict[str, Any], total_wps: int) -> None:
+        """지중 잔불: 접근 → [굴착 → 관측 포즈 후퇴 → 굴착 후 촬영·재검증] 반복 (노출 확인 또는 최대 횟수까지).
+
+        굴착 전 촬영은 하지 않는다: 굴착 위치(0.8 m)에서는 목표가 수평 전방 카메라 시야 아래로 벗어난다.
+        재검증 확정 시 /vision/capture_verify 서버가 굴착 후 스냅샷으로 /ember/detected(confirmed)를 발행한다.
+        """
         suspect_xyz = (float(suspect["x"]), float(suspect["y"]), float(suspect["z"]))
         suspect_pt = Point(x=suspect_xyz[0], y=suspect_xyz[1], z=suspect_xyz[2])
+        max_attempts = self.cfg.max_excavation_attempts
 
-        # 1. APPROACH (1차 진입 포즈를 저장해 2차 굴착 재복귀 시 재사용)
+        # 1. APPROACH: 굴착 위치(갈퀴 리치)로 접근. 이 포즈를 재굴착 시 같은 굴착 라인 복귀에 재사용
         self._publish_state(self._mission_id, "APPROACH", None, self._wp_index, total_wps)
-        first_approach_pose = self._run_approach(suspect)
-        if first_approach_pose is None or self._stop_requested:
+        dig_pose = self._run_approach(suspect)
+        if dig_pose is None or self._stop_requested:
+            self.get_logger().warn("[mission_manager] Approach to suspect failed; resuming patrol")
             return
+        view_pose = compute_view_pose(dig_pose, suspect_xyz, self.cfg.view_standoff_m)
 
-        # 2. VERIFY (굴착 전 기준 온도/스냅샷 확보)
-        self._publish_state(self._mission_id, "VERIFY", None, self._wp_index, total_wps)
-        before_res = self._call_capture_verify("BEFORE_EXCAVATE", suspect_pt)
-        if before_res is None or not before_res.success or self._stop_requested:
-            self.get_logger().warn("[mission_manager] BEFORE_EXCAVATE failed; skipping excavation")
-            return
-        before_temp_c = float(before_res.max_temp_c)
+        for attempt in range(1, max_attempts + 1):
+            # 2. APPROACH (재굴착): 관측 포즈에서 굴착 포즈로 복귀
+            if attempt > 1:
+                self._publish_state(self._mission_id, "APPROACH", None, self._wp_index, total_wps)
+                if self._run_approach(suspect, target_pose=dig_pose) is None or self._stop_requested:
+                    self.get_logger().warn(f"[mission_manager] Re-approach for excavation #{attempt} failed")
+                    return
 
-        # 3. EXCAVATE (1차: 지면 접촉 힘 기반 얕은 쓸기)
-        self._publish_state(self._mission_id, "EXCAVATE", None, self._wp_index, total_wps)
-        res1 = self._call_excavate(suspect_pt, self.cfg.shallow_dig_depth_m)
-        if res1 is None or not res1.success or self._stop_requested:
-            self.get_logger().warn(f"[mission_manager] 1st excavation failed: {getattr(res1, 'message', 'timeout')}")
-            return
-
-        # 4. VERIFY (1차 굴착 후 온도·잔불 노출 확인)
-        self._publish_state(self._mission_id, "VERIFY", None, self._wp_index, total_wps)
-        after1 = self._call_capture_verify("AFTER_EXCAVATE", suspect_pt)
-        if after1 is None or not after1.success or self._stop_requested:
-            return
-
-        decision, reason_msg = decide_after_first_excavation(
-            before_temp_c=before_temp_c,
-            after_temp_c=float(after1.max_temp_c),
-            verified=bool(after1.verified),
-            temp_rise_threshold_c=self.cfg.temp_rise_threshold_c,
-        )
-        self.get_logger().info(f"[mission_manager] 1st verify decision={decision}: {reason_msg}")
-
-        if decision != "RETRY_DEEPER":
-            # CONFIRMED(잔불 노출 → CaptureVerify 서버가 /ember/detected 발행 완료) 또는 ABORT_NO_EMBER
-            return
-
-        # 4-2. APPROACH (2차 재접근: 1차 후진으로 벌어진 거리·마찰 편향을 1차 진입 포즈로 3자유도 복귀)
-        if self.cfg.reapproach_before_second_dig:
-            self._publish_state(self._mission_id, "APPROACH", None, self._wp_index, total_wps)
-            with self._lock:
-                robot_xy = self._robot_xy
-            reapproach_pose = select_second_approach_pose(
-                first_approach_pose=first_approach_pose,
-                current_robot_xy=robot_xy,
-                suspect_xyz=suspect_xyz,
-                standoff_m=self.cfg.approach_standoff_m,
-                reuse_first_pose=True,
-            )
-            self.get_logger().info(
-                f"[mission_manager] Re-approaching 1st pose ({reapproach_pose[0]:.2f}, {reapproach_pose[1]:.2f}, "
-                f"yaw={math.degrees(reapproach_pose[2]):.1f}deg) before 2nd excavation"
-            )
-            if self._run_approach(suspect, target_pose=reapproach_pose) is None or self._stop_requested:
-                self.get_logger().warn("[mission_manager] Re-approach before 2nd excavation failed")
+            # 3. EXCAVATE: 1회차 얕은 쓸기, 이후 깊은 긁기
+            depth = dig_depth_for_attempt(attempt, self.cfg.shallow_dig_depth_m, self.cfg.deep_dig_depth_m)
+            self._publish_state(self._mission_id, "EXCAVATE", None, self._wp_index, total_wps)
+            res = self._call_excavate(suspect_pt, depth)
+            if res is None or not res.success or self._stop_requested:
+                self.get_logger().warn(
+                    f"[mission_manager] Excavation #{attempt} failed: "
+                    f"{getattr(res, 'error_code', '')} {getattr(res, 'message', 'timeout')}"
+                )
                 return
 
-        # 5. EXCAVATE (2차: 온도 상승 확인됨 → 힘 더 실어 깊은 파기)
-        self._publish_state(self._mission_id, "EXCAVATE", None, self._wp_index, total_wps)
-        res2 = self._call_excavate(suspect_pt, self.cfg.deep_dig_depth_m)
-        if res2 is None or not res2.success or self._stop_requested:
-            self.get_logger().warn(f"[mission_manager] 2nd excavation failed: {getattr(res2, 'message', 'timeout')}")
-            return
+            # 4. VERIFY: 관측 포즈로 후퇴(견인으로 지나온 라인) → 굴착 후 촬영·재검증
+            self._publish_state(self._mission_id, "VERIFY", None, self._wp_index, total_wps)
+            if self._run_approach(suspect, target_pose=view_pose) is None or self._stop_requested:
+                self.get_logger().warn(f"[mission_manager] Move to view pose after excavation #{attempt} failed")
+                return
+            after = self._call_capture_verify("AFTER_EXCAVATE", suspect_pt)
+            if after is None or not after.success or self._stop_requested:
+                self.get_logger().warn(
+                    f"[mission_manager] Capture after excavation #{attempt} failed: "
+                    f"{getattr(after, 'message', 'timeout')}"
+                )
+                return
 
-        # 6. VERIFY (2차 굴착 후 최종 확인)
-        self._publish_state(self._mission_id, "VERIFY", None, self._wp_index, total_wps)
-        after2 = self._call_capture_verify("AFTER_EXCAVATE", suspect_pt)
-        if after2 is not None:
+            decision, reason_msg = decide_after_excavation(bool(after.verified), attempt, max_attempts)
             self.get_logger().info(
-                f"[mission_manager] 2nd verify: verified={after2.verified}, max_temp={after2.max_temp_c:.1f}C"
+                f"[mission_manager] Excavation #{attempt} (depth={depth:.2f}m, {after.max_temp_c:.1f}C) "
+                f"→ {decision}: {reason_msg}"
             )
+            if decision != "RETRY":
+                return
 
     def _run_mission_loop(self) -> None:
         total_wps = len(self._waypoints)
