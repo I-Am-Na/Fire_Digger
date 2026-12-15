@@ -26,8 +26,8 @@
 
 | 장비               | OS / 환경                         | 아키텍처 계층 및 주요 역할                                                                                                                                                                                                                                                                                                |
 | :----------------- | :-------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **GPU PC A** | Ubuntu 24.04Isaac Sim             | • USD 시뮬레이션 씬, 오픈소스 RL 보행 정책 *(2차: 험지 RL, `/excavate_ember` Action)*• OmniGraph ROS 2 Bridge (`/camera/rgb`, `/camera/depth`, `/camera/semantic`, `/camera/camera_info`, `/spot/<name>/depth`, `/odom`, `/tf`, `/clock`, `BEST_EFFORT`) |
-| **GPU PC B** | Ubuntu 24.04ROS 2 Jazzy(Fast DDS) | • `thermal_sim_node` (가상 열화상 생성), `hotspot_detector_node` (탐지 + Depth/TF 3D 좌표·중복 제거)• `depth_avoid_nav_node` (사방 Depth 국소 회피 + `/follow_waypoints`, `use_sim_time:=true`) *(2차: Nav2)*• `mission_manager_node` (FSM), `web_video_server` (HTTP MJPEG), `api_bridge_node` (WS/REST) |
+| **GPU PC A** | Ubuntu 24.04Isaac Sim             | • USD 시뮬레이션 씬, 오픈소스 RL 보행 정책 *(2차: 험지 RL, 굴착 팔·갈퀴 브리지 `/excavate/arm_*`)*• OmniGraph ROS 2 Bridge (`/camera/rgb`, `/camera/depth`, `/camera/semantic`, `/camera/camera_info`, `/spot/<name>/depth`, `/odom`, `/tf`, `/clock`, `BEST_EFFORT`) |
+| **GPU PC B** | Ubuntu 24.04ROS 2 Jazzy(Fast DDS) | • `thermal_sim_node` (가상 열화상 생성), `hotspot_detector_node` (탐지 + Depth/TF 3D 좌표·중복 제거)• `depth_avoid_nav_node` (사방 Depth 국소 회피 + `/follow_waypoints`, `use_sim_time:=true`) • `mission_manager_node` (FSM) *(2차: `excavate_ember_server` 굴착 Action 서버)*, `web_video_server` (HTTP MJPEG), `api_bridge_node` (WS/REST) |
 | **개인 PC**  | OS 무관(ROS 2 미설치)             | • **Backend (FastAPI):** REST API, WebSocket 브로커 *(2차: TSP·ㄹ자 경로 추천)*• **DB & Storage:** SQLite DB + 로컬 이미지 저장소 *(외부망 없이 단독 시연)*• **Frontend (React + Vite TS + Tailwind CSS):** 2D 탑뷰 맵 관제 대시보드                                                                 |
 
 <!-- 생성한 아키텍처 다이어그램 경로 연결 -->
@@ -41,7 +41,7 @@
 
 | 구간                                      | 프로토콜                                    | 주요 데이터 및 역할                                                                                                       |
 | :---------------------------------------- | :------------------------------------------ | :------------------------------------------------------------------------------------------------------------------------ |
-| **GPU PC A ↔ GPU PC B**            | **Fast DDS** (`rmw_fastrtps_cpp`)   | 센서 토픽(`/camera/*`, `/odom`, `/tf`, `/clock`) ↔ 주행 명령(`/cmd_vel`) *(2차: `/excavate_ember` Action)* |
+| **GPU PC A ↔ GPU PC B**            | **Fast DDS** (`rmw_fastrtps_cpp`)   | 센서 토픽(`/camera/*`, `/odom`, `/tf`, `/clock`) ↔ 주행 명령(`/cmd_vel`) *(2차: 굴착 팔 명령·상태 `/excavate/arm_command`·`/excavate/arm_status`)* |
 | **GPU PC B → Frontend**            | **HTTP MJPEG** (`web_video_server`) | RGB + 가상 열화상 듀얼 영상 브라우저 직통 스트리밍                                                                        |
 | **GPU PC B ↔ Backend ↔ Frontend** | **WebSocket**                         | 로봇 실시간 위치, 미션 FSM 상태, 확정 웨이포인트 명령, 신규 마커 알림 *(2차: 탐지 알고리즘 전환)*                       |
 | **Frontend·PC B ↔ Backend**       | **REST API (HTTP)**                   | 미션 생성(`POST`), 이력·스냅샷 조회(`GET`), 탐지 스냅샷·3D 좌표 저장(`POST`) *(2차: TSP·ㄹ자 경로 계산)*       |

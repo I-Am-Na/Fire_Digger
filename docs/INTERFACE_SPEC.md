@@ -1,7 +1,7 @@
 # INTERFACE SPEC: Fire_Digger 통합 인터페이스 명세서
 
-- **문서 버전:** v1.0 (SSOT — Single Source of Truth)
-- **작성일:** 2026-12-10
+- **문서 버전:** v1.1 (SSOT — Single Source of Truth)
+- **작성일:** 2026-12-10 · **최종 수정:** 2026-12-15 (2차 통합 스펙 동기화, 하단 변경 이력 참조)
 - **기준 문서:** [PRD.md](./PRD.md)
 - **목적:** 3-PC 유선 LAN 분산 환경(GPU PC A · GPU PC B · 개인 PC)에서 4인 병렬 개발 시 ROS 2 토픽/액션/서비스, HTTP MJPEG, WebSocket, REST API, SQLite 스키마 및 데이터 타입을 단일 계약으로 동결합니다.
 
@@ -15,7 +15,7 @@
 | :--- | :--- | :--- |
 | **ROS 2 배포판 / RMW** | ROS 2 Jazzy / `rmw_fastrtps_cpp` (Fast DDS) | PC A · PC B 동일 적용 |
 | **ROS Domain ID** | `ROS_DOMAIN_ID=116` | 유선 LAN 내 PC A ↔ PC B 동일 값 필수 |
-| **시뮬레이션 시간** | `use_sim_time:=true` | PC B 전 노드(Nav2 포함) 필수 적용 |
+| **시뮬레이션 시간** | `use_sim_time:=true` | PC B 전 노드 필수 적용 (`depth_avoid_nav`, `mission_manager`, `excavate_ember_server`, `ember_vision`, `api_bridge` 포함) |
 | **FastAPI Backend** | `http://<WEB_IP>:8000` / `ws://<WEB_IP>:8000` | 개인 PC |
 | **React (Vite) Frontend** | `http://<WEB_IP>:5173` | 개인 PC |
 | **MJPEG Server** | `http://<PC_B_IP>:8080` | PC B (`web_video_server`) |
@@ -85,7 +85,8 @@ map  ──(static identity: 0 0 0 0 0 0)──▶  odom  ──(Isaac Sim GT)�
 | 1차 | 로봇 Ground-Truth 위치·속도 | A → B | Topic | `/odom` | `nav_msgs/msg/Odometry` | 30~50Hz | `BEST_EFFORT` |
 | 1차 | 동적/정적 좌표계 변환 트리 | A → B | Topic | `/tf`, `/tf_static` | `tf2_msgs/msg/TFMessage` | 30~50Hz / Latch | `RELIABLE` (`tf_static`: `TRANSIENT_LOCAL`) |
 | 1차 | 로봇 선속도·각속도 주행 명령 | B → A | Topic | `/cmd_vel` | `geometry_msgs/msg/Twist` | 10~20Hz | `RELIABLE` |
-| 2차 | 지중 잔불 토양 굴착 요청·피드백·완료 | B ↔ A | Action | `/excavate_ember` | `ember_interfaces/action/ExcavateEmber` | On-Demand | Action Default (`RELIABLE`) |
+| 2차 | 굴착 팔·갈퀴 동작 명령 (접지·고정·복귀·토양 제거) | B → A | Topic | `/excavate/arm_command` | `std_msgs/msg/String` (JSON) | 이벤트 (상태 전이 시) | `RELIABLE` |
+| 2차 | 굴착 팔·갈퀴 상태·접촉력 피드백 | A → B | Topic | `/excavate/arm_status` | `std_msgs/msg/String` (JSON) | 20Hz | `RELIABLE` |
 
 ### 1.2 센서 인코딩 및 페이로드 상세 규약
 
@@ -117,10 +118,14 @@ map  ──(static identity: 0 0 0 0 0 0)──▶  odom  ──(Isaac Sim GT)�
   - 1차 사방 Depth 기반 국소 회피(`depth_avoid_nav_node`) 전용 추가 토픽 (`320×240`, `32FC1` m, `BEST_EFFORT`, ~10Hz). DDS 대역폭 보호를 위해 320×240 해상도 사용.
 - **`/cmd_vel`** (`geometry_msgs/msg/Twist`)
   - 4족 보행 안전 범위(1차 평지 권장): `linear.x` $\in [-0.5, 0.8]$ m/s, `linear.y` $\in [-0.3, 0.3]$ m/s, `angular.z` $\in [-0.8, 0.8]$ rad/s.
+  - **[2차] 단일 발행자 규약:** `/cmd_vel` 발행 노드는 `depth_avoid_nav_node`(`/follow_waypoints`·`/navigate_to_pose` 실행 중)와 `excavate_ember_server`(`/excavate_ember` 실행 중) 두 개이며, **어느 시점이든 활성 Goal을 가진 노드 하나만 0이 아닌 명령을 발행**합니다. 대기(Goal 없음) 상태의 노드는 상태 전이 직후 정지 명령(`Twist()`) 1회 외에는 `/cmd_vel`을 주기 발행하지 않습니다. (`depth_avoid_nav_node`는 `publish_zero_when_idle: false` 필요 — 센서 타임아웃 안전 정지는 예외로 허용)
 
 ### 1.3 [2차] 커스텀 Action 정의: `ember_interfaces/action/ExcavateEmber.action`
 
 패키지 위치: `ros2_ws/src/ember_interfaces/action/ExcavateEmber.action`
+
+- **배치 구조 (PC B 서버 + PC A 팔 브리지):** `/excavate_ember` Action 서버는 **PC B의 `excavate_ember_server`(`ember_mission/excavate_ember_server_node.py`)** 가 제공합니다. 서버가 굴착 FSM(20Hz)을 구동하며 본체 후진 견인은 `/cmd_vel`로, 팔·갈퀴 동작은 `/excavate/arm_command`로 PC A의 Isaac Sim 팔 브리지(`isaac_sim/spot_arm_excavate_bridge.py`)에 지시하고, `/excavate/arm_status`·`/odom`·`/spot/back/depth`로 안전 조건을 감시합니다. (1.4절 참조)
+- **리치 판정:** 서버는 `base_link` 기준 목표점의 전방 거리 `0.65 ~ 0.95 m`, 횡방향 `|y| ≤ 0.35 m`를 벗어나면 `OUT_OF_REACH`로 거절합니다. (`APPROACH` 권장 정지 거리 `0.70 ~ 0.85 m`에 허용 여유를 둔 값, `excavate_ember.yaml`의 `reach_min_m`·`reach_max_m`·`lateral_max_m`)
 
 - **기구 및 동작 규약 (Spot Arm 볼트 체결형 갈퀴 · 본체 후진 견인 굴착):**
   - `APPROACH` 완료 시 로봇은 의심 열원 정면 **`0.70 ~ 0.85 m`** 거리(Spot Arm 갈퀴 유효 리치)에 정지하며, 주행 중 팔은 `Stow` 잠금 상태를 유지합니다.
@@ -149,6 +154,38 @@ string phase                        # "POSITIONING" | "DIGGING" | "RETRACTING"
 float32 progress                    # 0.0 ~ 1.0
 ```
 
+### 1.4 [2차] 굴착 팔 브리지 토픽: `/excavate/arm_command` & `/excavate/arm_status`
+
+`excavate_ember_server`(PC B) ↔ Isaac Sim 팔 브리지(PC A) 간 내부 제어 채널입니다. 두 토픽 모두 `std_msgs/msg/String`(JSON), `RELIABLE`, depth 10.
+
+- **`/excavate/arm_command`** (B → A, FSM 상태 전이 시 1회 발행)
+
+| `cmd` | 추가 필드 | 의미 |
+| :--- | :--- | :--- |
+| `"POSITION"` | `target_base_xyz: [x, y, z]` (m), `dig_depth_m: float` | 정지 상태에서 팔을 내려 갈퀴를 목표점에 접지·고정 |
+| `"HOLD"` | — | 갈퀴 접지 자세 유지 (본체 후진 견인 중) |
+| `"RETRACT"` | — | 갈퀴를 들어 올려 `Stow` 자세로 복귀 |
+| `"EXPOSE"` | `target_map_xyz: [x, y, z]` (m), `dig_depth_m: float` | 견인 거리 도달 시 목표 지점 `soil_cover` 제거 → 하부 `exposed_ember` 노출 |
+
+  - *(좌표계 예외)* `target_base_xyz`는 팔 IK 입력을 위한 **`base_link` 기준**(x 전방, y 좌측, z 상방, m) 좌표로, 0.2절·AGENTS.md "모든 좌표는 `map`" 규약의 유일한 예외입니다. `target_map_xyz`는 `map` 좌표입니다.
+
+```json
+{ "cmd": "POSITION", "target_base_xyz": [0.80, 0.00, -0.45], "dig_depth_m": 0.05 }
+```
+
+- **`/excavate/arm_status`** (A → B, 20Hz)
+
+| 키 | 타입 | 필수 | 설명 |
+| :--- | :--- | :---: | :--- |
+| `state` | `string` | O | `"STOWED"` \| `"POSITIONING"` \| `"PLANTED"` \| `"RETRACTING"` \| `"OBSTRUCTED"` |
+| `max_joint_error_rad` | `float` | O | 팔 관절 추종 오차 최대값 (rad). 서버는 `arm_error_rad_limit`(기본 `0.25`) 초과 시 `OBSTRUCTION` 중단 |
+| `contact` | `bool` | X | 갈퀴 지면 접촉 여부 (`state == "PLANTED"`) |
+| `force_z_n`, `force_x_n` | `float` | X | 갈퀴 접촉력 수직·견인 방향 성분 (N) |
+| `terrain_z_m`, `rake_tip_z_m` | `float` | X | 목표점 지면 높이 및 갈퀴 끝단 높이 (`map`, m) |
+| `force_control_active` | `bool` | X | 접촉 센서 기반 힘 제어 사용 여부 |
+
+  - 서버는 `state`·`max_joint_error_rad`만 필수로 사용하며, 선택 필드는 디버깅·튜닝용입니다. `state == "OBSTRUCTED"` 수신 시 즉시 후진 정지 후 `RETRACT`를 지시합니다.
+
 ---
 
 ## 2. GPU PC B 내부 노드 간 통신 — Fast DDS (로컬)
@@ -163,13 +200,14 @@ float32 progress                    # 0.0 ~ 1.0
 | 1차 | 탐지 열원 3D 좌표·온도·스냅샷 경로 | `detector` → `mission`, `bridge` | Topic | `/ember/detected` | `std_msgs/msg/String` (JSON) | `RELIABLE` |
 | 1차 | 미션 제어 + 웨이포인트 통합 명령 | `bridge` → `mission` | Topic | `/mission/command` | `std_msgs/msg/String` (JSON) | `RELIABLE` |
 | 1차 | 현재 미션 FSM 상태 + 종료 사유 | `mission` → `bridge`, `detector` | Topic | `/mission/state` | `std_msgs/msg/String` (JSON) | `RELIABLE` + `TRANSIENT_LOCAL` |
-| 1차 | 다중 웨이포인트 자율주행 실행 | `mission` ↔ `depth_avoid_nav` *(2차: Nav2)* | Action | `/follow_waypoints` | `nav2_msgs/action/FollowWaypoints` | Action Default |
-| 2차 | 의심 지점 전면 정밀 접근 | `mission` ↔ Nav2 | Action | `/navigate_to_pose` | `nav2_msgs/action/NavigateToPose` | Action Default |
+| 1차 | 다중 웨이포인트 자율주행 실행 | `mission` ↔ `depth_avoid_nav` | Action | `/follow_waypoints` | `nav2_msgs/action/FollowWaypoints` | Action Default |
+| 2차 | 의심 지점 전면 정밀 접근 | `mission` ↔ `depth_avoid_nav` | Action | `/navigate_to_pose` | `nav2_msgs/action/NavigateToPose` | Action Default |
+| 2차 | 지중 잔불 토양 굴착 요청·피드백·완료 | `mission` ↔ `excavate_ember_server` | Action | `/excavate_ember` | `ember_interfaces/action/ExcavateEmber` | Action Default (`RELIABLE`) |
 | 2차 | 굴착 전/후 스냅샷 촬영 및 2차 재검증 | `mission` ↔ `detector` | Service | `/vision/capture_verify` | `ember_interfaces/srv/CaptureVerify` | Service Default |
 | 2차 | 탐지 알고리즘 런타임 전환 요청 | `bridge` → `detector` | Topic | `/vision/set_algorithm` | `std_msgs/msg/String` (JSON) | `RELIABLE` |
 | 2차 | 탐지 알고리즘 전환 완료 피드백 | `detector` → `bridge` | Topic | `/vision/algorithm_status` | `std_msgs/msg/String` (JSON) | `RELIABLE` + `TRANSIENT_LOCAL` |
 
-*(참고: 1차 MVP는 Nav2 대신 사방 Depth 기반 국소 회피 노드(`depth_avoid_nav_node`)가 `/follow_waypoints` 액션 서버와 `/cmd_vel`을 직접 제공합니다. 2차에서 Nav2를 도입할 경우 Global Costmap `rolling_window: true` 또는 `map_server` `/map`을 추가하며 상위 액션 계약은 동일하게 유지합니다.)*
+*(참고: 1·2차 모두 Nav2 대신 사방 Depth 기반 국소 회피 노드(`depth_avoid_nav_node`)가 `/follow_waypoints`·`/navigate_to_pose` 액션 서버와 `/cmd_vel`을 직접 제공합니다. `/navigate_to_pose`는 Coarse 회피 주행 후 Fine 3자유도 정밀 정렬(위치 `±0.08 m`, 방향 `±5°`)로 동작하며, 접근 포즈(의심 지점 정면 `approach_standoff_m`, 기본 `0.80 m`)는 `mission_manager`가 계산해 Goal로 전달합니다. 추후 Nav2로 교체하더라도 Global Costmap `rolling_window: true` 또는 `map_server` `/map`을 추가하며 상위 액션 계약은 동일하게 유지합니다.)*
 
 ### 2.2 가상 열화상 및 온도 산출 규약 (`thermal_sim_node` → `hotspot_detector_node`)
 
@@ -771,6 +809,8 @@ export type ClientWsMessage =
   - `/camera/rgb`(`rgb8`), `/camera/depth`(`32FC1`, m), `/camera/semantic`(`32SC1`), `/camera/camera_info` 모두 `frame_id: "camera_optical_frame"`, `640×480 @ 10~15Hz`, `BEST_EFFORT` 확인
   - `/camera/semantic_labels` JSON 발행 및 `"exposed_ember"` 라벨 포함 확인
   - `topview_map.png` + `origin_x`, `origin_y`, `resolution` 메타값 D에게 전달
+  - *(2차)* 팔 브리지가 `/excavate/arm_command` 구독·`/excavate/arm_status` 20Hz 발행(1.4절) 및 `EXPOSE` 시 `soil_cover` 제거 확인
+  - *(2차)* 2차 맵 `/camera/semantic_labels`에 `"buried_ember_zone"`, `"soil_cover"` 라벨 포함 확인
 - **[B] 비전 (`ember_vision/`):**
   - `/camera/thermal_fake`를 `RELIABLE` + `bgr8`로 발행하고 `web_video_server`에서 `/camera/rgb`와 함께 정상 송출 확인
   - `/mission/state` 구독해 신규 `mission_id` 진입 시 중복 제거 캐시 초기화 확인
@@ -778,6 +818,17 @@ export type ClientWsMessage =
 - **[C] 주행·미션 (`ember_navigation/`, `ember_mission/`):**
   - `static_transform_publisher`로 `0 0 0 0 0 0 map odom` 발행 및 전 노드 `use_sim_time:=true` 적용 확인
   - `/mission/command` (`START`/`STOP`) 수신 → `/follow_waypoints` 실행 → 완료/취소/실패 시 `/mission/state`에 `reason` 포함해 `IDLE` 발행 확인
+  - *(2차)* `/navigate_to_pose` 정밀 접근 → `/excavate_ember` 1·2차 굴착 → `/vision/capture_verify` 재검증 FSM 1사이클 확인 (`use_mock_verify:=true`로 비전 없이 선행 검증 가능, 실제 `ember_vision`과 동시 기동 시 `false`)
+  - *(2차)* 굴착 중 `/cmd_vel` 단일 발행자 규약(1.2절) 준수 확인
 - **[D] 웹·브리지 (`ember_bridge/`, `web/`):**
   - `mock_bridge.py`로 `/ws/ros` + `POST /api/embers`를 시뮬레이션해 PC A/B 없이 웹 대시보드 E2E 선행 검증
   - 모든 REST/WS 좌표를 World(m)로 처리하고 `GET /api/map` 메타로 픽셀 변환 일치 확인
+
+---
+
+## 9. 변경 이력
+
+| 버전 | 날짜 | 변경 내용 | 호환성 |
+| :--- | :--- | :--- | :--- |
+| v1.0 | 2026-12-10 | 최초 동결 | — |
+| v1.1 | 2026-12-15 | 2차 통합 동기화: ① `/excavate_ember` 서버를 PC B `excavate_ember_server`로 명시(이름·타입 불변) ② `/excavate/arm_command`·`/excavate/arm_status` 토픽 신설(1.4절) ③ `/navigate_to_pose` 서버를 `depth_avoid_nav`로 명시 ④ `/cmd_vel` 단일 발행자 규약 추가 ⑤ 체크리스트 2차 항목 추가 | 하위 호환 (기존 이름·필드 변경 없음) |
