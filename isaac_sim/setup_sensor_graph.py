@@ -1,5 +1,6 @@
 """로봇(ROBOT="spot": /World/Spot 몸체 | "temp": 임시 base_link Xform)에 전면 카메라를 달고 OmniGraph ROS 2 센서 발행 구성. Script Editor 실행 (launch_isaac.sh로 띄운 Isaac).
-ROBOT="spot" 순서: spot_goto.py 실행("Spot 배치 완료") → 이 스크립트 → Play. Spot 이동은 spot_goto.py(Shift+클릭·goto)가 담당.
+ROBOT="spot" 순서: Spot 생성 스크립트 → 이 스크립트 → Play. 2차 통합: spot_arm_excavate_bridge.py(/cmd_vel RL 보행) | 1차·단독: spot_goto.py(Shift+클릭·goto).
+  /odom·/tf 포즈는 builtins 핸들(_fire_digger_arm_bridge → _spot_goto → _spot_test 순)에서 읽음.
 발행(INTERFACE_SPEC 1.1/1.2): /camera/rgb·depth·semantic·camera_info (640×480, Sensor Data QoS, frame_id camera_optical_frame),
   /camera/semantic_labels(≈1Hz, RELIABLE+TRANSIENT_LOCAL: 별도 helper CamSemLabels, 보조 이미지 토픽 SEM_LABELS_AUX_TOPIC 함께 발행, 미사용), /tf(odom→base_link, Raw: 포즈 직접 입력), /tf_static(base_link→camera_link→camera_optical_frame, Raw), /clock,
   /odom(nav_msgs/Odometry, GT, BEST_EFFORT, ODOM_STEP 게이트: 몸체 포즈 차분으로 속도 계산 → ROS2PublishOdometry 입력). /odom·/tf(odom→base_link)는 포즈를 읽은 프레임에만 발행(PoseValid).
@@ -22,7 +23,7 @@ from pxr import Gf, Usd, UsdGeom
 ROBOT = "spot"                                 # "spot": spot_goto.py / spot_drive_test.py 의 Spot 몸체 | "temp": 임시 Xform 로봇
 ODOM_PATH = "/World/odom"                      # 월드 원점 = odom (= map, 명세 0.2)
 BASE_PATH = "/World/base_link"                 # ROBOT="temp" 임시 로봇 prim
-SPOT_PATH = "/World/Spot"                      # spot_goto.py · spot_drive_test.py 와 동일
+SPOT_PATH = "/World/Spot"                      # spot_arm_excavate_bridge.py · spot_goto.py · spot_drive_test.py 와 동일
 SPOT_BODY_NAME = "body"                        # Spot 몸통 링크 prim 이름 (= base_link 프레임, 몸통 중심)
 GRAPH_PATH = "/World/ROS_SensorGraph"
 EMBER_ROOT = "/World/Embers"
@@ -76,8 +77,8 @@ def _build_robot(stage):
     if ROBOT == "spot":
         body = _find_spot_body(stage)
         if body is None:
-            print(f"[sensor_graph] 중단: {SPOT_PATH} 아래 '{SPOT_BODY_NAME}' prim 없음 → spot_goto.py 를 먼저 실행"
-                  f"(\"Spot 배치 완료\" 확인)한 뒤 다시 실행하세요.")
+            print(f"[sensor_graph] 중단: {SPOT_PATH} 아래 '{SPOT_BODY_NAME}' prim 없음 → spot_arm_excavate_bridge.py"
+                  f"(2차) 또는 spot_goto.py(1차)를 먼저 실행한 뒤 다시 실행하세요.")
             return None
         base_path, offset = str(body.GetPath()), SPOT_CAM_OFFSET_M
     else:
@@ -336,8 +337,9 @@ def _start_cmd_vel(stage, mode):
 
 # ───────── /odom 입력 갱신 (GT 포즈 + 포즈 차분 속도) ─────────
 def _spot_pose():
-    """spot_goto / spot_drive_test 의 Spot 몸체 월드 포즈 (물리 값). odom = 월드 원점이므로 그대로 odom 기준."""
-    for name in ("_fire_digger_spot_goto", "_fire_digger_spot_test"):
+    """spot_arm_excavate_bridge / spot_goto / spot_drive_test 의 Spot 몸체 월드 포즈 (물리 값). odom = 월드 원점이므로 그대로 odom 기준.
+    2차 통합은 spot_arm_excavate_bridge.py(PUBLISH_ODOM=False)가 Spot 을 만들므로 이 핸들을 먼저 찾는다."""
+    for name in ("_fire_digger_arm_bridge", "_fire_digger_spot_goto", "_fire_digger_spot_test"):
         g = getattr(builtins, name, None)
         if g is None or not getattr(g, "ready", False) or getattr(g, "spot", None) is None:
             continue
@@ -427,15 +429,15 @@ def main():
         return
     base_path, camera_path, cam_offset = built
     _build_graph(camera_path, cam_offset)
-    mode = CONTROL_MODE if ROBOT == "temp" else "none"   # Spot 은 spot_goto.py 가 움직임 (/cmd_vel 미사용)
+    mode = CONTROL_MODE if ROBOT == "temp" else "none"   # Spot 은 arm_bridge(/cmd_vel)·spot_goto.py 가 움직임 (이 스크립트는 /cmd_vel 미구독)
     _start_patrol(stage, mode)
     _start_cmd_vel(stage, mode)
     _start_odom(stage, base_path)
     print(f"[sensor_graph] 완료: ROBOT={ROBOT}, base_link={base_path}, 카메라 {camera_path} (offset {cam_offset}), "
           f"FRAME_SKIP={FRAME_SKIP}, CONTROL_MODE={mode}. Play(▶) 시 발행 시작")
     if ROBOT == "spot":
-        print("[sensor_graph] Spot 이동: 뷰포트 Shift+왼쪽 클릭 또는 builtins._fire_digger_spot_goto.goto(x, y). "
-              "spot_goto.py 를 다시 실행하면 카메라가 지워지므로 이 스크립트도 다시 실행하세요.")
+        print("[sensor_graph] Spot 이동: 2차는 PC B /cmd_vel(spot_arm_excavate_bridge), 1차는 뷰포트 Shift+왼쪽 클릭 또는 "
+              "builtins._fire_digger_spot_goto.goto(x, y). Spot 생성 스크립트를 다시 실행하면 카메라가 지워지므로 이 스크립트도 다시 실행하세요.")
 
 
 main()

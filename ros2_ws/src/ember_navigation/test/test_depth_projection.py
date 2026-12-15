@@ -108,3 +108,69 @@ def test_remove_self_points():
     pts = np.array([[0.3, 0.1, 0.0], [0.9, 0.0, 0.0], [0.0, 0.5, 0.0]])
     out = remove_self_points(pts, 0.55, 0.25, 0.1)
     np.testing.assert_allclose(out, pts[1:])
+
+
+# ---------------------------------------------------------------- 지형 높이맵 지면 기준 (2차 경사 지형)
+from ember_navigation.depth_projection import (  # noqa: E402
+    TerrainHeightMap, find_terrain_file, ground_heights_for_points,
+)
+
+
+def _slope_map(slope=0.3, offset=1.0):
+    """z = offset + slope * x 경사 평면, 0.1 m 격자 (-5 ~ 5 m)."""
+    xs = np.arange(-5.0, 5.0 + 1e-9, 0.1)
+    heights = np.tile(offset + slope * xs, (xs.size, 1))   # H[iy, ix]
+    return TerrainHeightMap(heights, origin_x=-5.0, origin_y=-5.0, resolution=0.1)
+
+
+def test_heightmap_bilinear_and_outside_nan():
+    tm = _slope_map()
+    z = tm.height_at(np.array([0.0, 1.25, -5.0, 5.0, 6.0]), np.array([0.0, 0.33, 0.0, 0.0, 0.0]))
+    assert np.allclose(z[:4], [1.0, 1.375, -0.5, 2.5])
+    assert math.isnan(z[4])
+
+
+def test_heightmap_ground_removes_sloped_ground_keeps_obstacle():
+    """경사(16.7°) 지면 점은 전부 제거, 지면 위 0.3 m 돌 점은 남는다. 고정 ground_z=0 은 둘 다 틀린다."""
+    tm = _slope_map(slope=0.3, offset=1.0)
+    xs = np.linspace(-3.0, 3.0, 25)
+    ground_pts = np.stack([xs, np.zeros_like(xs), 1.0 + 0.3 * xs], axis=1)
+    rock = np.array([[2.0, 0.5, 1.0 + 0.3 * 2.0 + 0.3]])
+    pts = np.vstack([ground_pts, rock])
+
+    g = ground_heights_for_points(pts, 'heightmap', 0.0, robot_ground_z=1.0, terrain=tm)
+    kept = filter_obstacle_height(pts, g, 0.1, 1.5)
+    assert kept.shape[0] == 1 and np.allclose(kept[0], rock[0])
+
+    old = filter_obstacle_height(pts, 0.0, 0.1, 1.5)   # 수정 전 방식: 지면 일부를 장애물로 오인
+    assert old.shape[0] > 1
+
+
+def test_heightmap_falls_back_to_robot_ground_outside_map():
+    tm = _slope_map()
+    pts = np.array([[20.0, 0.0, 3.05], [20.0, 0.0, 3.4]])   # 맵 밖
+    g = ground_heights_for_points(pts, 'heightmap', 0.0, robot_ground_z=3.0, terrain=tm)
+    assert np.allclose(g, 3.0)
+    kept = filter_obstacle_height(pts, g, 0.1, 1.5)
+    assert kept.shape[0] == 1 and kept[0, 2] == 3.4
+
+
+def test_ground_modes_fixed_and_robot():
+    pts = np.array([[1.0, 0.0, 0.2], [2.0, 0.0, 0.7]])
+    assert np.allclose(ground_heights_for_points(pts, 'fixed', 0.0, 9.9), 0.0)
+    assert np.allclose(ground_heights_for_points(pts, 'robot', 0.0, 0.5), 0.5)
+    # heightmap 모드인데 높이맵이 없으면 robot 기준
+    assert np.allclose(ground_heights_for_points(pts, 'heightmap', 0.0, 0.5, terrain=None), 0.5)
+
+
+def test_repo_terrain_file_loads():
+    """저장소 postfire 지형 높이맵이 있으면 로드·조회가 meta 와 일치하는지 확인."""
+    path = find_terrain_file()
+    if path is None:
+        import pytest
+        pytest.skip('isaac_sim/postfire_world_refined/terrain_height.npy 없음')
+    tm = TerrainHeightMap.load(path)
+    raw = np.load(path)
+    x = tm.origin_x + 37 * tm.resolution
+    y = tm.origin_y + 112 * tm.resolution
+    assert np.isclose(tm.height_at(x, y), raw[112, 37])

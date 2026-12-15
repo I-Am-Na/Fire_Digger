@@ -68,7 +68,9 @@ depth_avoid_nav_node:
     max_depth: 15.0                  # = 히스토그램 max_range
     obstacle_min_height: 0.1         # 지면 기준 장애물 높이 범위 (m)
     obstacle_max_height: 1.5
-    ground_z: 0.0                    # odom 좌표계 지면 높이
+    ground_z: 0.0                    # ground_reference=fixed 일 때만 쓰는 odom 좌표계 지면 높이
+    ground_reference: heightmap      # fixed: ground_z 고정(평지) | robot: odom z - base_height | heightmap: 지형 높이맵(맵 밖은 robot)
+    terrain_height_file: ""          # 비우면 저장소 isaac_sim/postfire_world_refined/terrain_height.npy 자동 탐색 (맵 교체 시 경로 지정)
     height_reference: odom           # odom: /odom z 사용 | fixed: base_height 고정
     base_height: 0.5
     self_filter_margin: 0.1          # 몸체(다리) 자기 인식 제거 여유

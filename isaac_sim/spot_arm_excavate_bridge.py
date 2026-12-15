@@ -3,7 +3,8 @@
       /excavate/arm_command 로 받은 목표점(base_link)과 실제 지형 높이(PhysX 레이캐스트 → 높이맵 폴백)를 기준으로
       갈퀴를 접지·순응 견인·복귀시킨다. 고정 테스트 지점·평면(z=0) 가정 없이 탐지된 임의 위치에서 동작한다.
 연동: ember_mission/excavate_ember_server_node.py (/excavate/arm_{command,status}, /cmd_vel), INTERFACE_SPEC 1.4절.
-실행: launch_isaac.sh → postfire 월드 로드(create_postfire_world.py) → 이 스크립트 → setup_sensor_graph.py(ROBOT="spot") → Play(▶).
+실행: launch_isaac.sh → postfire 월드 로드(create_postfire_world.py) → 이 스크립트 → setup_sensor_graph.py(ROBOT="spot", /odom·/tf)
+      → spot_avoid_sensors.py(/spot/<name>/depth) → Play(▶). spot_goto.py 는 실행하지 않음(/World/Spot 재생성 충돌).
 """
 
 from __future__ import annotations

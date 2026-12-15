@@ -1,11 +1,14 @@
 """
 Depth 이미지 → 3D 장애물 점 변환 모듈 (ROS 비의존, numpy 전용).
 카메라 intrinsics(CameraInfo)와 장착 자세(xyz, rpy)로 픽셀을 base_link → odom 좌표로 투영하고 바닥·자기 몸체를 제거한다.
+바닥 기준은 fixed(평지) | robot(odom z - base_height) | heightmap(isaac_sim terrain_height.npy, 경사 지형) 중 선택한다.
 depth_avoid_nav_node, fake_sim_node, 단위 테스트에서 공용으로 사용한다.
 """
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import numpy as np
 
@@ -122,13 +125,97 @@ def base_to_world(points_base: np.ndarray, rot_world_base: np.ndarray,
     return points_base @ rot_world_base.T + pos_world_base
 
 
-def filter_obstacle_height(points_world: np.ndarray, ground_z: float,
+def filter_obstacle_height(points_world: np.ndarray, ground_z,
                            min_height: float, max_height: float) -> np.ndarray:
-    """지면 기준 높이 [min_height, max_height] 사이 점만 장애물로 남긴다 (바닥·하늘 제거)."""
+    """지면 기준 높이 [min_height, max_height] 사이 점만 장애물로 남긴다 (바닥·하늘 제거).
+
+    ground_z: 스칼라(평지) 또는 점마다의 지면 높이 배열 (N,) — 경사 지형은 ground_heights_for_points() 결과를 넣는다.
+    """
     if points_world.size == 0:
         return points_world
     h = points_world[:, 2] - ground_z
     return points_world[(h >= min_height) & (h <= max_height)]
+
+
+# ---------------------------------------------------------------- 지형 높이맵 (경사 지형 지면 기준)
+GROUND_REFERENCES = ('fixed', 'robot', 'heightmap')
+TERRAIN_REL_PATH = Path('isaac_sim') / 'postfire_world_refined' / 'terrain_height.npy'
+
+
+class TerrainHeightMap:
+    """map 좌표 격자 지형 높이 H[iy, ix] (x = origin_x + ix*res, y = origin_y + iy*res) 쌍선형 보간 조회.
+
+    isaac_sim/create_postfire_world.py 가 만든 terrain_height.npy + terrain_meta.json 형식.
+    """
+
+    def __init__(self, heights: np.ndarray, origin_x: float, origin_y: float, resolution: float):
+        h = np.asarray(heights, dtype=np.float64)
+        if h.ndim != 2 or h.shape[0] < 2 or h.shape[1] < 2:
+            raise ValueError(f'heightmap must be 2D (>=2x2), got shape {h.shape}')
+        if resolution <= 0.0:
+            raise ValueError(f'resolution must be > 0, got {resolution}')
+        self.heights = h
+        self.origin_x = float(origin_x)
+        self.origin_y = float(origin_y)
+        self.resolution = float(resolution)
+
+    @classmethod
+    def load(cls, npy_path, meta_path=None) -> 'TerrainHeightMap':
+        """npy + meta(json, 기본: 같은 폴더 terrain_meta.json) 로드."""
+        npy_path = Path(npy_path)
+        meta_path = Path(meta_path) if meta_path else npy_path.with_name('terrain_meta.json')
+        meta = json.loads(meta_path.read_text())
+        return cls(np.load(npy_path), meta['origin_x'], meta['origin_y'], meta['resolution'])
+
+    def height_at(self, x, y) -> np.ndarray:
+        """(x, y) 지면 높이 (m). 격자 범위 밖은 NaN."""
+        x = np.asarray(x, dtype=np.float64)
+        y = np.asarray(y, dtype=np.float64)
+        ny, nx = self.heights.shape
+        fx = (x - self.origin_x) / self.resolution
+        fy = (y - self.origin_y) / self.resolution
+        inside = (fx >= 0.0) & (fx <= nx - 1) & (fy >= 0.0) & (fy <= ny - 1)
+        ix = np.clip(np.floor(fx), 0, nx - 2).astype(np.int64)
+        iy = np.clip(np.floor(fy), 0, ny - 2).astype(np.int64)
+        tx = np.clip(fx - ix, 0.0, 1.0)
+        ty = np.clip(fy - iy, 0.0, 1.0)
+        h = self.heights
+        z = (h[iy, ix] * (1 - tx) * (1 - ty) + h[iy, ix + 1] * tx * (1 - ty)
+             + h[iy + 1, ix] * (1 - tx) * ty + h[iy + 1, ix + 1] * tx * ty)
+        return np.where(inside, z, np.nan)
+
+
+def ground_heights_for_points(points_world: np.ndarray, mode: str, fixed_ground_z: float,
+                              robot_ground_z: float,
+                              terrain: 'TerrainHeightMap | None' = None) -> np.ndarray:
+    """점마다의 지면 높이 (N,).
+
+    fixed    : 고정 ground_z (1차 평지·fake_sim)
+    robot    : 로봇 발밑 지면 = odom z - base_height (경사 변화 구간은 부정확)
+    heightmap: 지형 높이맵 조회, 맵 밖·높이맵 없음은 robot 으로 대체
+    """
+    n = points_world.shape[0]
+    if mode == 'fixed':
+        return np.full(n, float(fixed_ground_z))
+    if mode == 'heightmap' and terrain is not None and n > 0:
+        z = terrain.height_at(points_world[:, 0], points_world[:, 1])
+        return np.where(np.isfinite(z), z, float(robot_ground_z))
+    return np.full(n, float(robot_ground_z))
+
+
+def find_terrain_file(start=None) -> 'Path | None':
+    """저장소의 isaac_sim/postfire_world_refined/terrain_height.npy 탐색.
+
+    start(기본: 이 파일)부터 상위 폴더를 거슬러 올라가며 찾고(ros2_ws 가 저장소 안이면 install 경로에서도 찾음),
+    없으면 ~/Fire_Digger 를 확인한다.
+    """
+    here = Path(start) if start else Path(__file__).resolve()
+    for parent in [here, *here.parents]:
+        cand = parent / TERRAIN_REL_PATH
+        if cand.is_file():
+            return cand
+    cand = Path.home() / 'Fire_Digger' / TERRAIN_REL_PATH
+    return cand if cand.is_file() else None
 
 
 def voxel_downsample_xy(xy: np.ndarray, voxel: float) -> np.ndarray:

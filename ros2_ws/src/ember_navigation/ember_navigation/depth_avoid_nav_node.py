@@ -1,6 +1,7 @@
 """
 depth_avoid_nav_node: Nav2 없이 사방 depth 카메라만으로 나무를 피해 목표까지 가는 국소 회피 노드.
 구독: 카메라별 depth(32FC1)·camera_info, /odom, /goal_pose
+바닥 제거 기준: ground_reference = fixed | robot | heightmap(isaac_sim terrain_height.npy, 경사 지형 2차 통합 기본)
 발행: /cmd_vel (Goal 실행 중에만 주기 발행, 대기 시 전이 직후 정지 1회 — 굴착 서버와 단일 발행자 규약), /avoid/state, /avoid/polar, /avoid/heading
 액션 서버: /follow_waypoints (순찰), /navigate_to_pose (Coarse 회피 → Fine 3자유도 정밀 정렬).
 단일 스레드 executor로 실행하며, 웨이포인트·포즈 접근 진행은 15Hz 제어 루프가 처리한다.
@@ -35,7 +36,8 @@ from ember_navigation.avoid_planner import (
     ACTIVE_STATES, ARRIVED, FAILED, IDLE, AvoidPlanner, PlannerConfig, VelocityLimiter,
 )
 from ember_navigation.depth_projection import (
-    CameraModel, base_to_world, filter_obstacle_height, quaternion_to_matrix,
+    GROUND_REFERENCES, CameraModel, TerrainHeightMap, base_to_world, filter_obstacle_height,
+    find_terrain_file, ground_heights_for_points, quaternion_to_matrix,
     remove_self_points, voxel_downsample_xy, yaw_from_quaternion,
 )
 from ember_navigation.fine_align import (
@@ -96,6 +98,7 @@ class DepthAvoidNavNode(Node):
             vx_min=self.planner.cfg.vx_min, vx_max=self.planner.cfg.vx_max,
             vy_max=self.planner.cfg.vy_max, wz_max=self.planner.cfg.wz_max)
         self.memory = ObstacleMemory(p('memory_duration'))
+        self.ground_mode, self.terrain = self._load_ground_reference()
 
         # ---- 런타임 상태
         self._odom = None            # (pos(3), rot(3x3), yaw)
@@ -221,8 +224,10 @@ class DepthAvoidNavNode(Node):
         d('max_depth', 15.0)
         d('obstacle_min_height', 0.1)
         d('obstacle_max_height', 1.5)
-        d('ground_z', 0.0)
+        d('ground_z', 0.0)              # ground_reference='fixed' 일 때의 지면 높이
         d('height_reference', 'odom')   # 'odom': odom z 사용 | 'fixed': base_height 고정값 사용
+        d('ground_reference', 'fixed')  # 'fixed' | 'robot'(odom z - base_height) | 'heightmap'(지형 높이맵)
+        d('terrain_height_file', '')    # heightmap 모드 .npy 경로. 비우면 저장소 isaac_sim/postfire_world_refined 자동 탐색
         d('base_height', 0.5)
         d('self_filter_margin', 0.1)
         d('memory_duration', 1.5)
@@ -244,6 +249,31 @@ class DepthAvoidNavNode(Node):
 
     def _p(self, name: str):
         return self.get_parameter(name).value
+
+    def _load_ground_reference(self) -> tuple[str, TerrainHeightMap | None]:
+        """ground_reference 파라미터 해석. heightmap 로드 실패 시 robot 기준으로 대체 (높이맵 없이도 실행 가능)."""
+        mode = str(self._p('ground_reference')).strip().lower()
+        if mode not in GROUND_REFERENCES:
+            self.get_logger().warn(f'ground_reference "{mode}" 알 수 없음 → robot 사용 ({GROUND_REFERENCES})')
+            mode = 'robot'
+        if mode != 'heightmap':
+            self.get_logger().info(f'ground reference: {mode}')
+            return mode, None
+        path = str(self._p('terrain_height_file')).strip()
+        found = path or find_terrain_file()
+        if not found:
+            self.get_logger().warn('terrain_height.npy 를 찾지 못함 → robot 기준(odom z - base_height)으로 대체')
+            return 'robot', None
+        try:
+            terrain = TerrainHeightMap.load(found)
+        except (OSError, ValueError, KeyError) as exc:
+            self.get_logger().warn(f'heightmap 로드 실패({found}): {exc} → robot 기준으로 대체')
+            return 'robot', None
+        ny, nx = terrain.heights.shape
+        self.get_logger().info(
+            f'ground reference: heightmap {found} ({nx}x{ny}, res={terrain.resolution} m, '
+            f'origin=({terrain.origin_x}, {terrain.origin_y})); 맵 밖은 robot 기준')
+        return 'heightmap', terrain
 
     def _planner_config(self) -> PlannerConfig:
         kwargs = {f.name: self._p(f.name) for f in fields(PlannerConfig) if f.name != 'max_range'}
@@ -305,7 +335,10 @@ class DepthAvoidNavNode(Node):
         if self._p('height_reference') == 'fixed':
             pos = np.array([pos[0], pos[1], self._p('ground_z') + self._p('base_height')])
         world = base_to_world(pts, rot, pos)
-        world = filter_obstacle_height(world, self._p('ground_z'),
+        ground = ground_heights_for_points(
+            world, self.ground_mode, self._p('ground_z'),
+            robot_ground_z=float(pos[2]) - self._p('base_height'), terrain=self.terrain)
+        world = filter_obstacle_height(world, ground,
                                        self._p('obstacle_min_height'),
                                        self._p('obstacle_max_height'))
         xy = voxel_downsample_xy(world[:, :2], self._p('voxel_size'))
