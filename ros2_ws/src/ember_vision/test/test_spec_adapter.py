@@ -245,3 +245,66 @@ def test_capture_verify_two_stage_dig_preserves_before_snapshots():
         thermal_path='',
     )
     assert (ok_bad, ver_bad, pay_bad) == (False, False, None)
+
+
+def test_capture_verify_rejects_stale_frame_and_frame_max():
+    """동일/오래된 프레임 재사용 및 frame_max 폴백 확정을 차단하는지 검증."""
+    core = SpecAdapterCore(default_stage='suspect', expose_confirm_temp_c=180.0)
+    core.on_mission_state({'mission_id': 'm_202', 'state': 'APPROACH'})
+
+    # frame_max는 BEFORE/AFTER 모두 거부
+    ok_fm, ver_fm, _, pay_fm = core.handle_capture_verify(
+        mode='AFTER_EXCAVATE',
+        mission_id='m_202',
+        suspect_xyz=(2.0, 0.0, 0.0),
+        max_temp_c=310.0,
+        peak_dt_k=290.0,
+        rgb_path='/tmp/a_rgb.jpg',
+        thermal_path='/tmp/a_th.jpg',
+        frame_stamp=10.0,
+        measurement_method='frame_max',
+    )
+    assert (ok_fm, ver_fm, pay_fm) == (False, False, None)
+
+    # BEFORE 저장 (frame_stamp=100.0)
+    ok_b, _, _, _ = core.handle_capture_verify(
+        mode='BEFORE_EXCAVATE',
+        mission_id='m_202',
+        suspect_xyz=(2.0, 0.0, 0.0),
+        max_temp_c=70.0,
+        peak_dt_k=50.0,
+        rgb_path='/tmp/b_rgb.jpg',
+        thermal_path='/tmp/b_th.jpg',
+        frame_stamp=100.0,
+        measurement_method='projected',
+    )
+    assert ok_b is True
+
+    # AFTER에 동일 타임스탬프(100.0) → stale 거부
+    ok_stale, ver_stale, msg_stale, pay_stale = core.handle_capture_verify(
+        mode='AFTER_EXCAVATE',
+        mission_id='m_202',
+        suspect_xyz=(2.0, 0.0, 0.0),
+        max_temp_c=70.0,
+        peak_dt_k=50.0,
+        rgb_path='/tmp/a_rgb.jpg',
+        thermal_path='/tmp/a_th.jpg',
+        frame_stamp=100.0,
+        measurement_method='projected',
+    )
+    assert (ok_stale, ver_stale, pay_stale) == (False, False, None)
+    assert 'Stale' in msg_stale
+
+    # 새 프레임(105.0) 도착 시 정상 확정 허용
+    ok_new, ver_new, _, pay_new = core.handle_capture_verify(
+        mode='AFTER_EXCAVATE',
+        mission_id='m_202',
+        suspect_xyz=(2.0, 0.0, 0.0),
+        max_temp_c=290.0,
+        peak_dt_k=270.0,
+        rgb_path='/tmp/a2_rgb.jpg',
+        thermal_path='/tmp/a2_th.jpg',
+        frame_stamp=105.0,
+        measurement_method='projected',
+    )
+    assert ok_new is True and ver_new is True and pay_new is not None

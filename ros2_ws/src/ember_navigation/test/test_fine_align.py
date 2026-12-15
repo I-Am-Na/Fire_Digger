@@ -92,3 +92,52 @@ def test_fine_align_stops_on_obstacle_and_timeout():
     res_to = step_fine_align(3.70, 2.00, 0.0, 4.20, 2.00, 0.0, hist, grid, extent, cfg, 5.1)
     assert res_to.done is True and res_to.success is False
     assert 'timeout' in res_to.reason
+
+
+def test_fine_align_blocks_rotation_collision():
+    """장애물 (0.40, 0.42) 근처에서 CCW 회전 시 몸체 충돌을 사전에 차단하는지 검증."""
+    grid, extent, hist = _open_env()
+    cfg = FineAlignConfig(rotate_first_angle=math.radians(25.0))
+
+    obs_angle = math.atan2(0.42, 0.40)
+    obs_dist = math.hypot(0.40, 0.42)
+    obs_bin = int(np.argmin(np.abs(grid.centers - obs_angle)))
+    blocked = hist.copy()
+    blocked[obs_bin] = obs_dist
+
+    # 1) 회전 우선 분기 (+60° 회전)
+    res_rot = step_fine_align(0.0, 0.0, 0.0, 0.0, 0.0, math.radians(60.0), blocked, grid, extent, cfg, 0.2)
+    assert res_rot.done is True and res_rot.success is False
+    assert 'rotation' in res_rot.reason
+
+    # 2) 위치 수렴 후 소각도(+24°) yaw 정렬 분기
+    res_small = step_fine_align(0.0, 0.0, 0.0, 0.0, 0.0, math.radians(24.0), blocked, grid, extent, cfg, 0.2)
+    assert res_small.done is True and res_small.success is False
+    assert 'rotation' in res_small.reason
+
+
+def test_fine_align_blocks_lateral_body_sweep_but_allows_clear_strafe():
+    """횡이동 경로(0,0)->(0,0.6)에서 몸체 폭에 걸리는 대각선 장애물 (0.40,0.42)을 차단하고, 밖은 허용."""
+    grid, extent, hist = _open_env()
+    cfg = FineAlignConfig()
+
+    # 몸체 반길이 0.55 안쪽의 대각선 장애물 (0.40, 0.42) → 횡이동 시 모서리 충돌
+    obs_angle = math.atan2(0.42, 0.40)
+    obs_dist = math.hypot(0.40, 0.42)
+    blocked = hist.copy()
+    blocked[int(np.argmin(np.abs(grid.centers - obs_angle)))] = obs_dist
+
+    assert can_direct_dock(0.0, 0.0, 0.0, 0.0, 0.60, blocked, grid, extent, cfg) is False
+    res_blk = step_fine_align(0.0, 0.0, 0.0, 0.0, 0.60, 0.0, blocked, grid, extent, cfg, 0.2)
+    assert res_blk.done is True and res_blk.success is False
+    assert 'translation' in res_blk.reason
+
+    # 몸체 반길이+여유(0.60m) 바깥의 장애물 (0.85, 0.42) → 횡이동 허용
+    clear_angle = math.atan2(0.42, 0.85)
+    clear_dist = math.hypot(0.85, 0.42)
+    clear_hist = hist.copy()
+    clear_hist[int(np.argmin(np.abs(grid.centers - clear_angle)))] = clear_dist
+
+    assert can_direct_dock(0.0, 0.0, 0.0, 0.0, 0.60, clear_hist, grid, extent, cfg) is True
+    res_ok = step_fine_align(0.0, 0.0, 0.0, 0.0, 0.60, 0.0, clear_hist, grid, extent, cfg, 0.2)
+    assert res_ok.done is False and res_ok.vy > 0.0

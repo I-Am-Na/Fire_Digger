@@ -1,6 +1,6 @@
 """NavigateToPose 정밀 접근용 3자유도(vx, vy, wz) Closed-Loop 정렬 모듈 (ROS 비의존).
-역할: 목표 (x, y, yaw)에 대해 근거리 직진 도킹 가능 여부 판정 및 base_link 기준 (ex, ey, eyaw)
-      비례 제어 + 장애물 안전 정지를 계산한다.
+역할: 목표 (x, y, yaw)에 대해 몸체 스윕 영역 기반 근거리 도킹 판정 및
+      base_link 기준 (ex, ey, eyaw) 비례 제어·병진/회전 충돌 안전 정지를 계산한다.
 연동: depth_avoid_nav_node.py (/navigate_to_pose), polar_histogram.py, pytest.
 """
 from __future__ import annotations
@@ -10,7 +10,7 @@ import math
 
 import numpy as np
 
-from ember_navigation.polar_histogram import PolarGrid, sector_min, wrap_angle
+from ember_navigation.polar_histogram import PolarGrid, wrap_angle
 
 
 @dataclass
@@ -27,7 +27,10 @@ class FineAlignConfig:
     max_vx: float = 0.25                        # 정밀 정렬 최대 전후 속도 (m/s)
     max_vy: float = 0.20                        # 정밀 정렬 최대 횡이동 속도 (m/s)
     max_wz: float = 0.50                        # 정밀 정렬 최대 회전 속도 (rad/s)
-    obstacle_stop_dist: float = 0.25            # 진행 방향 몸체 여유 거리 안전 정지 기준 (m)
+    obstacle_stop_dist: float = 0.25            # 진행 방향 최소 안전 여유 거리 (m)
+    half_length: float = 0.55                   # 로봇 몸체 반길이 (m)
+    half_width: float = 0.25                    # 로봇 몸체 반폭 (m)
+    body_margin: float = 0.05                   # 몸체 스윕 충돌 검사 추가 여유 (m)
     sector_half_width: float = math.radians(20.0)
     timeout_sec: float = 15.0                   # 정밀 정렬 타임아웃 (s)
 
@@ -50,6 +53,92 @@ def _clamp(val: float, limit: float) -> float:
     return max(-limit, min(limit, val))
 
 
+def _hist_obstacle_xy(hist: np.ndarray, grid: PolarGrid) -> tuple[np.ndarray, np.ndarray]:
+    """극좌표 히스토그램의 유효 장애물 칸을 base_link (ox, oy) 배열로 변환."""
+    if hist.size == 0:
+        return np.empty(0, dtype=float), np.empty(0, dtype=float)
+    # max_range(빈 칸)은 히스토그램 최댓값 또는 inf로 채워지므로, 유한하고 충분히 가까운 점만 추출
+    valid = np.isfinite(hist) & (hist > 1e-3) & (hist < 10.0)
+    if not np.any(valid):
+        return np.empty(0, dtype=float), np.empty(0, dtype=float)
+    r = hist[valid]
+    ang = grid.centers[valid]
+    return r * np.cos(ang), r * np.sin(ang)
+
+
+def _body_half_extents(extent: np.ndarray, grid: PolarGrid, cfg: FineAlignConfig) -> tuple[float, float]:
+    """extent 배열이 주어지면 전방/측면 반크기를 반영하고, 아니면 cfg 기본값을 사용."""
+    hl = cfg.half_length
+    hw = cfg.half_width
+    if extent is not None and extent.size == grid.centers.size and extent.size > 0:
+        front_idx = int(np.argmin(np.abs(grid.centers)))
+        side_idx = int(np.argmin(np.abs(np.abs(grid.centers) - math.pi / 2.0)))
+        if np.isfinite(extent[front_idx]) and extent[front_idx] > 0.05:
+            hl = float(extent[front_idx])
+        if np.isfinite(extent[side_idx]) and extent[side_idx] > 0.05:
+            hw = float(extent[side_idx])
+    return hl + cfg.body_margin, hw + cfg.body_margin
+
+
+def _translation_swept_blocked(
+    sx: float,
+    sy: float,
+    ox: np.ndarray,
+    oy: np.ndarray,
+    hl: float,
+    hw: float,
+) -> bool:
+    """로봇 중심이 (0,0) → (sx,sy)로 이동할 때 몸체 [-hl,hl]×[-hw,hw] 스윕 영역에 장애물이 있는지 검사."""
+    if ox.size == 0:
+        return False
+
+    def _slab_interval(p: np.ndarray, s: float, half: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        if abs(s) < 1e-9:
+            inside = np.abs(p) <= half
+            return np.zeros_like(p), np.ones_like(p), inside
+        t1 = (p - half) / s
+        t2 = (p + half) / s
+        t_lo = np.minimum(t1, t2)
+        t_hi = np.maximum(t1, t2)
+        ok = (t_hi >= 0.0) & (t_lo <= 1.0)
+        return np.maximum(0.0, t_lo), np.minimum(1.0, t_hi), ok
+
+    tx_lo, tx_hi, ok_x = _slab_interval(ox, sx, hl)
+    ty_lo, ty_hi, ok_y = _slab_interval(oy, sy, hw)
+    t_enter = np.maximum(tx_lo, ty_lo)
+    t_exit = np.minimum(tx_hi, ty_hi)
+    return bool(np.any(ok_x & ok_y & (t_enter <= t_exit)))
+
+
+def _rotation_swept_blocked(
+    delta_yaw: float,
+    ox: np.ndarray,
+    oy: np.ndarray,
+    hl: float,
+    hw: float,
+    step_rad: float = math.radians(3.0),
+) -> bool:
+    """제자리에서 0 → delta_yaw 회전 시 몸체 [-hl,hl]×[-hw,hw]가 장애물과 겹치는지 검사."""
+    if ox.size == 0 or abs(delta_yaw) < 1e-4:
+        return False
+    # 회전 외접원 반경 바깥의 점은 절대 닿지 않으므로 사전 필터링
+    max_r = math.hypot(hl, hw)
+    near = (ox * ox + oy * oy) <= (max_r * max_r)
+    if not np.any(near):
+        return False
+    nx = ox[near]
+    ny = oy[near]
+
+    n_steps = max(2, int(math.ceil(abs(delta_yaw) / step_rad)) + 1)
+    angles = np.linspace(0.0, delta_yaw, n_steps)
+    c = np.cos(angles)[:, None]
+    s = np.sin(angles)[:, None]
+    # 장애물 점을 회전한 로봇 프레임으로 역회전
+    rx = c * nx[None, :] + s * ny[None, :]
+    ry = -s * nx[None, :] + c * ny[None, :]
+    return bool(np.any((np.abs(rx) <= hl) & (np.abs(ry) <= hw)))
+
+
 def can_direct_dock(
     rx: float,
     ry: float,
@@ -61,7 +150,7 @@ def can_direct_dock(
     extent: np.ndarray,
     cfg: FineAlignConfig,
 ) -> bool:
-    """목표가 direct_dock_dist 이내이고 목표 방향에 장애물이 없으면 True."""
+    """목표가 direct_dock_dist 이내이고 목표까지의 몸체 스윕 경로에 장애물이 없으면 True."""
     dx = gx - rx
     dy = gy - ry
     dist = math.hypot(dx, dy)
@@ -69,10 +158,14 @@ def can_direct_dock(
         return False
     if dist <= cfg.pos_tolerance:
         return True
-    rel_angle = wrap_angle(math.atan2(dy, dx) - yaw)
-    clearance = sector_min(hist - extent, grid, rel_angle, cfg.sector_half_width)
-    required = max(cfg.obstacle_stop_dist, dist - 0.10)
-    return clearance >= required
+
+    c = math.cos(-yaw)
+    s = math.sin(-yaw)
+    ex = c * dx - s * dy
+    ey = s * dx + c * dy
+    ox, oy = _hist_obstacle_xy(hist, grid)
+    hl, hw = _body_half_extents(extent, grid, cfg)
+    return not _translation_swept_blocked(ex, ey, ox, oy, hl, hw)
 
 
 def step_fine_align(
@@ -116,7 +209,22 @@ def step_fine_align(
             yaw_err=eyaw,
         )
 
+    ox, oy = _hist_obstacle_xy(hist, grid)
+    hl, hw = _body_half_extents(extent, grid, cfg)
     wz = _clamp(cfg.kw * eyaw, cfg.max_wz)
+
+    # 회전이 필요한 경우(회전 우선 분기 및 위치 수렴 후 yaw 정렬 포함) 몸체 회전 스윕 충돌 검사
+    if abs(eyaw) > cfg.yaw_tolerance and _rotation_swept_blocked(eyaw, ox, oy, hl, hw):
+        return FineAlignResult(
+            vx=0.0,
+            vy=0.0,
+            wz=0.0,
+            done=True,
+            success=False,
+            reason=f'obstacle blocked during rotation (yaw_err={math.degrees(eyaw):.1f}deg)',
+            dist_err=dist,
+            yaw_err=eyaw,
+        )
 
     # 각도 오차가 크면 먼저 제자리 회전으로 방향 정렬
     if abs(eyaw) > cfg.rotate_first_angle:
@@ -133,18 +241,21 @@ def step_fine_align(
     vx = _clamp(cfg.kx * ex, cfg.max_vx)
     vy = _clamp(cfg.ky * ey, cfg.max_vy)
 
-    # 병진 이동 방향의 장애물 안전 감시
+    # 병진 이동 경로의 몸체 폭(스윕 영역) 장애물 안전 감시
     if dist > cfg.pos_tolerance and math.hypot(vx, vy) > 1e-3:
-        move_angle = math.atan2(vy, vx)
-        clearance = sector_min(hist - extent, grid, move_angle, cfg.sector_half_width)
-        if clearance < cfg.obstacle_stop_dist:
+        # 남은 목표 이동 거리와 안전 정지 거리 중 큰 범위까지 몸체 스윕 검사
+        speed = math.hypot(vx, vy)
+        check_len = max(dist, cfg.obstacle_stop_dist)
+        sx = (vx / speed) * check_len
+        sy = (vy / speed) * check_len
+        if _translation_swept_blocked(sx, sy, ox, oy, hl, hw):
             return FineAlignResult(
                 vx=0.0,
                 vy=0.0,
                 wz=0.0,
                 done=True,
                 success=False,
-                reason=f'obstacle blocked during fine align (clearance={clearance:.2f}m)',
+                reason='obstacle blocked during fine align translation',
                 dist_err=dist,
                 yaw_err=eyaw,
             )

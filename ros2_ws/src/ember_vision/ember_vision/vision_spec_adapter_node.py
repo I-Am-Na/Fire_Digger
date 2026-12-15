@@ -1,11 +1,6 @@
 """ember_vision ↔ docs/INTERFACE_SPEC.md(2.1·2.3·2.4절) 경계 어댑터 노드.
-
-/hotspot/suspects와 /mission/state를 결합해 PATROL 중 신규 열원을 /ember/detected(JSON)로
-발행하고 스냅샷(/tmp/fire_digger_snapshots)을 저장한다. /vision/set_algorithm 은
-/hotspot/set_algorithm 으로 넘기고, 실제 전환 결과(/hotspot/algorithm_status)를 받아
-/vision/algorithm_status 로 알린다. 2차 환경(ember_interfaces 설치 시)에서는
-/vision/capture_verify 서비스 서버를 제공해 굴착 전/후 온도 측정·스냅샷 저장 및
-노출 잔불 확정 시 before/after 스냅샷을 묶어 /ember/detected(stage='confirmed')로 발행한다.
+역할: /hotspot/suspects·/mission/state 결합, 알고리즘 전환 및 /vision/capture_verify 2차 재검증을 처리한다.
+연동: /ember/detected, /vision/capture_verify, /vision/set_algorithm, /vision/algorithm_status.
 """
 from __future__ import annotations
 
@@ -238,6 +233,8 @@ class SpecAdapterCore:
         rgb_path: str,
         thermal_path: str,
         detected_at: str | None = None,
+        frame_stamp: float | None = None,
+        measurement_method: str = 'projected',
     ) -> tuple[bool, bool, str, dict | None]:
         """/vision/capture_verify 핵심 상태·판정 처리 (ROS 비의존).
 
@@ -252,6 +249,17 @@ class SpecAdapterCore:
         temp_c = round(float(max_temp_c), 2)
         dt_k = float(peak_dt_k)
 
+        if mode_u not in ('BEFORE_EXCAVATE', 'AFTER_EXCAVATE'):
+            return False, False, f"Unsupported mode '{mode}' (expected BEFORE_EXCAVATE or AFTER_EXCAVATE)", None
+
+        if measurement_method != 'projected':
+            return (
+                False,
+                False,
+                f'Target ROI projection required (got method={measurement_method})',
+                None,
+            )
+
         if mode_u == 'BEFORE_EXCAVATE':
             self._pending_before = {
                 'mission_id': mid,
@@ -259,19 +267,27 @@ class SpecAdapterCore:
                 'max_temp_c': temp_c,
                 'rgb_path': rgb_path,
                 'thermal_path': thermal_path,
+                'frame_stamp': frame_stamp,
             }
             return True, False, f'BEFORE_EXCAVATE captured ({temp_c:.1f}C)', None
 
-        if mode_u != 'AFTER_EXCAVATE':
-            return False, False, f"Unsupported mode '{mode}' (expected BEFORE_EXCAVATE or AFTER_EXCAVATE)", None
+        # AFTER_EXCAVATE: 굴착 전과 동일하거나 오래된 프레임 재사용 금지
+        before = self._pending_before
+        if before is not None and before.get('frame_stamp') is not None:
+            if frame_stamp is None or frame_stamp <= before['frame_stamp']:
+                return (
+                    False,
+                    False,
+                    'Stale thermal frame: AFTER_EXCAVATE requires a newer frame than BEFORE_EXCAVATE',
+                    None,
+                )
 
         verified = (temp_c >= self.expose_confirm_temp_c) or (dt_k >= self.expose_confirm_dt_k)
         if not verified:
-            before_t = self._pending_before['max_temp_c'] if self._pending_before else None
+            before_t = before['max_temp_c'] if before else None
             delta_str = f', delta={temp_c - before_t:+.1f}C' if before_t is not None else ''
             return True, False, f'AFTER_EXCAVATE not exposed ({temp_c:.1f}C{delta_str})', None
 
-        before = self._pending_before
         before_rgb = before['rgb_path'] if before else None
         before_thermal = before['thermal_path'] if before else None
         item = {
@@ -324,7 +340,7 @@ def _create_ros_node_class():
 
     from .detection import estimate_ambient
     from .geometry import Intrinsics, apply_rt, optical_to_frame_rotation, project, transform_to_rt
-    from .verification import measure_frame_max, measure_roi
+    from .verification import measure_roi
 
     try:
         from ember_interfaces.srv import CaptureVerify
@@ -357,7 +373,7 @@ def _create_ros_node_class():
             dp('roi_radius_m', 0.3)
             dp('expose_confirm_temp_c', 180.0)
             dp('expose_confirm_dt_k', 120.0)
-            dp('allow_frame_max_fallback', True)
+            dp('max_frame_age_s', 2.0)
 
             g = lambda n: self.get_parameter(n).value  # noqa: E731
             self.snapshot_dir = os.path.expanduser(str(g('snapshot_dir')))
@@ -366,7 +382,7 @@ def _create_ros_node_class():
             self.camera_frame = str(g('camera_frame'))
             self.r_opt_to_frame = optical_to_frame_rotation(str(g('camera_frame_convention')))
             self.roi_radius_m = float(g('roi_radius_m'))
-            self.allow_frame_max_fallback = bool(g('allow_frame_max_fallback'))
+            self.max_frame_age_s = float(g('max_frame_age_s'))
 
             self.core = SpecAdapterCore(
                 merge_radius_m=float(g('merge_radius_m')),
@@ -378,6 +394,8 @@ def _create_ros_node_class():
             self._latest_rgb = None
             self._latest_thermal = None
             self._latest_thermal_raw = None
+            self._latest_thermal_raw_stamp: float | None = None
+            self._latest_thermal_raw_rx_t: float | None = None
             self._intrinsics = None
 
             self.tf_buffer = Buffer()
@@ -431,10 +449,16 @@ def _create_ros_node_class():
 
         def _on_thermal_raw(self, msg):
             self._latest_thermal_raw = msg
+            st = msg.header.stamp
+            stamp_s = float(st.sec) + float(st.nanosec) * 1e-9
+            now_mono = time.monotonic()
+            self._latest_thermal_raw_stamp = stamp_s if stamp_s > 0.0 else now_mono
+            self._latest_thermal_raw_rx_t = now_mono
 
+        @guarded
         def _on_camera_info(self, msg):
             if msg.k[0] > 0.0 and msg.k[4] > 0.0:
-                self._intrinsics = Intrinsics.from_k(msg.k, msg.width, msg.height)
+                self._intrinsics = Intrinsics.from_camera_info(msg)
 
         @guarded
         def _on_mission_state(self, msg):
@@ -532,36 +556,42 @@ def _create_ros_node_class():
                 )
 
         def _measure_suspect_temp(self, suspect_xyz: tuple[float, float, float]):
-            """최신 /thermal/image_raw에서 suspect_xyz 투영 ROI(실패 시 frame_max 폴백) 최고 온도를 측정."""
+            """최신 /thermal/image_raw에서 suspect_xyz 투영 ROI 최고 온도를 측정 (오래된 프레임·투영 실패 거부)."""
             raw_msg = self._latest_thermal_raw
-            if raw_msg is None:
-                return None, 'No /thermal/image_raw frame received'
+            frame_stamp = self._latest_thermal_raw_stamp
+            rx_t = self._latest_thermal_raw_rx_t
+            if raw_msg is None or frame_stamp is None or rx_t is None:
+                return None, None, 'No /thermal/image_raw frame received'
+            if self.max_frame_age_s > 0.0 and (time.monotonic() - rx_t) > self.max_frame_age_s:
+                return None, None, f'Thermal frame stale (age>{self.max_frame_age_s:.1f}s)'
+
             temps = imgmsg_to_numpy(raw_msg).astype(np.float32, copy=False)
             ambient_c = estimate_ambient(temps)
 
             cam_frame = self.camera_frame or raw_msg.header.frame_id
-            if cam_frame and self._intrinsics is not None:
-                try:
-                    tf = self.tf_buffer.lookup_transform(cam_frame, self.target_frame, Time())
-                    r_cam, t_cam = transform_to_rt(tf)
-                    pt_frame = apply_rt(r_cam, t_cam, np.asarray(suspect_xyz, dtype=float))
-                    pt_opt = self.r_opt_to_frame.T @ pt_frame
-                    if float(pt_opt[2]) > 0.05:
-                        uv = project(pt_opt, self._intrinsics)
-                        if uv is not None:
-                            u, v = uv
-                            r_px = max(8.0, self.roi_radius_m * self._intrinsics.fx / float(pt_opt[2]))
-                            m = measure_roi(temps, ambient_c, u, v, r_px, method='projected')
-                            if m is not None:
-                                return m, ''
-                except TransformException as exc:
-                    self.get_logger().warn(f'CaptureVerify TF 조회 실패({self.target_frame}->{cam_frame}): {exc}')
+            if not cam_frame or self._intrinsics is None:
+                return None, frame_stamp, 'Camera intrinsics or camera frame unavailable for projection'
 
-            if self.allow_frame_max_fallback:
-                m = measure_frame_max(temps, ambient_c)
-                if m is not None:
-                    return m, 'fallback=frame_max'
-            return None, 'Suspect projection failed and fallback disabled'
+            try:
+                tf = self.tf_buffer.lookup_transform(cam_frame, self.target_frame, Time())
+                r_cam, t_cam = transform_to_rt(tf)
+                pt_frame = apply_rt(r_cam, t_cam, np.asarray(suspect_xyz, dtype=float))
+                pt_opt = self.r_opt_to_frame.T @ pt_frame
+                if float(pt_opt[2]) <= 0.05:
+                    return None, frame_stamp, 'Suspect point is behind camera'
+                intr = self._intrinsics.scaled_to(temps.shape[1], temps.shape[0])
+                uv = project(pt_opt, intr)
+                if uv is None:
+                    return None, frame_stamp, 'Suspect point is outside camera FOV'
+                u, v = uv
+                r_px = max(8.0, self.roi_radius_m * intr.fx / float(pt_opt[2]))
+                m = measure_roi(temps, ambient_c, u, v, r_px, method='projected')
+                if m is None:
+                    return None, frame_stamp, 'Projected ROI has no valid thermal pixels'
+                return m, frame_stamp, ''
+            except TransformException as exc:
+                self.get_logger().warn(f'CaptureVerify TF 조회 실패({self.target_frame}->{cam_frame}): {exc}')
+                return None, frame_stamp, f'TF lookup failed ({self.target_frame}->{cam_frame})'
 
         def _on_capture_verify(self, req, resp):
             mode_u = str(req.mode).strip().upper()
@@ -577,7 +607,7 @@ def _create_ros_node_class():
                 resp.message = f"Unsupported mode '{req.mode}'"
                 return resp
 
-            meas, note = self._measure_suspect_temp(suspect_xyz)
+            meas, frame_stamp, note = self._measure_suspect_temp(suspect_xyz)
             if meas is None:
                 resp.success = False
                 resp.verified = False
@@ -587,6 +617,20 @@ def _create_ros_node_class():
                 resp.message = note
                 self.get_logger().warn(f'/vision/capture_verify 실패: {note}')
                 return resp
+
+            # AFTER_EXCAVATE 시 굴착 전과 동일/오래된 프레임이면 스냅샷 저장 전에 즉시 거부
+            if mode_u == 'AFTER_EXCAVATE':
+                before = self.core._pending_before
+                if before is not None and before.get('frame_stamp') is not None:
+                    if frame_stamp is None or frame_stamp <= before['frame_stamp']:
+                        resp.success = False
+                        resp.verified = False
+                        resp.max_temp_c = 0.0
+                        resp.rgb_path = ''
+                        resp.thermal_path = ''
+                        resp.message = 'Stale thermal frame: AFTER_EXCAVATE requires a newer frame than BEFORE_EXCAVATE'
+                        self.get_logger().warn(f'/vision/capture_verify 거부: {resp.message}')
+                        return resp
 
             tag = 'before' if mode_u == 'BEFORE_EXCAVATE' else 'after'
             saved = self._capture_snapshots(mission_id, tag)
@@ -608,6 +652,8 @@ def _create_ros_node_class():
                 peak_dt_k=meas.peak_dt_k,
                 rgb_path=rgb_path,
                 thermal_path=thermal_path,
+                frame_stamp=frame_stamp,
+                measurement_method=meas.method,
             )
             resp.success = ok
             resp.verified = verified

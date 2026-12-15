@@ -83,4 +83,4 @@ vision_spec_adapter_node:
     roi_radius_m: 0.3
     expose_confirm_temp_c: 180.0      # 노출 잔불 최종 확정 절대 온도 기준 (°C)
     expose_confirm_dt_k: 120.0        # 노출 잔불 최종 확정 주변 대비 온도차 기준 (K)
-    allow_frame_max_fallback: true    # TF/투영 실패 시 화면 최고 온도 폴백 허용
+    max_frame_age_s: 2.0              # 열화상 프레임 최대 허용 경과 시간 (s)

@@ -72,6 +72,8 @@ class MissionManagerNode(Node):
         self._worker_thread: Optional[threading.Thread] = None
         self._pending_suspect: Optional[dict[str, Any]] = None
         self._follow_goal_handle = None
+        self._approach_send_future = None
+        self._approach_goal_handle = None
         self._robot_xy: tuple[float, float] = (0.0, 0.0)
 
         reliable_qos = QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE)
@@ -130,8 +132,11 @@ class MissionManagerNode(Node):
             with self._lock:
                 self._stop_requested = True
                 gh = self._follow_goal_handle
+                agh = self._approach_goal_handle
             if gh is not None:
                 gh.cancel_goal_async()
+            if agh is not None:
+                agh.cancel_goal_async()
             return
 
         # START
@@ -174,6 +179,41 @@ class MissionManagerNode(Node):
                 return None
             time.sleep(0.02)
         return future.result() if future.done() else None
+
+    def _wait_future_uninterruptible(self, future, timeout_sec: float):
+        """STOP 상태에서도 취소 완료 응답 등을 끝까지(타임아웃 내) 대기."""
+        deadline = time.monotonic() + timeout_sec
+        while rclpy.ok() and not future.done():
+            if time.monotonic() >= deadline:
+                return None
+            time.sleep(0.02)
+        return future.result() if future.done() else None
+
+    def _cancel_pending_approach(self, timeout_sec: float = 3.0) -> None:
+        """진행 중이거나 수락 응답 대기 중인 /navigate_to_pose 목표를 취소 완료까지 동기화."""
+        with self._lock:
+            gh = self._approach_goal_handle
+            send_fut = self._approach_send_future
+            self._approach_goal_handle = None
+            self._approach_send_future = None
+
+        if gh is None and send_fut is not None:
+            late_gh = self._wait_future_uninterruptible(send_fut, timeout_sec)
+            if late_gh is not None:
+                gh = late_gh
+            else:
+                def _cancel_late(fut):
+                    try:
+                        res_gh = fut.result()
+                        if res_gh is not None and res_gh.accepted:
+                            res_gh.cancel_goal_async()
+                    except Exception:
+                        pass
+                send_fut.add_done_callback(_cancel_late)
+
+        if gh is not None and getattr(gh, "accepted", False):
+            cancel_fut = gh.cancel_goal_async()
+            self._wait_future_uninterruptible(cancel_fut, timeout_sec)
 
     def _make_pose_stamped(self, x: float, y: float, yaw: float) -> PoseStamped:
         ps = PoseStamped()
@@ -293,18 +333,35 @@ class MissionManagerNode(Node):
         goal = NavigateToPose.Goal()
         goal.pose = self._make_pose_stamped(gx, gy, gyaw)
         send_fut = self._nav_pose_client.send_goal_async(goal)
-        gh = self._wait_future(send_fut, 3.0)
-        if gh is None or not gh.accepted:
-            return None
-        res_fut = gh.get_result_async()
-        res_wrap = self._wait_future(res_fut, 30.0)
-        if res_wrap is None:
-            gh.cancel_goal_async()
-            return None
-        if res_wrap.status != GoalStatus.STATUS_SUCCEEDED:
-            self.get_logger().warn(f"[mission_manager] /navigate_to_pose ended with status={res_wrap.status}")
-            return None
-        return pose
+        with self._lock:
+            self._approach_send_future = send_fut
+        try:
+            gh = self._wait_future(send_fut, 3.0)
+            if gh is None:
+                self._cancel_pending_approach(timeout_sec=3.0)
+                return None
+            if not gh.accepted:
+                return None
+            with self._lock:
+                self._approach_goal_handle = gh
+                self._approach_send_future = None
+            if self._stop_requested:
+                self._cancel_pending_approach(timeout_sec=3.0)
+                return None
+            res_fut = gh.get_result_async()
+            res_wrap = self._wait_future(res_fut, 30.0)
+            if res_wrap is None:
+                self._cancel_pending_approach(timeout_sec=3.0)
+                return None
+            if res_wrap.status != GoalStatus.STATUS_SUCCEEDED:
+                self.get_logger().warn(f"[mission_manager] /navigate_to_pose ended with status={res_wrap.status}")
+                return None
+            return pose
+        finally:
+            with self._lock:
+                self._approach_goal_handle = None
+                if self._approach_send_future is send_fut and send_fut.done():
+                    self._approach_send_future = None
 
     def _run_excavate_and_verify(self, suspect: dict[str, Any], total_wps: int) -> None:
         suspect_xyz = (float(suspect["x"]), float(suspect["y"]), float(suspect["z"]))
@@ -413,6 +470,7 @@ class MissionManagerNode(Node):
                     end_reason = "FAILED"
                 break
         finally:
+            self._cancel_pending_approach(timeout_sec=3.0)
             if self._stop_requested:
                 end_reason = "STOPPED"
             final_idx = total_wps if end_reason == "COMPLETED" else self._wp_index

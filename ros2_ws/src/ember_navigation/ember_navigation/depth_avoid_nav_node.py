@@ -566,6 +566,15 @@ class DepthAvoidNavNode(Node):
             dt = 0.0 if self._last_tick is None else max(now - self._last_tick, 0.0)
             self._last_tick = now
 
+            # 센서 중단 상태에서도 액션 취소 요청이 영구 대기하지 않도록 선처리
+            if self._pose_run is not None and self._pose_run.goal_handle.is_cancel_requested:
+                self.planner.clear_goal('canceled')
+                self.limiter.reset()
+                self.cmd_pub.publish(Twist())
+                self._finish_pose_run('canceled', 'canceled by client')
+                self._publish_state(IDLE)
+                return
+
             stale = self._stale_sensors(now)
             if stale:
                 # 안전: 센서가 sensor_timeout 이상 끊기면 즉시 정지 (가속 제한 무시)
@@ -579,7 +588,7 @@ class DepthAvoidNavNode(Node):
                 self._sensor_ok = False
                 self.limiter.reset()
                 self.cmd_pub.publish(Twist())
-                active = self.planner.state in ACTIVE_STATES
+                active = self.planner.state in ACTIVE_STATES or self._pose_run is not None
                 self._publish_state(SENSOR_TIMEOUT_STATE if active else self.planner.state)
                 return
             if not self._sensor_ok:
