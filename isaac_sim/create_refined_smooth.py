@@ -1,6 +1,6 @@
 """정밀 PostFire 지면을 평활화하고 2.5 cm 격자의 별도 Isaac Lab 맵을 만든다.
 기존 장애물과 물리 재질을 유지하며 높이맵, 충돌면, 스폰, 잔불을 동기화한다.
-Spot_STEP2_refined 검사본에 지면 삼각망과 근접 카메라를 추가한다.
+Spot_STEP2_refined 검사본이 있으면 해당 장면에 지면 삼각망과 근접 카메라를 추가한다.
 Isaac Sim 앱 없이 NumPy, SciPy, OpenUSD로 실행한다.
 """
 import argparse
@@ -301,7 +301,6 @@ def comparison(file, old, new, center):
 
 def verify(out, new, objects, triangles):
     stage = Usd.Stage.Open(str(out / "collision_mesh.usd"))
-    check = Usd.Stage.Open(str(out / "Spot_STEP2_refined_smooth.usdc"))
     mesh = stage.GetPrimAtPath("/World/CollisionMesh")
     require(UsdPhysics.CollisionAPI(mesh).GetCollisionEnabledAttr().Get()
             and UsdPhysics.MeshCollisionAPI(mesh).GetApproximationAttr().Get() == "none", "충돌 설정")
@@ -310,11 +309,14 @@ def verify(out, new, objects, triangles):
     require(np.array_equal(p[len(v):], objects) and np.array_equal(t[len(f):]-len(v), triangles), "장애물 변경")
     require(np.array_equal(p[:len(v)], v) and np.array_equal(t[:len(f)], f), "충돌면 불일치")
     require(np.array_equal(np.load(out/"terrain_height.npy"), v[:, 2].reshape(801, 801).T), "높이맵 불일치")
-    require(all(np.array_equal(a, b) for a, b in zip(new, load_mesh(check, TERRAIN))), "검사본 불일치")
-    for name, edges in (("Floor_All", 1921600), ("Floor_Spawn", 19360)):
-        lines = UsdGeom.BasisCurves.Get(check, WIRE+"/"+name)
-        counts = np.asarray(lines.GetCurveVertexCountsAttr().Get())
-        require(counts.sum() == len(lines.GetPointsAttr().Get()) and (counts-1).sum() == edges, "와이어 개수")
+    scene = out / "Spot_STEP2_refined_smooth.usdc"
+    if scene.is_file():
+        check = Usd.Stage.Open(str(scene))
+        require(all(np.array_equal(a, b) for a, b in zip(new, load_mesh(check, TERRAIN))), "검사본 불일치")
+        for name, edges in (("Floor_All", 1921600), ("Floor_Spawn", 19360)):
+            lines = UsdGeom.BasisCurves.Get(check, WIRE+"/"+name)
+            counts = np.asarray(lines.GetCurveVertexCountsAttr().Get())
+            require(counts.sum() == len(lines.GetPointsAttr().Get()) and (counts-1).sum() == edges, "와이어 개수")
     for filename in ("Floor_Compare.usdc", "Floor_Ridge.usdc"):
         compare = Usd.Stage.Open(str(out/filename))
         for name, count in (("Original_10cm", 200), ("Smooth_2p5cm", 3200)):
@@ -350,7 +352,10 @@ def build(out, check):
     for path, data in (("terrain_meta.json", meta), ("spawn_points.json", spawns),
                        ("world_gt.json", gt), ("embers_gt.json", embers)):
         write(out/path, data)
-    inspection(out, check, old, new, normals, h, spawns)
+    if check is not None:
+        inspection(out, check, old, new, normals, h, spawns)
+    else:
+        print("전체 검사 장면 생략 · 학습 맵과 바닥 비교 장면을 생성합니다.")
     comparison(out/"Floor_Compare.usdc", old, new, (-7.5, 4.5))
     comparison(out/"Floor_Ridge.usdc", old, new, (6.4, 1.3))
     verify(out, new, objects, triangles)
@@ -368,8 +373,14 @@ def build(out, check):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", type=Path, default=BASE/"postfire_world_refined_smooth")
-    parser.add_argument("--check-stage", type=Path, default=CHECK)
+    scenes = parser.add_mutually_exclusive_group()
+    scenes.add_argument("--check-stage", type=Path, help="전체 검사 장면 원본 USDC")
+    scenes.add_argument("--skip-inspection", action="store_true", help="외부 검사 장면 없이 학습 맵 생성")
     args = parser.parse_args()
+    if args.check_stage is not None and not args.check_stage.is_file():
+        parser.error(f"지정한 검사본이 없습니다: {args.check_stage}")
+    if not args.skip_inspection and args.check_stage is None and CHECK.is_file():
+        args.check_stage = CHECK
     dest = args.output.resolve()
     if dest.exists():
         parser.error(f"기존 폴더는 보존합니다. --output으로 새 경로 지정: {dest}")
