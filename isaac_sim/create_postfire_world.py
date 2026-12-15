@@ -1,5 +1,6 @@
 """PostFireMountain의 지형에 잔불·바위·통나무·그루터기·낙엽과 Flow 연기를 배치한다.
 외부 에셋의 삼각형으로 정적 충돌체를 만들고 Isaac Lab용 지형·낙엽 메시를 별도 저장한다.
+일반 Smooth 효과 장면도 같은 Flow 연기 설정을 앱 없이 USD 레이어에 기록한다.
 Isaac Sim Script Editor에서 Stop 상태로 실행한다. postfire_world에 GT·높이·스폰 정보도 덮어쓴다.
 통행은 배치용 근사 치수로 계산하고 스폰은 실제 충돌체와 Spot의 초기 자세 범위로 추가 검사한다.
 """
@@ -1247,12 +1248,18 @@ async def _create_smoke(sources):
     if not SMOKE_ENABLED or not sources:
         return
     _enable_flow()
+    author_smoke(stage, sources)
+
+
+def author_smoke(stage, sources):
+    """빈 연기 경로에만 작성한다. 실제 렌더링 시에는 Flow 확장이 필요하다."""
+    if not sources or stage.GetPrimAtPath(SMOKE_PATH):
+        raise ValueError("연기 방출구가 없거나 이미 작성된 장면입니다.")
     mpu = UsdGeom.GetStageMetersPerUnit(stage)
     zup = UsdGeom.GetStageUpAxis(stage) == UsdGeom.Tokens.z
     src = Sdf.Layer.FindOrOpen(_flow_preset())
     if not Sdf.CopySpec(src, "/Fire", stage.GetRootLayer(), SMOKE_PATH):
-        print("[postfire] WARN: Flow 프리셋 복사 실패 → 연기 없음")
-        return
+        raise RuntimeError("Flow 프리셋 복사 실패")
     # 움직임 배율: Flow 는 격자 단위로 움직이므로 프리셋 격자(0.5)→SMOKE_CELL_M 비율로 중력·속도 문턱을 줄임.
     # 방출구 반경(8 cm) 비율로 줄이면 k≈0.008 → 중력 0.8 m/s² 로 약해져 기둥이 거의 안 올라감.
     k = (SMOKE_CELL_M / mpu) / PRESET_CELL

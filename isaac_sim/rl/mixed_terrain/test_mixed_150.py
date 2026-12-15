@@ -142,6 +142,14 @@ class TestMixed(unittest.TestCase):
             write(folder / "vision.json", rows[::-1])
             with self.assertRaises(ValueError):
                 summarize(folder, plan)
+        with TemporaryDirectory() as folder:
+            folder = Path(folder)
+            write(folder / "original.json", rows)
+            summarize(folder, dict(groups=[cases], original=True))
+            with (folder / "summary.csv").open(encoding="utf-8-sig") as stream:
+                summary = next(csv.DictReader(stream))
+            self.assertEqual((summary["policy"], summary["trials"], summary["completed"]), ("original", "4", "1"))
+            self.assertFalse((folder / "paired.csv").exists())
 
 
 if __name__ == "__main__":

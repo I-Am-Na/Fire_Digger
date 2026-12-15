@@ -1,0 +1,31 @@
+#usda 1.0
+# PostFire 평활화 전체 장면을 원본 수정 없이 Isaac Lab에 연결한다.
+# 검사 카메라와 와이어를 제외하고 지형, 장애물, 낙엽의 원래 충돌체를 사용한다.
+# RayCaster용 합본 메시는 보이지 않게 두고 중복 물리 충돌을 제거한다.
+(
+    defaultPrim = "Scene"
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+
+def Xform "Scene"
+{
+    def Xform "PostFireWorld" (
+        prepend references = @../postfire_world_refined_smooth/Spot_STEP2_refined_smooth.usdc@</World/PostFireWorld>
+    )
+    {
+    }
+
+    def Xform "Scan" (
+        prepend references = @../postfire_world_refined_smooth/collision_mesh.usd@</World>
+    )
+    {
+        token visibility = "invisible"
+        over "CollisionMesh" (
+            delete apiSchemas = ["PhysicsCollisionAPI", "PhysicsMeshCollisionAPI"]
+        )
+        {
+            bool physics:collisionEnabled = false
+        }
+    }
+}

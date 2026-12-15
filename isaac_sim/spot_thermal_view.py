@@ -1,9 +1,13 @@
-"""Spot 카메라 실시간 열감지 뷰어: Play 중 Spot 몸체 카메라 영상을 받아 [RGB+OpenCV 탐지 박스 | semantic(온도별 색) | 가상 열화상+윤곽]을 Isaac 창에 실시간 표시.
+"""Spot 카메라 실시간 열감지 뷰어: Play 중 Spot 몸체 카메라 영상을 받아 [RGB+탐지 표시 | semantic(온도별 색) | 가상 열화상]을 Isaac 창에 실시간 표시.
 연동: setup_sensor_graph.py(ROBOT="spot")가 만든 /World/Spot/.../body/camera_link/Camera, Replicator rgb·semantic_segmentation·distance_to_image_plane·camera_params.
-  처리 로직은 check_thermal_pipeline.py(15:47 검증)와 같음: semantic class=exposed_ember + temperature 라벨 → 열화상 강도 → OpenCV 연결요소 탐지 → depth 로 월드 좌표.
-순서: spot_goto.py → setup_sensor_graph.py → 이 스크립트 → Play. 영상은 ROS 센서 그래프의 render product에 annotator를 붙여 받음
-  (Play 후 경로가 생기면 연결. Replicator로 따로 만든 render product는 Play 중 갱신이 안 되는 경우가 있어서). 기존 파일은 바꾸지 않음. 끄기: builtins._fire_digger_thermal_view.cleanup()
+litter-arm과 litter-spot은 sky_thermal.py의 열원 후보 원과 spot_smoke.py의 YOLO 연기를 한 화면에 표시한다.
+기존 노출 잔불 모드는 check_thermal_pipeline.py와 같은 라벨 기반 처리 방식을 유지한다.
+센서 그래프 설정 후 Play 시 연결한다. 종료는 builtins._fire_digger_thermal_view.cleanup()으로 한다.
 """
+import asyncio
+import runpy
+import sys
+from pathlib import Path
 import builtins
 import time
 
@@ -111,6 +115,10 @@ class ThermalView:
         self.last_t = None
         self.fps = 0.0
         self.mpu = 1.0
+        self.pipeline = None
+        self.smoke = None
+        self.pending = None
+        self.stage_id = None
 
     # ---------- 구성 ----------
     def setup(self):
@@ -122,18 +130,41 @@ class ThermalView:
                   "(ROBOT=\"spot\")를 먼저 실행하세요.")
             return False
         self.cam_path = cam
+        self.stage_id = omni.usd.get_context().get_stage_id()
+        folder = globals().get("LITTER_FOLDER")
+        if not folder:
+            # Script Editor로 창을 다시 열 때도 현재 장면의 매립 좌표만 사용한다.
+            smoke = stage.GetPrimAtPath("/World/PostFireSmoke")
+            if smoke:
+                folder = next((Path(spec.layer.realPath).parent for spec in smoke.GetPrimStack()
+                               if Path(spec.layer.realPath).parent.name == "effects_litter"), None)
+        if folder:
+            folder = Path(folder)
+            omni.kit.app.get_app().get_extension_manager().set_extension_enabled_immediate("omni.pip.compute", True)
+            sim = folder.parents[1]
+            sys.path.insert(0, str(sim.parent / "ros2_ws/src/ember_vision"))
+            try:
+                self.pipeline = runpy.run_path(str(sim / "runtime/sky_thermal.py"))["SkyThermal"](folder)
+            finally:
+                sys.path.pop(0)
+            self.smoke = runpy.run_path(str(sim / "runtime/spot_smoke.py"))["SmokeView"]()
 
         w, h = PANEL[0] * 3, PANEL[1]
         self.window = ui.Window("Spot Thermal View", width=w + 20, height=h + 70)
         self.provider = ui.ByteImageProvider()
         with self.window.frame:
             with ui.VStack(spacing=4):
-                ui.Label("RGB + OpenCV 탐지  |  semantic (온도별 색)  |  가상 열화상 (INFERNO + 윤곽)", height=18)
+                titles = (("RGB · 하늘색 연기 / 노란 원 열원 후보", "Semantic · 낙엽은 갈색", "가상 열화상 · 흰 원과 최고 온도")
+                          if self.pipeline else ("RGB · OpenCV 탐지", "Semantic · 온도별 색", "가상 열화상 · INFERNO"))
+                with ui.HStack(height=18, spacing=0):
+                    for title in titles:
+                        ui.Label(title, width=PANEL[0], alignment=ui.Alignment.CENTER)
                 ui.ImageWithProvider(self.provider, width=w, height=h)
                 self.label = ui.Label("Play(▶)를 누르면 시작", height=18)
+        self.window.set_visibility_changed_fn(lambda shown: None if shown else self.cleanup())
         self._sub = omni.kit.app.get_app().get_update_event_stream().create_subscription_to_pop(self._on_update)
         print(f"[thermal_view] 시작: 카메라 {cam}, Play 후 센서 그래프 render product 에 연결, 앱 프레임 {UPDATE_EVERY}개마다 처리, "
-              f"THERMAL_MODE={THERMAL_MODE}. 끄기: builtins._fire_digger_thermal_view.cleanup()")
+              f"THERMAL_MODE={'litter' if self.pipeline else THERMAL_MODE}. 끄기: builtins._fire_digger_thermal_view.cleanup()")
         return True
 
     def _attach(self, rp_path):
@@ -165,6 +196,12 @@ class ThermalView:
         return False
 
     def cleanup(self):
+        if self.pending is not None:
+            self.pending.cancel()
+            self.pending = None
+        if self.smoke is not None:
+            self.smoke.close()
+            self.smoke = None
         if self._sub is not None:
             self._sub.unsubscribe()
             self._sub = None
@@ -181,23 +218,58 @@ class ThermalView:
                 pass
             self.rp = None
         if self.window is not None:
-            self.window.destroy()
-            self.window = None
+            window, self.window = self.window, None
+            window.destroy()
 
     # ---------- 처리 ----------
     def _on_update(self, _e):
+        if omni.usd.get_context().get_stage_id() != self.stage_id:
+            self.cleanup()
+            return
         if not omni.timeline.get_timeline_interface().is_playing():
+            if self.pending is not None:
+                self.pending.cancel()
+                self.pending = None
+            self.last_t = None
             return
         self.frame += 1
         if self.frame % UPDATE_EVERY:
             return
         try:
+            if self.pipeline and self.rp_path and self.rp is None:
+                current = og.Controller.get(og.Controller.attribute(GRAPH_RP_ATTR))
+                if not current or str(current) != self.rp_path:
+                    for a in self.annots.values():
+                        a.detach([self.rp_path])
+                    self.annots.clear()
+                    self.rp_path = None
+                    self.frame = 0
             if self.rp_path is None and not self._try_attach():
                 raise RuntimeError("센서 그래프 render product 대기 중 (setup_sensor_graph.py 실행 · Play 확인)")
+            if self.pipeline and self.pending is not None:
+                if not self.pending.done():
+                    return
+                done, self.pending = self.pending, None
+                rgba, ambient, blobs, smoke_status = done.result()
+                self.provider.set_data_array(rgba, [rgba.shape[1], rgba.shape[0]])
+                now = time.monotonic()
+                rate = "" if self.last_t is None else f" · {1/max(now-self.last_t, .001):.1f} fps"
+                self.last_t = now
+                peak = f" · 최고 {max(b.peak_c for b in blobs):.1f}°C" if blobs else ""
+                self.label.text = (f"{smoke_status} · OpenCV 열원 {len(blobs)}개{peak} · 배경 {ambient:.1f}°C"
+                                   f" · 기준 +{self.pipeline.detector.delta_threshold_k:g}°C{rate}")
+                if now >= self.next_log:
+                    print("[thermal_view]", self.label.text, "·", self.pipeline.diagnostic)
+                    self.next_log = now + LOG_PERIOD_S
             self._process()
         except Exception as ex:                       # 첫 프레임 등 데이터 미준비
             if self.label is not None:
                 self.label.text = f"대기 중: {type(ex).__name__}: {ex}"
+
+    @staticmethod
+    def _combined_frame(pipeline, smoke, future, *args):
+        rgba, ambient, blobs, _ = pipeline.spot_frame(*args)
+        return rgba, ambient, blobs, smoke.overlay(rgba, future)
 
     def _process(self):
         cv2 = self.cv2
@@ -212,6 +284,16 @@ class ThermalView:
         ids = np.asarray(sem["data"]).astype(np.int64)
         info = sem["info"]["idToLabels"]
         depth = np.asarray(depth, np.float32) * self.mpu
+        if self.pipeline:
+            # Kit 데이터는 메인 스레드에서 복사하고, 미처리 영상은 한 장만 유지한다.
+            camera = {k: np.array(cam[k], copy=True) for k in
+                      ("cameraViewTransform", "cameraFocalLength", "cameraAperture")}
+            frame = rgb.copy()
+            future = self.smoke.submit(frame)
+            self.pending = asyncio.get_event_loop().run_in_executor(
+                None, self._combined_frame, self.pipeline, self.smoke, future, frame, ids.squeeze(), dict(info),
+                depth.squeeze(), camera, PANEL)
+            return
         H, W = ids.shape
 
         # semantic → 열화상 강도 · 온도별 색

@@ -1,4 +1,4 @@
-"""혼합 지형에서 장착 Spot의 150회 정책을 학습 없이 평가한다.
+"""혼합 지형에서 장착 Spot의 150회 정책 또는 공개 Vision 원본을 학습 없이 평가한다.
 각 타일의 기울어진 출발 자세를 적용하고 주행 구역과 전체 맵 경계를 따로 검사한다.
 물리 스텝 직후 상태를 보관해 첫 실패와 6구간 완주만 집계한다.
 """
@@ -92,7 +92,7 @@ def check_reset(env, vision):
         raise RuntimeError("경계 밖 출발 자세")
 
 
-def measure(env, net, app, cases, vision):
+def measure(env, net, app, cases, vision, *, on_frame=None):
     import torch
 
     install_starts(env, cases)
@@ -109,6 +109,8 @@ def measure(env, net, app, cases, vision):
     if len(feet) != 4:
         raise ValueError(f"발 접촉 센서 확인 필요 {feet}")
     env.mixed_record_feet = True
+    if on_frame is not None:
+        on_frame(env, alive)
     terms = env.termination_manager
     names = terms.active_terms
     causes = torch.zeros((env.num_envs, len(names)), device=env.device, dtype=torch.bool)
@@ -118,7 +120,7 @@ def measure(env, net, app, cases, vision):
         goal = cmd.new_tensor(target)
         cmd[:] = goal
         obs = env.observation_manager.compute()
-        for _ in range(STEPS):
+        for tick in range(STEPS):
             if not app.is_running():
                 raise InterruptedError("사용자 또는 앱 종료로 시험 중단")
             action = net(obs["policy"])
@@ -141,6 +143,8 @@ def measure(env, net, app, cases, vision):
                 alive &= ~done
                 if not alive.any():
                     break
+            if on_frame is not None and tick % 2 == 1:
+                on_frame(env, alive)
         if name == "stand":
             print(f"[정지 중 발 접촉 감지] {(first_foot > 0).sum().item()}/{env.num_envs}", flush=True)
         print(f"[{name}] 남은 시험 {alive.sum().item()}/{env.num_envs}", flush=True)
@@ -168,7 +172,7 @@ def run(args, app, plan):
     import torch
     from train_blind_rough_flat import TASK
 
-    vision = args.policy == "vision"
+    vision = args.policy in ("vision", "original")
     groups = plan["groups"]
     cfg = configure(Path(plan["world"]), args.device, len(groups[0]), vision)
     raw = gym.make(TASK, cfg=cfg)
@@ -207,12 +211,12 @@ if __name__ == "__main__":
     from isaaclab.app import AppLauncher
 
     parser = argparse.ArgumentParser()
-    parser.add_argument("policy", choices=RUNS)
+    parser.add_argument("policy", choices=[*RUNS, "original"])
     parser.add_argument("folder", type=Path)
     AppLauncher.add_app_launcher_args(parser)
     args = parser.parse_args()
     plan = read(args.folder / "plan.json")
-    if fingerprint(Path(plan["world"]), plan["mode"]) != plan:
+    if fingerprint(Path(plan["world"]), plan["mode"], args.policy == "original") != plan:
         parser.error("평가 입력이 변경되었습니다.")
     app = AppLauncher(args).app
     try:

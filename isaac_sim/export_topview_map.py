@@ -1,7 +1,7 @@
 """현재 지도를 위에서 직교 투영으로 찍어 2D 탑뷰 맵(topview_map.png)과 World↔픽셀 메타(map_meta.json)를 만든다. Script Editor 실행 (Play 불필요).
 연동: INTERFACE_SPEC 0.3 변환식 · 6장 GET /api/map (origin_x/y = 이미지 좌하단 World 좌표, resolution m/px) → D(web/backend/static/maps/).
   이미지 위쪽 = +Y, 오른쪽 = +X. px = (x - origin_x) / res, py = height_px - (y - origin_y) / res.
-범위 기본값은 현재 바닥(BurntForestFloor.usd /World/ForestFloor, x·y −10~10m). 지도 크기가 바뀌면 MAP_MIN_M/MAP_MAX_M 수정.
+Smooth 및 평지의 지형 범위를 자동 감지한다. litter-arm은 Spot 배치 전에 한 번 호출하며 업로드는 선택 사항이다.
 """
 import asyncio
 import json
@@ -18,7 +18,7 @@ from pxr import Gf, Usd, UsdGeom
 
 # ---------------- 설정 ----------------
 AUTO_BOUNDS = True                  # True면 지형 프림 Bounding Box로 범위 자동 산출 (실패 시 MAP_MIN_M/MAX_M 폴백)
-TERRAIN_PRIM_CANDIDATES = ("/World/ForestFloor", "/World/Terrain", "/World/GroundPlane")
+TERRAIN_PRIM_CANDIDATES = ("/World/PostFireWorld/Terrain", "/World/ForestFloor", "/World/Terrain", "/World/GroundPlane")
 MAX_HALF_EXTENT_M = 50.0            # 자동 범위 안전 상한 (SkyDome 등 과대 바운딩 방지)
 MAP_MIN_M = (-10.0, -10.0)          # 폴백 맵 좌하단 (x, y) m = origin_x, origin_y
 MAP_MAX_M = (10.0, 10.0)            # 폴백 맵 우상단 (x, y) m
@@ -134,7 +134,7 @@ def _upload_map_to_backend(png_path: Path, meta: dict) -> None:
         print(f"[topview] Backend 자동 업로드 건너뜀({url}): {exc}")
 
 
-async def run():
+async def run(*, upload=AUTO_UPLOAD):
     stage = omni.usd.get_context().get_stage()
     mpu = UsdGeom.GetStageMetersPerUnit(stage)
     min_xy, max_xy = _detect_bounds_m(stage, mpu)
@@ -150,20 +150,33 @@ async def run():
     _make_camera(stage, width_m, height_m, cx, cy, mpu)
     saved = _set_visibility(stage, HIDE_PATHS, False)
 
-    rp = rep.create.render_product(CAM_PATH, (w_px, h_px))
-    annot = rep.AnnotatorRegistry.get_annotator("rgb")
-    annot.attach(rp)
+    rp = annot = None
     try:
+        rp = rep.create.render_product(CAM_PATH, (w_px, h_px))
+        annot = rep.AnnotatorRegistry.get_annotator("rgb")
+        annot.attach(rp)
         for _ in range(WARMUP_STEPS):
-            await rep.orchestrator.step_async(rt_subframes=4)
-        rgb = np.ascontiguousarray(annot.get_data()[:, :, :3])
+            await rep.orchestrator.step_async(rt_subframes=4, delta_time=0.0)
+        data = annot.get_data()
+        if (not isinstance(data, np.ndarray) or data.ndim != 3 or data.shape[:2] != (h_px, w_px)
+                or data.shape[2] < 3 or data.dtype != np.uint8):
+            raise RuntimeError("탑뷰 RGB 프레임 크기 또는 형식 오류")
+        rgb = data[:, :, :3].copy()
     finally:
-        annot.detach()
-        rp.destroy()
-        _set_visibility(stage, HIDE_PATHS, True, saved)
-        if stage.GetPrimAtPath(CAM_PATH).IsValid():
-            stage.RemovePrim(CAM_PATH)
+        try:
+            if annot is not None:
+                annot.detach()
+        finally:
+            try:
+                if rp is not None:
+                    rp.destroy()
+            finally:
+                _set_visibility(stage, HIDE_PATHS, True, saved)
+                if stage.GetPrimAtPath(CAM_PATH).IsValid():
+                    stage.RemovePrim(CAM_PATH)
 
+    if omni.usd.get_context().get_stage() != stage:
+        raise RuntimeError("캡처 중 장면이 변경되어 지도 저장을 건너뜁니다.")
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     png = OUT_DIR / "topview_map.png"
     if not _save_png(png, rgb):
@@ -173,7 +186,8 @@ async def run():
     meta = {"image_url": IMAGE_URL, "width_px": w_px, "height_px": h_px, "resolution": RESOLUTION,
             "origin_x": min_xy[0], "origin_y": min_xy[1]}
     (OUT_DIR / META_NAME).write_text(json.dumps(meta, indent=2), encoding="utf-8")
-    _upload_map_to_backend(png, meta)
+    if upload:
+        await asyncio.get_running_loop().run_in_executor(None, _upload_map_to_backend, png, meta)
 
     print(f"[topview] 저장: {png}, {OUT_DIR / META_NAME}")
     print(f"[topview] {w_px}x{h_px}px, resolution {RESOLUTION} m/px, origin ({min_xy[0]}, {min_xy[1]}), "
@@ -181,4 +195,5 @@ async def run():
     print("[topview] 확인: 바닥이 이미지 가장자리에 딱 맞는지, 위쪽 = +Y(Isaac 뷰포트 Top 뷰와 같은 방향)인지")
 
 
-asyncio.ensure_future(run())
+if not globals().get("TOPVIEW_EMBEDDED", False):
+    asyncio.ensure_future(run())

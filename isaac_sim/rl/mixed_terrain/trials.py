@@ -1,4 +1,4 @@
-"""혼합 지형용 150회 모델 두 개와 출발 자세를 검증하고 비교 결과를 집계한다.
+"""혼합 지형용 150회 모델 두 개 또는 공개 Vision 원본과 출발 자세를 검증하고 결과를 집계한다.
 같은 타일과 방향을 한 쌍으로 묶고 자동 초기화 이후의 기록은 받지 않는다.
 앱을 띄우지 않고 CPU에서 모델과 입력 파일을 점검할 수 있다.
 """
@@ -13,6 +13,7 @@ from compare_blind_rough_flat import COMMANDS, policies
 
 RL = Path(__file__).resolve().parents[1]
 ROBOT = RL / ".assets/spot_stowed_rake_lower.usda"
+ORIGINAL = Path.home() / "Documents/Fire_Digger_공유/Spot_Vision_평지/v4.0.0/spot_vision.pt"
 LOG = Path.home() / "fire_digger_rl_logs/rsl_rl/spot_postfire"
 RUNS = {
     "blind": LOG / "2026-12-14_17-06-12_blind_rough_flat_o30v480_",
@@ -82,7 +83,7 @@ def batches(world, mode):
     return groups
 
 
-def fingerprint(world, mode):
+def fingerprint(world, mode, original=False):
     manifest = next(r for r in read(world.parent / "verification.json") if r["world"] == world.name)
     for name, expected in manifest["sha256"].items():
         if sha(world / name) != expected:
@@ -92,19 +93,29 @@ def fingerprint(world, mode):
             or split["usd"] != sha(world / "tile_colliders.usd")):
         raise ValueError("분할 충돌 메시 검증 실패")
     files = [ROBOT, ROBOT.parent / "spot.usd", ROBOT.parent / "spot_with_arm.usd"]
-    for key, run in RUNS.items():
+    if original:
+        if world.name != "validation_2116" or mode != "full":
+            raise ValueError("공개 Vision 원본은 2116 전체 평가 전용입니다.")
+        files.append(ORIGINAL)
+    for key, run in (() if original else RUNS.items()):
         status = read(run / "run_status.json")
         if (status["phase"] != "completed" or not status["load_support"]
                 or 150 not in status["comparison_steps"] or bool(status.get("vision")) != (key == "vision")
                 or Path(status["robot"]).resolve() != ROBOT):
             raise ValueError(f"모델 설정 불일치 {run}")
         files.extend((run / "model_149.pt", run / "run_status.json"))
-    return dict(world=str(world), mode=mode, seed=SEED, steps=STEPS, dt=DT, commands=[list(c) for c in COMMANDS],
+    plan = dict(world=str(world), mode=mode, seed=SEED, steps=STEPS, dt=DT, commands=[list(c) for c in COMMANDS],
                 map_hashes=manifest["sha256"], hashes={str(f): sha(f) for f in files},
                 colliders=split, robot_friction=list(ROBOT_FRICTION), groups=batches(world, mode))
+    if original:
+        plan["original"] = True
+    return plan
 
 
 def actor(key, device):
+    if key == "original":
+        import torch
+        return torch.jit.load(str(ORIGINAL), map_location=device).eval()
     label, net = next(policies(RUNS[key], device, fixed150=True))
     if label != "step_150":
         raise ValueError(label)
@@ -115,20 +126,21 @@ def check(plan):
     import torch
 
     with torch.inference_mode():
-        for key, width in (("blind", 48), ("vision", 235)):
+        models = [("original", 235)] if plan.get("original") else [("blind", 48), ("vision", 235)]
+        for key, width in models:
             net = actor(key, "cpu")
             sample = torch.randn(len(plan["groups"][0]), width, generator=torch.Generator().manual_seed(SEED))
             actions = net(sample)
             if actions.shape != (len(sample), 12) or not torch.isfinite(actions).all():
                 raise ValueError(f"{key} 정책 출력 오류")
-            print(f"[CPU 확인] {key} 150회 · 입력 {width} · 출력 {tuple(actions.shape)}")
+            print(f"[CPU 확인] {key} · 입력 {width} · 출력 {tuple(actions.shape)}")
     print(f"[입력 확인] {plan['world']} · 정책당 {sum(map(len,plan['groups']))}건", flush=True)
 
 
 def summarize(folder, plan):
     cases = [c for group in plan["groups"] for c in group]
     results, stats, commands = {}, [], []
-    for key in RUNS:
+    for key in (["original"] if plan.get("original") else RUNS):
         rows = read(folder / f"{key}.json")
         if [r["case"] for r in rows] != [c["case"] for c in cases]:
             raise ValueError(f"{key} 시험 순서 또는 개수 불일치")
@@ -162,11 +174,12 @@ def summarize(folder, plan):
                                   error_xy_mps=mean(r["error_xy_mps"] for r in part),
                                   error_yaw_radps=mean(r["error_yaw_radps"] for r in part)))
         print(f"[{key} 완주] {sum(r['completed'] for r in rows)}/{len(rows)}")
-    pairs = []
-    for a, b in zip(results["blind"], results["vision"], strict=True):
-        pairs.append(dict(case=a["case"], kind=a["kind"], blind=a["reason"], vision=b["reason"],
-                          blind_step=a["step"], vision_step=b["step"]))
-    table(folder / "paired.csv", pairs)
+    if not plan.get("original"):
+        pairs = []
+        for a, b in zip(results["blind"], results["vision"], strict=True):
+            pairs.append(dict(case=a["case"], kind=a["kind"], blind=a["reason"], vision=b["reason"],
+                              blind_step=a["step"], vision_step=b["step"]))
+        table(folder / "paired.csv", pairs)
     table(folder / "commands.csv", commands)
     table(folder / "summary.csv", stats)
     print(f"[비교 완료] {folder / 'summary.csv'}")
@@ -180,8 +193,9 @@ if __name__ == "__main__":
     parser.add_argument("world", type=Path)
     parser.add_argument("mode", choices=["pilot", "full"])
     parser.add_argument("folder", type=Path, nargs="?")
+    parser.add_argument("--original", action="store_true")
     args = parser.parse_args()
-    plan = fingerprint(args.world.resolve(), args.mode)
+    plan = fingerprint(args.world.resolve(), args.mode, args.original)
     if args.action == "report":
         if plan != read(args.folder / "plan.json"):
             raise ValueError("평가 입력 변경")

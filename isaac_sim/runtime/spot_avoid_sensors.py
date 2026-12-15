@@ -31,6 +31,8 @@ FOCAL_MM = 8.0                         # hFOV ≈ 105° → 4대(90° 간격)가
 H_APERTURE_MM = 20.955
 CLIP_M = (0.05, 20.0)
 FRAME_SKIP = 5                         # 렌더 60fps 기준 ≈10Hz → ros2 topic hz 실측 후 조정 (노드 sensor_timeout 0.5s)
+if "RENDER_HZ" in globals():
+    FRAME_SKIP = max(0, round(RENDER_HZ / 11) - 1)
 
 # USD 카메라(-Z 전방, +Y 상방) → 장착 링크(X 전방, Z 상방). 행 = 카메라 축의 링크 좌표 (setup_sensor_graph.py 와 동일)
 CAM_ROT = Gf.Matrix4d(0, -1, 0, 0,

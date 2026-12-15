@@ -1,5 +1,5 @@
-"""Spot Vision 150회 모델의 원본·평활화 지면 대조 실험을 준비한다.
-양쪽에 같은 78개 좌표와 중심 기준 8방향을 사용하고 장애물 횡단은 따로 배정한다.
+"""Spot Vision 원본·평활화 지면 대조 실험 및 Smooth 단독 시험을 준비한다.
+두 실행기가 같은 78개 좌표와 중심 기준 8방향을 사용하고 장애물 횡단은 따로 배정한다.
 학습 앱을 시작하지 않고 모델과 맵, 명령, 출발 조건을 검증한다.
 """
 import argparse
@@ -46,7 +46,6 @@ def make_plan():
     import torch
     import imageio_ffmpeg
     from compare_blind_rough_flat import COMMANDS, policies
-    from spot_terrain_evaluation import obstacle_scenarios
 
     imageio_ffmpeg.get_ffmpeg_exe()
     status = read(RUN/"run_status.json")
@@ -58,8 +57,16 @@ def make_plan():
     check(label == "step_150" and output.shape == (COUNT, 12) and torch.isfinite(output).all()
           and all(torch.isfinite(v).all() for v in actor.parameters()), "Vision 150회 정책 로드 오류")
     check(len(COMMANDS) == 6, "18초 명령 시험 구성이 바뀌었습니다.")
+    return dict(seed=SEED, model=str(RUN/"model_149.pt"), files=fingerprints(),
+                commands=COMMANDS, steps_per_command=150, obstacle_steps=600, batches=floor_batches(MAPS))
+
+
+def floor_batches(paths):
+    """Smooth 단독 시험에는 Refined 맵과 과거 체크포인트를 요구하지 않는다."""
+    from spot_terrain_evaluation import obstacle_scenarios
+
     maps = {}
-    for key, path in MAPS.items():
+    for key, path in paths.items():
         meta = read(path/"terrain_meta.json")
         h = np.load(path/"terrain_height.npy")
         check(list(h.shape) == meta["shape"] and np.isfinite(h).all() and
@@ -71,13 +78,14 @@ def make_plan():
             i, j = (round((p[k]+10)/meta["resolution"]) for k in ("x", "y"))
             check(abs(float(h[j, i])-p["z"]) < .001, "스폰 높이 불일치")
         maps[key] = pts
-    points = maps["refined"]
+    points = maps.get("refined", maps["smooth"])
     coords = [(p["x"], p["y"]) for p in points]
     check(len(set(coords)) == COUNT and coords == [(p["x"], p["y"]) for p in maps["smooth"]],
           "두 맵의 출발 좌표 또는 순서가 다릅니다.")
-    gt = read(MAPS["refined"]/"world_gt.json")
-    other = read(MAPS["smooth"]/"world_gt.json")
-    check(all(gt[g] == other[g] for g in ("rocks", "logs", "litter", "stumps")), "장애물 배치 불일치")
+    gt = read(paths["smooth"]/"world_gt.json")
+    if "refined" in paths:
+        other = read(paths["refined"]/"world_gt.json")
+        check(all(gt[g] == other[g] for g in ("rocks", "logs", "litter", "stumps")), "장애물 배치 불일치")
     batches = {}
     for angle in range(0, 360, 45):
         rows = []
@@ -93,10 +101,9 @@ def make_plan():
     for label, rows in batches.items():
         for i, r in enumerate(rows):
             r.update(id=f"{label}_{i:03}", env_id=i,
-                     refined_deg=points[r["spawn"]]["max_slope_deg"],
+                     refined_deg=points[r["spawn"]]["max_slope_deg"] if "refined" in maps else None,
                      smooth_deg=maps["smooth"][r["spawn"]]["max_slope_deg"])
-    return dict(seed=SEED, model=str(RUN/"model_149.pt"), files=fingerprints(),
-                commands=COMMANDS, steps_per_command=150, obstacle_steps=600, batches=batches)
+    return batches
 
 
 if __name__ == "__main__":
