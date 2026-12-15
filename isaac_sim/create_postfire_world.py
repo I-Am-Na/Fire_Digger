@@ -70,6 +70,9 @@ SPAWN_BASE_Z_HINT_M = 0.6             # 참고값: 지면 위 몸통 높이 (Isa
 
 # ---------------- 물체 크기 (m) ----------------
 EMBER_DIAMETER_M, EMBER_THICKNESS_M, EMBER_TEMP_C = 0.15, (0.03, 0.05), (220, 380)
+BURIED_EMBER_RATIO = 0.5              # 잔불 중 지중 잔불(buried_ember_zone + soil_cover) 비율 (짝수 인덱스)
+BURIED_EMBER_TEMP_C = (55, 95)        # INTERFACE_SPEC 2.2: 1차 의심 구역(buried_ember_zone) 표면 온도 (°C)
+SOIL_COVER_CLODS = 16                 # 지중 잔불 상부 물리 낙엽·부엽토 덮개 조각 수 (갈퀴 굴착 제거 대상)
 ROCK_SURFACE_R_M = (0.25, 0.45)       # 지면 위 돌 반경
 ROCK_EMBED_R_M = (0.30, 0.55)         # 박힌 돌 반경
 ROCK_EMBED_EXPOSED_M = (0.06, 0.13)   # 박힌 돌이 땅 위로 나온 높이 (≤ STEP_OK_M)
@@ -890,6 +893,48 @@ def _build_ember(stage, path, rng, q, H, u, glow):
     return root, z + thick / 2
 
 
+def _build_soil_cover(stage, cover_path, rng, q, H, u):
+    """지중 잔불 상부 물리 낙엽·부엽토 덮개(soil_cover, RigidBody 16조각) 생성."""
+    from pxr import PhysxSchema
+
+    cover_root = UsdGeom.Xform.Define(stage, cover_path)
+    cx, cy = q["x"], q["y"]
+    layers = (8, 8)
+    ring_r = 0.125
+    idx = 0
+    for layer, count in enumerate(layers):
+        n_ring = count - 1
+        offset = layer * math.pi / max(1, n_ring)
+        for j in range(count):
+            if j == 0:
+                px, py = cx, cy
+            else:
+                ang = offset + 2.0 * math.pi * (j - 1) / n_ring
+                px = cx + ring_r * math.cos(ang)
+                py = cy + ring_r * math.sin(ang)
+            sx = rng.uniform(0.055, 0.08)
+            sy = rng.uniform(0.055, 0.08)
+            sz = rng.uniform(0.025, 0.04)
+            surf_z = _height_at(H, px, py)
+            pz = surf_z + 0.03 + layer * 0.048 + sz * 0.5
+
+            clod = UsdGeom.Cube.Define(stage, f"{cover_path}/clod_{idx:02d}")
+            idx += 1
+            clod.CreateSizeAttr(1.0 * u)
+            clod.AddTranslateOp().Set(Gf.Vec3d(px * u, py * u, pz * u))
+            clod.AddRotateXYZOp().Set(Gf.Vec3f(rng.uniform(-6.0, 6.0), rng.uniform(-6.0, 6.0), rng.uniform(0.0, 180.0)))
+            clod.AddScaleOp().Set(Gf.Vec3f(sx, sy, sz))
+            c_val = rng.uniform(0.08, 0.20)
+            clod.CreateDisplayColorAttr([(c_val * 1.15, c_val * 0.85, c_val * 0.62)])
+
+            prim = clod.GetPrim()
+            UsdPhysics.RigidBodyAPI.Apply(prim)
+            UsdPhysics.CollisionAPI.Apply(prim)
+            UsdPhysics.MassAPI.Apply(prim).CreateMassAttr(rng.uniform(0.03, 0.06))
+            PhysxSchema.PhysxRigidBodyAPI.Apply(prim).CreateMaxDepenetrationVelocityAttr(0.3 * u)
+    return cover_root
+
+
 # ======================= RL 스폰 후보 =======================
 def _max_filter(a, k):
     """(2k+1)² 정사각 창 최댓값 (가장자리는 창을 자름)."""
@@ -1340,12 +1385,50 @@ def generate_world(stage, repo, out_dir, label_prim=_label):
             name = f"Ember_{k:02d}"
             path = f"{ROOT}/Embers/{name}"
             root, ztop = _build_ember(stage, path, rng, q, H, u, glow)
-            temp, label = temp_rng.randint(*EMBER_TEMP_C), "exposed_ember"
-            label_prim(root.GetPrim(), label, temp)
-            gt["embers"].append({"id": name, "prim_path": path, "label": label, "kind": "exposed",
-                                 "x": round(q["x"], 3), "y": round(q["y"], 3), "z": round(ztop, 3), "temp_c": temp,
-                                 "radius_m": EMBER_DIAMETER_M / 2, "thickness_m": round(q["thickness"], 3)})
-            strength = _smoke_strength(temp)
+            exposed_temp = temp_rng.randint(*EMBER_TEMP_C)
+            is_buried = BURIED_EMBER_RATIO > 0.0 and (k % 2 == 0) and (
+                (k // 2) < int(round(N_PER_TYPE * BURIED_EMBER_RATIO))
+            )
+            label_prim(root.GetPrim(), "exposed_ember", exposed_temp)
+            if is_buried:
+                buried_temp = temp_rng.randint(*BURIED_EMBER_TEMP_C)
+                UsdGeom.Xform.Define(stage, f"{ROOT}/SoilCovers")
+                cover_path = f"{ROOT}/SoilCovers/{name}_soil_cover"
+                cover_root = _build_soil_cover(stage, cover_path, rng, q, H, u)
+                # 상부 덮개는 독립 형제 그룹 아래에 두어 월드 좌표 2중 변환 및 exposed_ember 라벨 상속 충돌을 방지
+                label_prim(cover_root.GetPrim(), "buried_ember_zone", buried_temp)
+                gt["embers"].append({
+                    "id": name,
+                    "prim_path": path,
+                    "cover_prim_path": cover_path,
+                    "label": "buried_ember_zone",
+                    "cover_label": "soil_cover",
+                    "exposed_label": "exposed_ember",
+                    "kind": "buried",
+                    "x": round(q["x"], 3),
+                    "y": round(q["y"], 3),
+                    "z": round(ztop, 3),
+                    "temp_c": buried_temp,
+                    "exposed_temp_c": exposed_temp,
+                    "radius_m": EMBER_DIAMETER_M / 2,
+                    "thickness_m": round(q["thickness"], 3),
+                })
+                smoke_temp = buried_temp
+            else:
+                gt["embers"].append({
+                    "id": name,
+                    "prim_path": path,
+                    "label": "exposed_ember",
+                    "kind": "exposed",
+                    "x": round(q["x"], 3),
+                    "y": round(q["y"], 3),
+                    "z": round(ztop, 3),
+                    "temp_c": exposed_temp,
+                    "radius_m": EMBER_DIAMETER_M / 2,
+                    "thickness_m": round(q["thickness"], 3),
+                })
+                smoke_temp = exposed_temp
+            strength = _smoke_strength(smoke_temp)
             smoke_src.append((q["x"], q["y"], _height_at(H, q["x"], q["y"]), strength))
             gt["smoke"].append({"id": f"Smoke_{k:02d}", "ember_id": name, "x": round(q["x"], 3), "y": round(q["y"], 3),
                                 "z_base": round(_height_at(H, q["x"], q["y"]), 3), "plume_height_m": SMOKE_PLUME_M["height"],
@@ -1412,10 +1495,30 @@ def generate_world(stage, repo, out_dir, label_prim=_label):
                                       "blocked_slope_deg": SLOPE_LIMIT_DEG},
                             **spawn_stats, "points": spawn_pts},
         "terrain_meta.json": meta,
-        "world_gt.json": {"frame": "map", "unit": "m", "seed": SEED, "temps_c": TEMPS_C, "spawn_xyz": spawn_xyz, **gt},
-        "embers_gt.json": {"frame": "map", "unit": "m", "seed": SEED, "labels": ["exposed_ember"],
-                           "temp_range_c": {"exposed_ember": list(EMBER_TEMP_C)},
-                           "embers": gt["embers"]},
+        "world_gt.json": {
+            "frame": "map",
+            "unit": "m",
+            "seed": SEED,
+            "temps_c": TEMPS_C,
+            "labels": ["exposed_ember", "buried_ember_zone", "soil_cover"],
+            "temp_range_c": {
+                "exposed_ember": list(EMBER_TEMP_C),
+                "buried_ember_zone": list(BURIED_EMBER_TEMP_C),
+            },
+            "spawn_xyz": spawn_xyz,
+            **gt,
+        },
+        "embers_gt.json": {
+            "frame": "map",
+            "unit": "m",
+            "seed": SEED,
+            "labels": ["exposed_ember", "buried_ember_zone", "soil_cover"],
+            "temp_range_c": {
+                "exposed_ember": list(EMBER_TEMP_C),
+                "buried_ember_zone": list(BURIED_EMBER_TEMP_C),
+            },
+            "embers": gt["embers"],
+        },
     }
     for name, data in files.items():
         (out_dir / name).write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")

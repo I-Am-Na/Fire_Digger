@@ -98,6 +98,11 @@ def _is_visited(
     return False
 
 
+MAX_COVERAGE_LANES = 200
+MAX_COVERAGE_SPAN_M = 1000.0
+MAX_LANE_SAMPLES = 2000
+
+
 def _filter_lane_segments(
     y: float,
     x_start: float,
@@ -114,7 +119,7 @@ def _filter_lane_segments(
 
     radius_sq = radius_m * radius_m
     length = abs(x_end - x_start)
-    n_samples = max(2, int(math.ceil(length / max(0.1, sample_step_m))) + 1)
+    n_samples = min(MAX_LANE_SAMPLES, max(2, int(math.ceil(length / max(0.1, sample_step_m))) + 1))
     xs = [x_start + (x_end - x_start) * (k / (n_samples - 1)) for k in range(n_samples)]
 
     out_pts: list[tuple[float, float]] = []
@@ -157,12 +162,21 @@ def generate_boustrophedon_coverage(
     y0, y1 = (min_y, max_y) if min_y <= max_y else (max_y, min_y)
     spacing = max(0.2, float(lane_spacing_m))
 
-    # 레인 y 좌표 목록 생성
-    ys: list[float] = []
-    y_cur = y0
-    while y_cur <= y1 + 1e-6:
-        ys.append(min(y_cur, y1))
-        y_cur += spacing
+    span_x = x1 - x0
+    span_y = y1 - y0
+    if not (math.isfinite(span_x) and math.isfinite(span_y)) or span_x > MAX_COVERAGE_SPAN_M or span_y > MAX_COVERAGE_SPAN_M:
+        raise ValueError(f"Coverage area span exceeds limit ({MAX_COVERAGE_SPAN_M}m)")
+
+    # 부동소수점 반올림으로 좌표가 증가하지 않는 거대 좌표 입력 차단
+    if span_y > 0.0 and (y0 + spacing) == y0:
+        raise ValueError("Coordinate magnitude too large for lane_spacing_m precision")
+
+    est_lanes = int(math.floor(span_y / spacing)) + 1
+    if est_lanes > MAX_COVERAGE_LANES:
+        raise ValueError(f"Too many coverage lanes ({est_lanes} > {MAX_COVERAGE_LANES}); increase lane_spacing_m")
+
+    # 정수 인덱스 기반 레인 y 좌표 생성 (무한 루프 원천 차단)
+    ys: list[float] = [min(y0 + i * spacing, y1) for i in range(est_lanes)]
     if not ys:
         ys = [y0]
     elif abs(ys[-1] - y1) > 0.15 * spacing:

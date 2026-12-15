@@ -572,7 +572,7 @@ string message                      # 상세 로그 또는 실패 사유
     "visited_radius_m": null
   }
   ```
-  - *(선택 필드)* `exclude_visited: true` 지정 시 주행 중 누적된 기탐색 구역(반경 `visited_radius_m`, 미지정 시 `lane_spacing_m * 0.55`)을 제외한 미탐색 ㄹ자 구간만 생성합니다.
+  - *(선택 필드)* `exclude_visited: true` 지정 시 주행 중 누적된 기탐색 구역(반경 `visited_radius_m`, 미지정 시 `max(0.5, lane_spacing_m * 0.55)`)을 제외한 미탐색 ㄹ자 구간만 생성합니다.
   - 누적 기탐색 좌표는 `GET /api/path/visited`로 조회하고 `DELETE /api/path/visited`로 초기화합니다.
 - **Response (`200 OK`):**
   ```json
