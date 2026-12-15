@@ -127,3 +127,112 @@
 > ✅ 게이트 통과 → `curriculum_phase1_best.pt` 저장, Phase 2(경사 0~25° (레벨당 2.5°))로 진행.
 
 ---
+
+
+## [Curriculum Phase 2] 경사 0~25° (레벨당 2.5°) 시도 1 — **FAIL** (2026-12-15 11:59:21)
+- 상세 보고서: `/home/rokey/Fire_Digger/isaac_sim/rl/reports/curriculum/20261215_110358/phase2_a1.md`
+- 영상: `/home/rokey/Fire_Digger/isaac_sim/rl/videos/curriculum_20261215_110358_phase2_a1.mp4`
+
+| 지표 | 측정값 | 기준 | 판정 |
+| :--- | :---: | :---: | :---: |
+| 전체 생존율 | `0.838` | `>= 0.92` | **FAIL** |
+| 최고 난이도(상위 2레벨) 생존율 | `0.425` | `>= 0.85` | **FAIL** |
+| 선속도 추종 오차 (m/s) | `0.096` | `<= 0.22` | **PASS** |
+
+> ❌ 미달 항목: 전체 생존율, 최고 난이도(상위 2레벨) 생존율. 다음 단계로 넘어가지 않고 Phase 2 를 `last` 가중치에서 이어서 재학습 (시도 2/3, lr 2e-4).
+
+---
+
+
+## [Curriculum Phase 2] 경사 0~25° (레벨당 2.5°) 시도 2 — **PASS** (2026-12-15 12:18:26)
+- 상세 보고서: `/home/rokey/Fire_Digger/isaac_sim/rl/reports/curriculum/20261215_110358/phase2_a2.md`
+- 영상: `/home/rokey/Fire_Digger/isaac_sim/rl/videos/curriculum_20261215_110358_phase2_a2.mp4`
+
+| 지표 | 측정값 | 기준 | 판정 |
+| :--- | :---: | :---: | :---: |
+| 전체 생존율 | `0.990` | `>= 0.92` | **PASS** |
+| 최고 난이도(상위 2레벨) 생존율 | `0.980` | `>= 0.85` | **PASS** |
+| 선속도 추종 오차 (m/s) | `0.070` | `<= 0.22` | **PASS** |
+
+> ✅ 게이트 통과 → `curriculum_phase2_best.pt` 저장, Phase 3(혼합 지형 (경사+잔요철·굴곡 언덕·요철))로 진행.
+
+---
+
+
+## [Curriculum Phase 3] 혼합 지형 (경사+잔요철·굴곡 언덕·요철) 시도 1 — **PASS** (2026-12-15 12:34:14)
+- 상세 보고서: `/home/rokey/Fire_Digger/isaac_sim/rl/reports/curriculum/20261215_110358/phase3_a1.md`
+- 영상: `/home/rokey/Fire_Digger/isaac_sim/rl/videos/curriculum_20261215_110358_phase3_a1.mp4`
+
+| 지표 | 측정값 | 기준 | 판정 |
+| :--- | :---: | :---: | :---: |
+| 전체 생존율 | `0.985` | `>= 0.9` | **PASS** |
+| 최고 난이도(상위 2레벨) 생존율 | `0.945` | `>= 0.8` | **PASS** |
+| 선속도 추종 오차 (m/s) | `0.071` | `<= 0.25` | **PASS** |
+
+> ✅ 게이트 통과 → `curriculum_phase3_best.pt` 저장, Phase 4(평활화 산지 맵 (지형만))로 진행.
+
+---
+
+
+## [Curriculum Phase 4] 평활화 산지 맵 (지형만) 시도 1 — **PASS** (2026-12-15 13:00:22)
+- 상세 보고서: `/home/rokey/Fire_Digger/isaac_sim/rl/reports/curriculum/20261215_110358/phase4_a1.md`
+- 영상: `/home/rokey/Fire_Digger/isaac_sim/rl/videos/curriculum_20261215_110358_phase4_a1.mp4`
+
+| 지표 | 측정값 | 기준 | 판정 |
+| :--- | :---: | :---: | :---: |
+| 전체 생존율 | `0.975` | `>= 0.9` | **PASS** |
+| 선속도 추종 오차 (m/s) | `0.097` | `<= 0.25` | **PASS** |
+
+> ✅ 게이트 통과 → `curriculum_phase4_best.pt` 저장, Phase 5(평활화 산지 맵 (돌·통나무·그루터기·낙엽 포함))로 진행.
+
+---
+
+
+## [Curriculum Phase 5] 평활화 산지 맵 (돌·통나무·그루터기·낙엽 포함) 시도 1 — **FAIL** (2026-12-15 13:43:57)
+- 상세 보고서: `/home/rokey/Fire_Digger/isaac_sim/rl/reports/curriculum/20261215_110358/phase5_a1.md`
+- 영상: `/home/rokey/Fire_Digger/isaac_sim/rl/videos/curriculum_20261215_110358_phase5_a1.mp4`
+
+| 지표 | 측정값 | 기준 | 판정 |
+| :--- | :---: | :---: | :---: |
+| 전체 생존율 | `0.641` | `>= 0.85` | **FAIL** |
+| 선속도 추종 오차 (m/s) | `0.154` | `<= 0.3` | **PASS** |
+
+> ❌ 미달 항목: 전체 생존율. 다음 단계로 넘어가지 않고 Phase 5 를 `best` 가중치에서 이어서 재학습 (시도 2/3, lr 2e-4).
+
+---
+
+
+## [Curriculum] Phase 4·5 결과 무효화 (2026-12-15 13:55:24)
+- 원인: 평활화 산지 맵(삼각형 128만 개) × 4096대에서 PhysX `collisionStackSize`(64 MB) 넘침 → 접촉 누락으로 에피소드가 평균 5스텝 만에 종료(학습 생존율 ~1%). Phase 4 평가 로그에도 넘침 1263회 → Phase 4 PASS 판정 신뢰 불가.
+- 조치: GPU 충돌 버퍼 확대(collision stack 512 MB 등), Phase 4·5 마찰 합성을 맵 의도대로 average(로봇 재질 multiply 우선 적용 문제 수정), 마찰 랜덤화 make_consistent. 수정 후 4096대 시험: 넘침 0회, 에피소드 650스텝, 생존 0.78~0.85.
+- 기존 결과는 `*_overflow_invalid` 이름으로 보존하고 Phase 4부터 `curriculum_phase3_best.pt` 로 재학습.
+
+---
+
+
+## [Curriculum Phase 4] 평활화 산지 맵 (지형만) 시도 1 — **PASS** (2026-12-15 14:07:09)
+- 상세 보고서: `/home/rokey/Fire_Digger/isaac_sim/rl/reports/curriculum/20261215_110358/phase4_a1.md`
+- 영상: `/home/rokey/Fire_Digger/isaac_sim/rl/videos/curriculum_20261215_110358_phase4_a1.mp4`
+
+| 지표 | 측정값 | 기준 | 판정 |
+| :--- | :---: | :---: | :---: |
+| 전체 생존율 | `0.990` | `>= 0.9` | **PASS** |
+| 선속도 추종 오차 (m/s) | `0.078` | `<= 0.25` | **PASS** |
+
+> ✅ 게이트 통과 → `curriculum_phase4_best.pt` 저장, Phase 5(평활화 산지 맵 (돌·통나무·그루터기·낙엽 포함))로 진행.
+
+---
+
+
+## [Curriculum Phase 5] 평활화 산지 맵 (넘을 수 있는 장애물 ≤30 cm: 돌·통나무 + 낙엽) 시도 1 — **PASS** (2026-12-15 14:32:50)
+- 상세 보고서: `/home/rokey/Fire_Digger/isaac_sim/rl/reports/curriculum/20261215_110358/phase5_a1.md`
+- 영상: `/home/rokey/Fire_Digger/isaac_sim/rl/videos/curriculum_20261215_110358_phase5_a1.mp4`
+
+| 지표 | 측정값 | 기준 | 판정 |
+| :--- | :---: | :---: | :---: |
+| 전체 생존율 | `0.957` | `>= 0.85` | **PASS** |
+| 선속도 추종 오차 (m/s) | `0.095` | `<= 0.3` | **PASS** |
+
+> ✅ 게이트 통과 → `curriculum_phase5_best.pt` 저장, 모든 단계 완료.
+
+---

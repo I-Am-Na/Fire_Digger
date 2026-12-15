@@ -31,7 +31,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = argparse.ArgumentParser(description="Fire_Digger 커리큘럼 단계 실행기")
     p.add_argument("--mode", choices=["train", "eval", "video", "viewer"], required=True)
-    p.add_argument("--phase", type=int, choices=[1, 2, 3, 4], required=True)
+    p.add_argument("--phase", type=int, choices=[1, 2, 3, 4, 5], required=True)
     p.add_argument("--attempt", type=int, default=1)
     p.add_argument("--session_dir", type=str, required=True)
     p.add_argument("--ckpt", type=str, default=None, help="train: 초기 가중치 / eval·video: 평가할 가중치")
@@ -569,7 +569,8 @@ def _segments(phase: int, tinfo) -> list[dict]:
             {"label": "rough slope downhill", "level": 9, "type": "slope_rough_up", "secs": 7, "cmds": fwd},
             {"label": "small bumps", "level": 5, "type": "rough", "secs": 8, "cmds": [(0, (0.8, 0, 0)), (4, (0.4, 0.2, 0.5))]},
         ]
-    return [{"label": f"real postfire map #{i + 1}", "level": None, "type": None, "secs": 10,
+    name = "smoothed mountain (terrain)" if phase == 4 else "smoothed mountain + rocks/logs/stumps"
+    return [{"label": f"{name} #{i + 1}", "level": None, "type": None, "secs": 10,
              "cmds": [(0, (0.7, 0, 0)), (6, (0.5, 0, 0.4))]} for i in range(3)]
 
 

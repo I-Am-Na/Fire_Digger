@@ -93,3 +93,48 @@ def joint_deviation_l1_moving(
     cmd = env.command_manager.get_command(command_name)
     moving = (torch.linalg.vector_norm(cmd[:, :2], dim=-1) > 0.1) | (cmd[:, 2].abs() > 0.1)
     return dev * torch.where(moving, move_scale, stand_scale)
+
+
+# ───────── 경로 기반 지형 커리큘럼 ─────────
+# Isaac Lab 기본 terrain_levels_vel 은 '출발점 직선거리 > 4 m' 일 때만 승급하고 '직선거리 < 0.5·|cmd|·T' 이면 강등한다.
+# 회전 명령(ang_vel_z)이 섞이면 잘 걸어도 원을 그려 직선거리가 짧아 → 생존율 99.6% 인데 평균 레벨이 2.5 → 0.8 로 붕괴했다.
+# 여기서는 명령 방향으로 실제 진행한 경로 길이 / 명령 경로 길이 비율과 넘어짐 여부로 판정한다.
+def path_progress_tracker(env: ManagerBasedRLEnv, command_name: str = "base_velocity") -> torch.Tensor:
+    """보상 0 을 반환하며 매 스텝 '명령 방향 진행 경로'와 '명령 경로'를 누적한다 (커리큘럼 판정용)."""
+    robot = env.scene["robot"]
+    cmd = env.command_manager.get_command(command_name)[:, :2]
+    c = torch.linalg.vector_norm(cmd, dim=-1)
+    along = (robot.data.root_lin_vel_b[:, :2] * cmd).sum(-1) / c.clamp_min(1e-6)
+    prog = torch.minimum(along.clamp_min(0.0), c)
+    if not hasattr(env, "_fdc_path"):
+        env._fdc_path = torch.zeros(env.num_envs, device=env.device)
+        env._fdc_cmd_path = torch.zeros(env.num_envs, device=env.device)
+    env._fdc_path += prog * env.step_dt
+    env._fdc_cmd_path += c * env.step_dt
+    return torch.zeros(env.num_envs, device=env.device)
+
+
+def terrain_levels_path(
+    env: ManagerBasedRLEnv,
+    env_ids,
+    up_ratio: float = 0.70,
+    down_ratio: float = 0.40,
+    min_cmd_path_m: float = 2.0,
+) -> torch.Tensor:
+    """넘어지지 않고 명령 경로의 70% 이상 진행 → 승급, 넘어지거나 40% 미만 → 강등."""
+    terrain = env.scene.terrain
+    if not hasattr(env, "_fdc_path"):
+        return torch.mean(terrain.terrain_levels.float())
+    ids = torch.as_tensor(env_ids, device=env.device, dtype=torch.long)
+    path = env._fdc_path[ids]
+    cmd_path = env._fdc_cmd_path[ids]
+    fell = env.termination_manager.terminated[ids]
+    ratio = path / cmd_path.clamp_min(1e-6)
+    active = cmd_path >= min_cmd_path_m
+    move_up = (~fell) & active & (ratio >= up_ratio)
+    move_down = fell | (active & (ratio < down_ratio))
+    move_down &= ~move_up
+    terrain.update_env_origins(ids, move_up, move_down)
+    env._fdc_path[ids] = 0.0
+    env._fdc_cmd_path[ids] = 0.0
+    return torch.mean(terrain.terrain_levels.float())

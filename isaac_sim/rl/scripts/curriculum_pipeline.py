@@ -1,4 +1,4 @@
-"""평지 → 경사 0~25° → 혼합 지형 → 실제 산불 맵 지형 커리큘럼 자동 진행기 (일반 python3, Isaac 불필요).
+"""평지 → 경사 0~25° → 혼합 지형 → 평활화 산지(지형) → 평활화 산지(장애물) 커리큘럼 자동 진행기 (일반 python3, Isaac 불필요).
 각 단계: [학습 + 실시간 뷰어] → [best/last 고정 평가] → 게이트 판정 → [MP4 녹화] → [결과 보고서].
 게이트 미달이면 다음 단계로 넘어가지 않고 같은 단계를 이어서 재학습(최대 --max_attempts 회), 그래도 미달이면 중단·보고.
 연동: scripts/curriculum_train.py (isaaclab.sh -p), curriculum_dashboard/server.py (웹 진행 현황),
@@ -31,8 +31,10 @@ PHASES = {
         "gate": {"survival": 0.92, "top_survival": 0.85, "vel_err": 0.22, "train_level": 5.0}},
     3: {"name": "혼합 지형 (경사+잔요철·굴곡 언덕·요철)", "iters": 1000, "min_iters": 300,
         "gate": {"survival": 0.90, "top_survival": 0.80, "vel_err": 0.25, "train_level": 5.0}},
-    4: {"name": "실제 산불 맵 지형 (장애물 제외)", "iters": 600, "min_iters": 200,
+    4: {"name": "평활화 산지 맵 (지형만)", "iters": 600, "min_iters": 200,
         "gate": {"survival": 0.90, "vel_err": 0.25}},
+    5: {"name": "평활화 산지 맵 (넘을 수 있는 장애물 ≤30 cm: 돌·통나무 + 낙엽)", "iters": 1000, "min_iters": 300,
+        "gate": {"survival": 0.85, "vel_err": 0.30}},
 }
 GATE_LABEL = {
     "survival": ("전체 생존율", ">="), "top_survival": ("최고 난이도(상위 2레벨) 생존율", ">="),
@@ -211,8 +213,8 @@ def write_report(state: dict, ph: int, att: dict, report_dir: Path) -> Path:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--start_phase", type=int, default=1, choices=[1, 2, 3, 4])
-    ap.add_argument("--end_phase", type=int, default=4, choices=[1, 2, 3, 4])
+    ap.add_argument("--start_phase", type=int, default=1, choices=list(PHASES))
+    ap.add_argument("--end_phase", type=int, default=max(PHASES), choices=list(PHASES))
     ap.add_argument("--init_ckpt", type=str, default=None, help="start_phase 초기 가중치 (기본: Phase1 은 model_8k.pt)")
     ap.add_argument("--max_attempts", type=int, default=3)
     ap.add_argument("--num_envs", type=int, default=4096)
@@ -241,6 +243,15 @@ def main() -> None:
         "current": None,
     }
     state["status"] = "running"
+    # 이어하기: 단계 구성이 바뀌었으면 기존 시도 기록은 보존하고 이름·기준만 갱신, 새 단계 추가
+    by_phase = {p_["phase"]: p_ for p_ in state["phases"]}
+    state["phases"] = []
+    for p, spec_ in PHASES.items():
+        e = by_phase.get(p) or {"phase": p, "status": "pending", "attempts": []}
+        if e["status"] != "passed" and not e["attempts"]:
+            e["status"] = "pending"
+        e.update(name=spec_["name"], gate=spec_["gate"])
+        state["phases"].append(e)
 
     def save_state():
         state["updated_at"] = time.time()
@@ -263,7 +274,7 @@ def main() -> None:
         ph_init = init
         passed = False
         for attempt in range(len(pst["attempts"]) + 1, a.max_attempts + 1):
-            iters = int(spec["iters"] * a.iter_scale * (1.0 if attempt == 1 else 0.6))
+            iters = int(spec["iters"] * a.iter_scale * (1.0 if attempt == 1 else 0.8))
             args = ["--mode", "train", "--phase", str(ph), "--attempt", str(attempt), "--session_dir", str(session),
                     "--iterations", str(iters), "--min_iterations", str(int(spec["min_iters"] * a.iter_scale * (1.0 if attempt == 1 else 0.5))),
                     "--num_envs", str(a.num_envs), "--gate", json.dumps(spec["gate"]), "--seed", str(42 + attempt)]
@@ -272,21 +283,26 @@ def main() -> None:
             if attempt > 1:
                 # 재학습: 같은 단계를 이어서, 더 낮은 학습률·약간 높은 탐색으로 정체 탈출
                 args += ["--critic_warmup", "5", "--lr", "2e-4", "--entropy_coef", "0.006"]
-            set_cur(ph, attempt, "train")
-            viewer, viewer_next = None, time.time() + 90  # 학습 초기화(GPU) 후 뷰어 시작
-            train_proc_log = session / f"phase{ph}_a{attempt}_train.log"
-            with train_proc_log.open("a", encoding="utf-8") as f:
-                f.write(f"$ train {' '.join(args)}\n")
-            proc = subprocess.Popen(["./isaaclab.sh", "-p", str(TRAIN), *args], cwd=LAB, env=isaac_env(),
-                                    stdout=train_proc_log.open("a", encoding="utf-8"), stderr=subprocess.STDOUT, start_new_session=True)
-            while proc.poll() is None:
-                if not a.no_viewer and viewer is None and time.time() > viewer_next and (session / "latest_policy.pt").is_file():
-                    viewer = start_viewer(ph, session)
-                if viewer is not None and viewer.poll() is not None:
-                    viewer, viewer_next = None, time.time() + 120  # 창을 닫았거나 오류 → 2분 뒤 재시작
-                time.sleep(5)
-            stop_proc(viewer)
             attempt_dir = session / f"phase{ph}_a{attempt}"
+            train_proc_log = session / f"phase{ph}_a{attempt}_train.log"
+            if (attempt_dir / "train_summary.json").is_file():
+                print(f"[pipeline] Phase {ph} 시도 {attempt}: 학습 결과가 이미 있어 평가부터 이어서 진행", flush=True)
+                proc = subprocess.Popen(["true"])
+                proc.wait()
+            else:
+                set_cur(ph, attempt, "train")
+                with train_proc_log.open("a", encoding="utf-8") as f:
+                    f.write(f"$ train {' '.join(args)}\n")
+                proc = subprocess.Popen(["./isaaclab.sh", "-p", str(TRAIN), *args], cwd=LAB, env=isaac_env(),
+                                        stdout=train_proc_log.open("a", encoding="utf-8"), stderr=subprocess.STDOUT, start_new_session=True)
+                viewer, viewer_next = None, time.time() + 90  # 학습 초기화(GPU) 후 뷰어 시작
+                while proc.poll() is None:
+                    if not a.no_viewer and viewer is None and time.time() > viewer_next and (session / "latest_policy.pt").is_file():
+                        viewer = start_viewer(ph, session)
+                    if viewer is not None and viewer.poll() is not None:
+                        viewer, viewer_next = None, time.time() + 120  # 창을 닫았거나 오류 → 2분 뒤 재시작
+                    time.sleep(5)
+                stop_proc(viewer)
             summ_path = attempt_dir / "train_summary.json"
             if proc.returncode != 0 or not summ_path.is_file():
                 state["status"] = f"error: Phase {ph} 학습 프로세스 실패 (로그 {train_proc_log})"

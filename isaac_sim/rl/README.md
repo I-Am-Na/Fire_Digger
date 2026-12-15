@@ -50,6 +50,7 @@ FIRE_DIGGER_WORLD_DIR=/path/to/other_world ./isaac_sim/rl/run_spot.sh smoke
 ./run_spot.sh curriculum --start_phase 3       # checkpoints/curriculum_phase2_best.pt 에서 이어서
 ./run_spot.sh curriculum --no_viewer           # 실시간 GUI 뷰어 없이
 ./run_spot.sh curriculum-dashboard             # 웹 대시보드만 따로 (http://127.0.0.1:8770)
+./run_spot.sh curriculum-play                  # Phase 5 정책 키보드 조종 (↑↓←→ 이동, Z/X 회전, -/= 속도, L 다시 스폰, C 카메라)
 ```
 
 - 단계마다 학습 → best/last 평가 → 게이트 판정 → MP4 녹화 → 보고서 순서. **미달이면 다음 단계로 가지 않고** 같은 단계를 이어서 재학습(최대 3회), 그래도 미달이면 중단.

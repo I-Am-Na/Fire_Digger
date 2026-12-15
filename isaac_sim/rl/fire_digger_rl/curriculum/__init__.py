@@ -1,4 +1,4 @@
-"""평지→경사→혼합→실제맵 커리큘럼 태스크 gym 등록 (Spot+팔·갈퀴, 2~4 kg 하중, spot_vision 235D).
+"""평지→경사→혼합→평활화 산지(지형)→평활화 산지(장애물) 커리큘럼 태스크 gym 등록 (Spot+팔·갈퀴, 2~4 kg 하중, spot_vision 235D).
 태스크 ID 와 단계 이름은 PHASE_META 한 곳에서 관리하며 scripts/curriculum_train.py 가 사용한다.
 """
 
@@ -11,7 +11,8 @@ PHASE_META = {
     1: ("FireDigger-Curriculum-Flat-v0", "SpotCurriculumFlatEnvCfg", "평지"),
     2: ("FireDigger-Curriculum-Slope-v0", "SpotCurriculumSlopeEnvCfg", "경사 0~25°"),
     3: ("FireDigger-Curriculum-Mixed-v0", "SpotCurriculumMixedEnvCfg", "혼합 지형"),
-    4: ("FireDigger-Curriculum-RealMap-v0", "SpotCurriculumRealEnvCfg", "실제 산불 맵 지형"),
+    4: ("FireDigger-Curriculum-SmoothTerrain-v0", "SpotCurriculumSmoothTerrainEnvCfg", "평활화 산지 맵 (지형만)"),
+    5: ("FireDigger-Curriculum-SmoothObstacle-v0", "SpotCurriculumSmoothObstacleEnvCfg", "평활화 산지 맵 (넘을 수 있는 장애물)"),
 }
 
 if gym is not None:

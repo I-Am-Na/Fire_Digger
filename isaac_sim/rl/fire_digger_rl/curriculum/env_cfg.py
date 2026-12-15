@@ -1,4 +1,4 @@
-"""Spot(+접힌 팔·갈퀴) + 2~4 kg 랜덤 하중(물탱크·호스 대비) 커리큘럼 환경: 평지 → 경사 0~25° → 혼합 → 실제 산불 맵 지형.
+"""Spot(+접힌 팔·갈퀴) + 2~4 kg 랜덤 하중(물탱크·호스 대비) 커리큘럼 환경: 평지 → 경사 0~25° → 혼합 → 평활화 산지(지형) → 평활화 산지(장애물).
 관측 235D·행동 12D 는 felipemohr/IsaacLab-Quadruped-Tasks spot_vision(model_8k.pt)과 100% 동일 (가중치 그대로 이식).
 보상은 원본 spot_vision 구조를 따르되 경사에서 잘 걷는 로봇을 감점하던 항목을 지면 법선 기준으로 교체 (rewards.py 참고).
 연동: fire_digger_rl/__init__.py (gym 등록), scripts/curriculum_train.py, prepare_spot.py (spot_stowed.usda).
@@ -38,6 +38,12 @@ from .terrains import FLAT_TERRAIN_CFG, MIXED_TERRAIN_CFG, SLOPE_TERRAIN_CFG
 
 DEFAULT_WORLD_DIR = Path(__file__).resolve().parents[3] / "postfire_world_refined"
 WORLD_DIR = str(Path(os.environ.get("FIRE_DIGGER_WORLD_DIR") or DEFAULT_WORLD_DIR).expanduser().resolve())
+# Phase 4·5: create_refined_smooth.py 로 만든 평활화 산지 맵 (2.5 cm 격자, git 제외 로컬 생성물)
+SMOOTH_WORLD_DIR = str(
+    Path(os.environ.get("FIRE_DIGGER_SMOOTH_WORLD_DIR") or DEFAULT_WORLD_DIR.with_name("postfire_world_refined_smooth"))
+    .expanduser()
+    .resolve()
+)
 
 ACTION_SCALE = 0.2  # model_8k.pt 와 동일
 BASE_HEIGHT_M = 0.50
@@ -179,6 +185,8 @@ class RewardsCfg:
         weight=-2.5e-7,
         params={"asset_cfg": SceneEntityCfg("robot", joint_names=".*"), "ramp_steps": 0},
     )
+    # 보상 0: 경로 기반 커리큘럼(terrain_levels_path)용 진행 거리 누적기
+    path_tracker = RewTerm(func=c_rew.path_progress_tracker, weight=1.0)
     # [수정] torque² → |τ·q̇| (2~4 kg 하중을 버티는 것 자체를 감점하지 않음)
     joint_power = RewTerm(func=c_rew.joint_power_l1, weight=-1.0e-3, params={"asset_cfg": SceneEntityCfg("robot", joint_names=".*")})
 
@@ -210,6 +218,7 @@ class EventsCfg:
             "dynamic_friction_range": (0.40, 1.00),
             "restitution_range": (0.0, 0.0),
             "num_buckets": 64,
+            "make_consistent": True,  # 운동마찰 ≤ 정지마찰
         },
     )
     # 물탱크·호스 대비: 현재 무게 + U(2, 4) kg
@@ -253,7 +262,8 @@ class EventsCfg:
 
 @configclass
 class CurriculumCfg:
-    terrain_levels = CurrTerm(func=base_mdp.terrain_levels_vel)
+    # [수정] 기본 terrain_levels_vel(직선거리 기준)은 회전 명령 때문에 잘 걷는 로봇을 강등시킴 → 경로 기반
+    terrain_levels = CurrTerm(func=c_rew.terrain_levels_path)
 
 
 @configclass
@@ -276,7 +286,15 @@ class SpotCurriculumFlatEnvCfg(ManagerBasedRLEnvCfg):
         self.sim.dt = 0.005
         self.sim.render_interval = self.decimation
         self.sim.physics_material = self.scene.terrain.physics_material
-        self.sim.physx.gpu_max_rigid_patch_count = 10 * 2**15
+        # [수정] 평활화 산지 맵(삼각형 128만 개) × 4096대에서 collisionStackSize 넘침 → 접촉 누락(지면 관통)으로
+        #        에피소드가 0.1 s 만에 종료됐다. 필요량(~281 MB)의 약 2배로 GPU 충돌 버퍼를 확보한다.
+        self.sim.physx.gpu_collision_stack_size = 2**29
+        self.sim.physx.gpu_max_rigid_contact_count = 2**24
+        self.sim.physx.gpu_max_rigid_patch_count = 2**22
+        self.sim.physx.gpu_found_lost_pairs_capacity = 2**23
+        self.sim.physx.gpu_total_aggregate_pairs_capacity = 2**23
+        self.sim.physx.gpu_heap_capacity = 2**27
+        self.sim.physx.gpu_temp_buffer_capacity = 2**25
         self.scene.contact_forces.update_period = self.sim.dt
         self.scene.terrain.terrain_generator = FLAT_TERRAIN_CFG
         self.curriculum.terrain_levels = None  # 평지는 레벨 없음
@@ -300,7 +318,7 @@ class SpotCurriculumSlopeEnvCfg(SpotCurriculumFlatEnvCfg):
         super().__post_init__()
         self.scene.terrain.terrain_generator = SLOPE_TERRAIN_CFG
         self.scene.terrain.max_init_terrain_level = 3
-        self.curriculum.terrain_levels = CurrTerm(func=base_mdp.terrain_levels_vel)
+        self.curriculum.terrain_levels = CurrTerm(func=c_rew.terrain_levels_path)
 
 
 @configclass
@@ -311,31 +329,54 @@ class SpotCurriculumMixedEnvCfg(SpotCurriculumFlatEnvCfg):
         super().__post_init__()
         self.scene.terrain.terrain_generator = MIXED_TERRAIN_CFG
         self.scene.terrain.max_init_terrain_level = 5
-        self.curriculum.terrain_levels = CurrTerm(func=base_mdp.terrain_levels_vel)
+        self.curriculum.terrain_levels = CurrTerm(func=c_rew.terrain_levels_path)
 
 
 @configclass
-class SpotCurriculumRealEnvCfg(SpotCurriculumFlatEnvCfg):
-    """Phase 4: 실제 산불 맵(postfire_world_refined) 지형만 (돌·통나무·낙엽 제외)."""
+class SpotCurriculumSmoothTerrainEnvCfg(SpotCurriculumFlatEnvCfg):
+    """Phase 4: 평활화 산지 맵(postfire_world_refined_smooth) 지형만 (돌·통나무·그루터기·낙엽 제외)."""
+
+    world_dir: str = SMOOTH_WORLD_DIR
+    with_obstacles: bool = False
 
     def __post_init__(self):
         super().__post_init__()
         from ..spot_vision_env_cfg import ensure_terrain_only_usd
 
+        wdir = self.world_dir
+        if not Path(wdir, "terrain_height.npy").is_file():
+            raise FileNotFoundError(f"평활화 맵 없음: {wdir} (isaac_sim/create_refined_smooth.py --skip-inspection 로 생성)")
+        if self.with_obstacles:
+            # [수정] Spot 최대 단차 30 cm 초과 장애물(그루터기 8, 통나무 2)은 학습 메시에서 제외 → 회피는 Nav2 costmap 담당
+            from .passable_mesh import ensure_passable_usd
+
+            usd = str(ensure_passable_usd(wdir))
+        else:
+            usd = str(ensure_terrain_only_usd(wdir))
         self.scene.terrain = TerrainImporterCfg(
-            prim_path="/World/ground",
-            terrain_type="usd",
-            usd_path=str(ensure_terrain_only_usd(WORLD_DIR)),
-            collision_group=-1,
-            debug_vis=False,
+            prim_path="/World/ground", terrain_type="usd", usd_path=usd, collision_group=-1, debug_vis=False
         )
+        # [수정] 로봇(재질 미지정 → 시뮬레이션 기본 재질)이 Phase 2·3 용 'multiply' 를 쓰면, 맵 재질('average')보다
+        #        우선해 실효 마찰이 0.8×로봇(정지 0.36~0.88)로 낮아진다. 맵 작성 의도대로 평균 합성을 쓴다.
+        #        → 지면 정지 0.63~0.95 / 낙엽 0.53~0.85
+        self.sim.physics_material = sim_utils.RigidBodyMaterialCfg(
+            friction_combine_mode="average", restitution_combine_mode="min", static_friction=0.8, dynamic_friction=0.7
+        )
+        if self.with_obstacles:
+            # 낙엽: 통과 가능한 연성 충돌체 (HeightScan 대상은 지면+돌·통나무·그루터기 메시)
+            self.scene.litter = AssetBaseCfg(
+                prim_path="/World/Litter",
+                collision_group=-1,
+                spawn=sim_utils.UsdFileCfg(usd_path=f"{wdir}/litter_collision.usd"),
+            )
+            self.rewards.foot_stumble.weight = -1.0
         self.scene.env_spacing = 2.5
         self.curriculum.terrain_levels = None
         self.events.reset_base = EventTerm(
             func=fd_postfire_mdp.reset_root_from_spawn_points,
             mode="reset",
             params={
-                "world_dir": WORLD_DIR,
+                "world_dir": wdir,
                 "base_height_m": BASE_HEIGHT_M,
                 "xy_noise_m": 0.2,
                 "footprint_radius_m": 0.6,
@@ -347,6 +388,13 @@ class SpotCurriculumRealEnvCfg(SpotCurriculumFlatEnvCfg):
         self.terminations.out_of_bounds = DoneTerm(
             func=fd_postfire_mdp.map_out_of_bounds, params={"half_size_m": 10.0, "buffer_m": 0.7}, time_out=True
         )
+
+
+@configclass
+class SpotCurriculumSmoothObstacleEnvCfg(SpotCurriculumSmoothTerrainEnvCfg):
+    """Phase 5: 평활화 산지 맵 + 넘을 수 있는 장애물(≤30 cm: 돌 8·통나무 6) + 낙엽 2개."""
+
+    with_obstacles: bool = True
 
 
 def make_eval_cfg(cfg: SpotCurriculumFlatEnvCfg) -> SpotCurriculumFlatEnvCfg:

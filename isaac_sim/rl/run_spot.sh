@@ -99,6 +99,10 @@ case "$mode" in
     curriculum-dashboard)
         exec python3 "$root/curriculum_dashboard/server.py" "$@"
         ;;
+    curriculum-play)  # 학습된 정책을 Isaac Sim 창에서 키보드로 조종
+        unset PYTHONPATH ROS_DISTRO AMENT_PREFIX_PATH COLCON_PREFIX_PATH
+        set -- "$root/scripts/curriculum_teleop.py" "$@"
+        ;;
     spot-vision-phase1)
         unset PYTHONPATH ROS_DISTRO AMENT_PREFIX_PATH COLCON_PREFIX_PATH
         set -- "$root/scripts/train_spot_vision.py" --phase 1 --headless "$@"
@@ -107,7 +111,7 @@ case "$mode" in
         unset PYTHONPATH ROS_DISTRO AMENT_PREFIX_PATH COLCON_PREFIX_PATH
         set -- "$root/scripts/train_spot_vision.py" --phase 2 --headless "$@"
         ;;
-    *) echo "Usage: $0 [smoke|train|evaluate|video|play|tensorboard|monitor|mountain-smoke|mountain-phase1..4|mountain-eval|mountain-export|mountain-pipeline|spot-vision-phase1|spot-vision-phase2|curriculum|curriculum-dashboard] [options]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [smoke|train|evaluate|video|play|tensorboard|monitor|mountain-smoke|mountain-phase1..4|mountain-eval|mountain-export|mountain-pipeline|spot-vision-phase1|spot-vision-phase2|curriculum|curriculum-dashboard|curriculum-play] [options]" >&2; exit 2 ;;
 esac
 world="$(realpath -e -- "${FIRE_DIGGER_WORLD_DIR:-$root/../postfire_world_refined}")"
 export FIRE_DIGGER_WORLD_DIR="$world"
