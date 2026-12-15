@@ -1,16 +1,18 @@
-"""Isaac Sim 5.1 평지·Smooth 주행 및 후진 견인 굴착 브리지.
-SpotFlatTerrainPolicy(500 Hz)로 12축을 제어한다. Smooth에서 발 마찰을 지정하고 경사면 속도를 기록한다.
-Spot Arm과 갈퀴를 2-Link IK로 제어한다. litter-arm은 HOLD 중 갈퀴 궤적으로 낙엽을 걷는다.
-연동: /cmd_vel, /excavate/arm_command, /excavate/arm_status. litter-arm의 /odom은 센서 그래프가 발행한다.
+"""Isaac Sim 5.1 Spot 보행과 후진 견인 굴착 브리지.
+일반 PostFire는 험지 RL, Smooth는 평지 정책과 지형별 스폰·낙엽 처리를 사용한다.
+/cmd_vel과 /excavate/arm_command를 받아 지면을 따라 갈퀴를 제어하고 /excavate/arm_status를 발행한다.
+runtime/setup_sensor_graph.py가 /odom과 /tf를 발행한다.
 """
 
 from __future__ import annotations
 
 import asyncio
 import builtins
+import importlib
 import json
 import math
 import os
+import sys
 import time
 from pathlib import Path
 
@@ -18,18 +20,42 @@ import numpy as np
 import omni.kit.app
 import omni.timeline
 import omni.usd
-from pxr import Gf, PhysxSchema, Usd, UsdGeom, UsdPhysics
+from pxr import Gf, Usd, UsdGeom, UsdPhysics
 
 # ── 설정 상수 ──
 SPOT_PATH = "/World/Spot"
-SPAWN_XYZ = (0.0, 0.0, 0.80)       # spot_goto.py와 동일
-PHYSICS_DT = 1.0 / 500.0           # SpotFlatTerrainPolicy 학습 조건
-RENDERING_DT = 10.0 / 500.0
-PUBLISH_ODOM = True                # 단독 테스트 시 /odom 직접 발행 (setup_sensor_graph.py 통합 시 False)
-SPAWN_TEST_SOIL_COVER = True       # (0.8, 0.0, 0.0)에 테스트용 soil_cover + exposed_ember 배치 (실제 씬 사용 시 False)
-TEST_EMBER_XYZ = (0.80, 0.0, 0.0)
-CLOD_MAX_DEPENETRATION_VEL = 0.3   # 낙엽 덩어리 겹침 해소 최대 속도 (m/s), PhysX 기본값은 매우 큼
+DEFAULT_SPAWN_XYZ = (0.0, 0.0, 0.80)  # terrain_meta.json 이 없을 때만 사용
+SPAWN_Z_CLEARANCE_M = 0.80         # terrain_meta spawn_xyz(지면) 위 여유 높이 (m, create_postfire_world.py 권장 +0.80m)
+
+# 보행 정책: "rl" = 험지 RL(curriculum_phase5_best.pt, 200 Hz 물리) | "flat" = Isaac 기본 SpotFlatTerrainPolicy(평지 전용)
+LOCOMOTION = "rl"
+ISAAC_SIM_DIR_CANDIDATES = (        # Script Editor 에서는 __file__ 이 임시 경로라 저장소 위치를 직접 탐색
+    Path.home() / "Fire_Digger/isaac_sim",
+    Path.home() / "rokey3_ws/Fire_Digger/isaac_sim",
+)
+RL_CHECKPOINT_CANDIDATES = (        # 환경변수 FIRE_DIGGER_RL_CKPT 가 최우선
+    os.environ.get("FIRE_DIGGER_RL_CKPT", ""),
+    *(str(d / "rl/checkpoints/curriculum_phase5_best.pt") for d in ISAAC_SIM_DIR_CANDIDATES),
+)
+RL_STOWED_USD_CANDIDATES = tuple(str(d / "rl/.assets/spot_stowed.usda") for d in ISAAC_SIM_DIR_CANDIDATES)
+PHYSICS_DT = 0.005 if LOCOMOTION == "rl" else 1.0 / 500.0   # RL: 학습 sim.dt(200 Hz, decimation 4 → 50 Hz 정책)
+RENDERING_DT = 0.02
+PUBLISH_ODOM = False               # setup_sensor_graph.py(ROBOT="spot")가 /odom·/tf 발행. 센서 그래프 없이 단독 실행 시에만 True
 CMD_TIMEOUT_S = 0.5
+
+# 지형 높이 조회 (갈퀴 접지·반력 모델·충돌체 보정 기준면)
+WORLD_DIR_CANDIDATES = tuple(      # terrain_meta.json / terrain_height.npy 탐색 경로
+    d / "postfire_world_refined" for d in ISAAC_SIM_DIR_CANDIDATES
+)
+GROUND_RAY_TOP_M = 8.0             # 레이 시작 높이 (map z, m). postfire 지형 높이 범위 -2.6 ~ 2.7 m 보다 위
+GROUND_RAY_LEN_M = 20.0            # 레이 길이 (m)
+GROUND_IGNORE_PATH_KEYS = (        # 지면으로 보지 않는 충돌체 (로봇·갈퀴·굴착 대상 낙엽 덩어리)
+    SPOT_PATH, "/World/RakePhysicsCollider", "SoilCovers", "soil_cover",
+)
+RAKE_TIP_CLEARANCE_SHALLOW_M = 0.08  # 1차(얕은 쓸기) 폴백 접지 시 지면 위 갈퀴 끝 높이 (m)
+RAKE_TIP_CLEARANCE_DEEP_M = 0.055    # 2차(강한 파기) 폴백 접지 시 지면 위 갈퀴 끝 높이 (m)
+RAKE_PLANT_X_OFFSET_M = 0.14         # 목표점보다 앞에 접지해 후진 견인 시 목표 위를 긁고 지나가도록 하는 오프셋 (m)
+RAKE_PLANT_X_MAX_M = 0.92            # 팔 리치 한계 (base_link x, m)
 
 # prepare_spot.py 및 EXCAVATION_ROS2_GUIDE 1.4절과 동일한 STOW 각도(deg)
 STOW_DEG = {"sh0": 0.0, "sh1": -160.0, "el0": 167.0, "el1": 0.0, "wr0": -7.0, "wr1": 0.0, "f1x": 0.0}
@@ -53,12 +79,7 @@ FORCE_DRAG_RELIEF_X_N = 75.0       # 수평 저항 과다 시 갈퀴 살짝 들�
 FORCE_OBSTRUCT_X_N = 115.0         # 고정 장애물(OBSTRUCTED) 판정 수평 저항 (N)
 FORCE_SENSOR_TIMEOUT_S = 1.5       # 하강 시작 후 접촉 미감지 시 폴백 전환 시간 (s)
 
-# 순응·힘제어 검증용 곡면(언덕) 테스트 지형 설정 (곡면 단독 검증 시에만 True로 전환)
-ENABLE_CURVED_TERRAIN = False
-CURVE_CENTER_XY = (0.75, 0.0)      # Spot 앞발(x≈0.30) 앞쪽 ~ 갈퀴 견인 구간(x=0.35~1.15m)
-CURVE_HALF_X = 0.40                # x 반경 (0.35 ~ 1.15 m → Spot 발은 평지, 갈퀴만 오르막+내리막 통과)
-CURVE_HALF_Y = 0.85                # y 반경 (-0.85 ~ +0.85 m, 폭 1.7 m)
-CURVE_PEAK_Z = 0.28                # 곡면 최대 높이 (28 cm)
+# 지형 침투 반력 모델 (Kinematic 갈퀴 ↔ Static 지형 사이에는 PhysX 반력이 없으므로 침투 깊이로 보완)
 SOIL_STIFFNESS_N_PER_M = 800.0     # 토양 수직 강성 (1.5 cm 침투 = 12 N)
 SOIL_FRICTION_MU = 0.45            # 토양 수평 마찰 계수
 
@@ -110,153 +131,95 @@ def _solve_2link_ik(
     }
 
 
-def _apply_semantic(prim, label: str) -> None:
-    try:
-        from isaacsim.core.utils.semantics import add_labels
-        add_labels(prim, [label], instance_name="class")
-    except ImportError:
-        from isaacsim.core.utils.semantics import add_update_semantics
-        add_update_semantics(prim, label, type_label="class")
+class TerrainHeight:
+    """실제 지형 높이 z(x, y) [m, map] 조회: PhysX 하향 레이캐스트 우선, 실패 시 postfire 높이맵 이중선형 보간.
+
+    로봇·갈퀴·soil_cover 덩어리 충돌체는 무시하므로 덮개 아래 실제 지면 높이를 돌려준다.
+    둘 다 실패하면 None (호출 측에서 명령으로 받은 목표 높이로 폴백).
+    """
+
+    def __init__(self) -> None:
+        self.H = None
+        self.origin = (0.0, 0.0)
+        self.res = 0.1
+        self.meta: dict = {}
+        self._load_heightmap()
+
+    def _load_heightmap(self) -> None:
+        for d in WORLD_DIR_CANDIDATES:
+            meta_path = Path(d) / "terrain_meta.json"
+            if not meta_path.is_file():
+                continue
+            try:
+                meta = json.loads(meta_path.read_text())
+                self.H = np.load(Path(d) / meta.get("file", "terrain_height.npy"))
+                self.origin = (float(meta["origin_x"]), float(meta["origin_y"]))
+                self.res = float(meta["resolution"])
+                self.meta = meta
+                print(f"[arm_bridge] 지형 높이맵 로드: {d} (shape={self.H.shape}, res={self.res}m)", flush=True)
+                return
+            except Exception as exc:  # noqa: BLE001
+                print(f"[arm_bridge] 높이맵 로드 실패 {d}: {exc}", flush=True)
+        print("[arm_bridge] 높이맵 없음 → PhysX 레이캐스트만 사용", flush=True)
+
+    def spawn_xyz(self) -> tuple[float, float, float]:
+        sp = self.meta.get("spawn_xyz")
+        if sp and len(sp) == 3:
+            return (float(sp[0]), float(sp[1]), float(sp[2]) + SPAWN_Z_CLEARANCE_M)
+        return DEFAULT_SPAWN_XYZ
+
+    def _raycast(self, x: float, y: float, ignore_keys: tuple = GROUND_IGNORE_PATH_KEYS) -> float | None:
+        try:
+            from omni.physx import get_physx_scene_query_interface
+        except ImportError:
+            return None
+        best: list[float] = []
+
+        def _report(hit) -> bool:
+            path = str(getattr(hit, "collision", "") or getattr(hit, "rigid_body", ""))
+            if any(k in path for k in ignore_keys):
+                return True  # 무시하고 계속
+            pos = hit.position
+            z = float(pos.z) if hasattr(pos, "z") else float(pos[2])
+            if not best or z > best[0]:
+                best[:] = [z]
+            return True
+
+        try:
+            get_physx_scene_query_interface().raycast_all(
+                carb_float3(x, y, GROUND_RAY_TOP_M), carb_float3(0.0, 0.0, -1.0), GROUND_RAY_LEN_M, _report
+            )
+        except Exception:  # noqa: BLE001
+            return None
+        return best[0] if best else None
+
+    def heightmap(self, x: float, y: float) -> float | None:
+        if self.H is None:
+            return None
+        fx = (x - self.origin[0]) / self.res
+        fy = (y - self.origin[1]) / self.res
+        ny, nx = self.H.shape
+        if not (0.0 <= fx <= nx - 1 and 0.0 <= fy <= ny - 1):
+            return None
+        ix, iy = min(int(fx), nx - 2), min(int(fy), ny - 2)
+        tx, ty = fx - ix, fy - iy
+        h = self.H
+        return float(
+            (1 - tx) * (1 - ty) * h[iy, ix] + tx * (1 - ty) * h[iy, ix + 1]
+            + (1 - tx) * ty * h[iy + 1, ix] + tx * ty * h[iy + 1, ix + 1]
+        )
+
+    def z(self, x: float, y: float) -> float | None:
+        z = self._raycast(x, y)
+        return z if z is not None else self.heightmap(x, y)
+
+    def raycast(self, x: float, y: float, ignore_keys: tuple) -> float | None:
+        return self._raycast(x, y, ignore_keys)
 
 
-def _ensure_physics_ground(stage) -> None:
-    """동적 낙엽·흙 덩어리가 BurntForestFloor 얇은 메시를 뚫지 않도록 z=0 상면의 투명 물리 바닥 보장."""
-    ground_path = "/World/ExcavationPhysicsGround"
-    if not stage.GetPrimAtPath(ground_path).IsValid():
-        cube = UsdGeom.Cube.Define(stage, ground_path)
-        cube.CreateSizeAttr(1.0)
-        cube.AddTranslateOp().Set(Gf.Vec3d(0.0, 0.0, -0.5))
-        cube.AddScaleOp().Set(Gf.Vec3f(40.0, 40.0, 1.0))
-        UsdPhysics.CollisionAPI.Apply(cube.GetPrim())
-        cube.CreatePurposeAttr(UsdGeom.Tokens.guide)
-        cube.MakeInvisible()
-
-
-def _curved_surface_z(x: float, y: float) -> float:
-    """순응·힘제어 검증용 부드러운 코사인 곡면 언덕 높이 z(x, y) [m]."""
-    if not ENABLE_CURVED_TERRAIN:
-        return 0.0
-    dx = (x - CURVE_CENTER_XY[0]) / CURVE_HALF_X
-    dy = (y - CURVE_CENTER_XY[1]) / CURVE_HALF_Y
-    r2 = dx * dx + dy * dy
-    if r2 >= 1.0:
-        return 0.0
-    return 0.5 * CURVE_PEAK_Z * (1.0 + math.cos(math.pi * math.sqrt(r2)))
-
-
-def _spawn_curved_terrain(stage) -> None:
-    """갈퀴 견인 구간(x=0.34~1.10m)에 9cm 곡면 언덕 메시(/World/TestCurvedTerrain) 생성."""
-    mesh_path = "/World/TestCurvedTerrain"
-    if stage.GetPrimAtPath(mesh_path).IsValid():
-        stage.RemovePrim(mesh_path)
-    if not ENABLE_CURVED_TERRAIN:
-        return
-
-    nx, ny = 36, 36
-    x0, x1 = CURVE_CENTER_XY[0] - CURVE_HALF_X, CURVE_CENTER_XY[0] + CURVE_HALF_X
-    y0, y1 = CURVE_CENTER_XY[1] - CURVE_HALF_Y, CURVE_CENTER_XY[1] + CURVE_HALF_Y
-
-    points: list[Gf.Vec3f] = []
-    for iy in range(ny + 1):
-        vy = y0 + (y1 - y0) * (iy / ny)
-        for ix in range(nx + 1):
-            vx = x0 + (x1 - x0) * (ix / nx)
-            vz = _curved_surface_z(vx, vy)
-            points.append(Gf.Vec3f(float(vx), float(vy), float(vz)))
-
-    face_counts: list[int] = []
-    face_indices: list[int] = []
-    stride = nx + 1
-    for iy in range(ny):
-        for ix in range(nx):
-            i0 = iy * stride + ix
-            i1 = i0 + 1
-            i2 = i0 + stride + 1
-            i3 = i0 + stride
-            face_counts.extend([3, 3])
-            face_indices.extend([i0, i1, i2, i0, i2, i3])
-
-    mesh = UsdGeom.Mesh.Define(stage, mesh_path)
-    mesh.CreatePointsAttr(points)
-    mesh.CreateFaceVertexCountsAttr(face_counts)
-    mesh.CreateFaceVertexIndicesAttr(face_indices)
-    mesh.CreateDisplayColorAttr([(0.55, 0.38, 0.24)])
-    if SPAWN_TEST_SOIL_COVER:
-        UsdPhysics.CollisionAPI.Apply(mesh.GetPrim())
-    print(
-        f"[arm_bridge] 곡면 테스트 지형 생성 완료: {mesh_path} "
-        f"(중심={CURVE_CENTER_XY}, 최대높이={CURVE_PEAK_Z*100:.0f}cm)",
-        flush=True,
-    )
-
-
-def _spawn_test_soil_cover(stage, xyz: tuple[float, float, float]) -> None:
-    """굴착 검증용 하부 exposed_ember + 상부 물리 낙엽·부엽토 덩어리(RigidBody 22개) 생성."""
-    import random
-
-    root = "/World/TestExcavationTarget"
-    if stage.GetPrimAtPath(root).IsValid():
-        stage.RemovePrim(root)
-    UsdGeom.Xform.Define(stage, root)
-
-    # 하부 노출 대상 잔불 (곡면 지형 표면에 밀착 배치, 충돌 없음)
-    ember_surf_z = xyz[2] + _curved_surface_z(xyz[0], xyz[1])
-    ember = UsdGeom.Cylinder.Define(stage, f"{root}/exposed_ember")
-    ember.CreateRadiusAttr(0.12)
-    ember.CreateHeightAttr(0.016)
-    ember.CreateAxisAttr("Z")
-    ember.CreateDisplayColorAttr([(0.98, 0.28, 0.04)])
-    UsdGeom.XformCommonAPI(ember).SetTranslate(Gf.Vec3d(xyz[0], xyz[1], ember_surf_z + 0.008))
-    _apply_semantic(ember.GetPrim(), "exposed_ember")
-
-    # 상부 물리 낙엽·흙 조각 22개 (실제 RigidBody + CollisionAPI → 갈퀴에 걸려 물리적으로 끌림)
-    # 초기 겹침이 있으면 Play 첫 스텝의 depenetration으로 사방에 튀므로, 층마다 중심 1개 + 링 배치로
-    # 외접원(어떤 yaw에도 덮는 반경) 사이 간격을 보장하고, 층 간격은 두께 + 기울기 여유를 둔다.
-    rng = random.Random(42)
-    pile_root = f"{root}/soil_cover_pile"
-    UsdGeom.Xform.Define(stage, pile_root)
-    max_side, max_tilt_deg = 0.08, 8.0
-    max_rb = math.hypot(max_side, max_side) / 2.0            # 외접원 반경 최대 0.0566 m
-    tilt_rise = max_rb * math.sin(math.radians(max_tilt_deg))  # 기울기에 따른 모서리 상하 변위
-    layer_pitch = 0.042 + 2.0 * tilt_rise + 0.004             # 최대 두께 + 기울기 여유 + 4 mm 간격
-    ring_r = 0.135                                            # 링 7개 인접 중심 거리 0.117 m > 2*max_rb
-    layers = (8, 8, 6)                                        # 층별 개수 (중심 1 + 링), 합계 22
-    i = 0
-    for layer, count in enumerate(layers):
-        n_ring = count - 1
-        offset = layer * math.pi / n_ring                     # 층마다 엇갈려 쌓기
-        for k in range(count):
-            if k == 0:
-                px, py = xyz[0], xyz[1]
-            else:
-                angle = offset + 2.0 * math.pi * (k - 1) / n_ring
-                px = xyz[0] + ring_r * math.cos(angle)
-                py = xyz[1] + ring_r * math.sin(angle)
-            sx = rng.uniform(0.055, max_side)
-            sy = rng.uniform(0.055, max_side)
-            sz = rng.uniform(0.025, 0.042)
-            surf_z = xyz[2] + _curved_surface_z(px, py)
-            pz = surf_z + 0.025 + tilt_rise + layer * layer_pitch + sz * 0.5
-
-            clod = UsdGeom.Cube.Define(stage, f"{pile_root}/clod_{i:02d}")
-            i += 1
-            clod.CreateSizeAttr(1.0)
-            clod.AddTranslateOp().Set(Gf.Vec3d(px, py, pz))
-            clod.AddRotateXYZOp().Set(Gf.Vec3f(rng.uniform(-max_tilt_deg, max_tilt_deg),
-                                               rng.uniform(-max_tilt_deg, max_tilt_deg), rng.uniform(0, 180)))
-            clod.AddScaleOp().Set(Gf.Vec3f(sx, sy, sz))
-            # 낙엽·탄 흙 색감 다양화
-            c_val = rng.uniform(0.08, 0.22)
-            clod.CreateDisplayColorAttr([(c_val * 1.15, c_val * 0.85, c_val * 0.62)])
-
-            prim = clod.GetPrim()
-            UsdPhysics.RigidBodyAPI.Apply(prim)
-            UsdPhysics.CollisionAPI.Apply(prim)
-            mass_api = UsdPhysics.MassAPI.Apply(prim)
-            mass_api.CreateMassAttr(rng.uniform(0.03, 0.07))
-            # 갈퀴·로봇과 순간 겹쳐도 30~70 g 덩어리가 튀지 않도록 겹침 해소 속도 제한
-            PhysxSchema.PhysxRigidBodyAPI.Apply(prim).CreateMaxDepenetrationVelocityAttr(CLOD_MAX_DEPENETRATION_VEL)
-            _apply_semantic(prim, "soil_cover")
+def carb_float3(x: float, y: float, z: float):
+    import carb
+    return carb.Float3(float(x), float(y), float(z))
 
 
 def _create_rake_kinematic_collider(stage) -> tuple:
@@ -400,7 +363,7 @@ def _build_arm_and_rake_rig(stage, body_path: str) -> dict[str, tuple]:
 
 def _bind_foot_material(stage):
     """Smooth 시험용이다. 인스턴스 내부 구체에 상속되도록 충돌 그룹에만 바인딩한다."""
-    from pxr import UsdShade
+    from pxr import PhysxSchema, UsdShade
 
     if os.environ.get("FIRE_DIGGER_FOOT_GRIP", "1") == "0":
         print("[arm_bridge] 기존 Spot 발 재질 사용", flush=True)
@@ -501,16 +464,17 @@ def _smooth_height(folder):
 
 
 class SpotArmExcavateBridge:
-    """SpotFlatTerrainPolicy(노란 Spot 12축) + 계층형 Spot Arm & 갈퀴 굴착 브리지."""
+    """험지 RL(또는 평지) 보행 Spot 12축 + 계층형 Spot Arm & 갈퀴 굴착 브리지."""
 
     def __init__(self, terrain_dir=None, spawn_xy=None, spawn_yaw=0.) -> None:
+        self.physics_dt = 1.0 / 500.0 if terrain_dir is not None else PHYSICS_DT
         self.spawn_yaw = spawn_yaw
         self.spawn_q = np.array([math.cos(spawn_yaw/2), 0., 0., math.sin(spawn_yaw/2)])
         self.surface = _smooth_height(terrain_dir) if terrain_dir is not None else None
         self.publish_odom = PUBLISH_ODOM and self.surface is None
-        self.spawn = SPAWN_XYZ
+        self.spawn = DEFAULT_SPAWN_XYZ
         if self.surface:
-            x, y = spawn_xy
+            x, y = spawn_xy if spawn_xy is not None else DEFAULT_SPAWN_XYZ[:2]
             highest = max(self.surface(px, py) for px, py in _footprint(x, y, spawn_yaw))
             self.spawn = (x, y, highest + .55)
         self.world = None
@@ -557,6 +521,8 @@ class SpotArmExcavateBridge:
         self.pitch_filt = 0.0
         self.last_terrain_z = 0.0
         self.last_tip_z = 0.0
+        self.terrain = TerrainHeight() if self.surface is None else None
+        self.cur_ground_z = 0.0            # 현재 굴착 목표점의 지면 높이 (map z, m)
 
     def _dict_to_vec(self, d: dict[str, float]) -> np.ndarray:
         return np.array([d[k] for k in ARM_KEYS], dtype=np.float32)
@@ -571,18 +537,30 @@ class SpotArmExcavateBridge:
                     return
                 rot_op.Set(float(math.degrees(self.arm_cur[i])))
 
-    def _robot_body_z_and_pitch(self, forward=0., lateral=0.) -> tuple[float, float]:
+    def _robot_body_z_and_pitch(self) -> tuple[float, float]:
         if self.spot is None or not self.ready:
             return 0.52, 0.0
         pos, q = self.spot.robot.get_world_pose()
         w, x, y, z = (float(v) for v in q)
         pitch = math.asin(max(-1.0, min(1.0, 2.0 * (w * y - z * x))))
-        height = float(pos[2])
-        if self.surface:
-            yaw = math.atan2(2*(w*z+x*y), 1-2*(y*y+z*z))
-            c, s = math.cos(yaw), math.sin(yaw)
-            height -= self.surface(pos[0]+c*forward-s*lateral, pos[1]+s*forward+c*lateral)
-        return height, pitch
+        return float(pos[2]), pitch
+
+    def _robot_pose_xy_yaw(self) -> tuple[float, float, float]:
+        if self.spot is None or not self.ready:
+            return 0.0, 0.0, 0.0
+        pos, q = self.spot.robot.get_world_pose()
+        w, x, y, z = (float(v) for v in q)
+        yaw = math.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
+        return float(pos[0]), float(pos[1]), yaw
+
+    def _base_to_world_xy(self, bx: float, by: float) -> tuple[float, float]:
+        rx, ry, yaw = self._robot_pose_xy_yaw()
+        c, s_ = math.cos(yaw), math.sin(yaw)
+        return rx + c * bx - s_ * by, ry + s_ * bx + c * by
+
+    def _ground_z_at(self, x: float, y: float, fallback: float) -> float:
+        z = self.surface(x, y) if self.surface else self.terrain.z(x, y)
+        return fallback if z is None else z
 
     def _sync_rake_collider(self) -> None:
         """시각 갈퀴 루트 변환을 복합 Kinematic 충돌체에 1:1 동기화 (STOW/RETRACT 중에는 상공 대기해 Spot 간섭 차단)."""
@@ -606,14 +584,14 @@ class SpotArmExcavateBridge:
         rot_q = xf_mat.RemoveScaleShear().ExtractRotationQuat()
         im = rot_q.GetImaginary()
 
-        # 갈퀴 4발 끝단의 월드 z 최솟값을 확인해 바닥(z=0) 아래로 내려가지 않게 보정
+        # 갈퀴 끝단이 현재 지면 아래로 내려가지 않도록 높이를 보정한다.
         # Smooth에서는 각 끝단 바로 아래의 지면을 기준으로 보정한다.
         tips = [
             xf_mat.Transform(Gf.Vec3d(c[0], c[1], c[2] - s[2] * 0.5))
             for name, c, s in RAKE_PARTS
             if name.startswith("tooth")
         ]
-        clearance = min(z - (self.surface(x, y) if self.surface else 0.) for x, y, z in tips)
+        clearance = min(z - (self.surface(x, y) if self.surface else self.last_terrain_z) for x, y, z in tips)
         z_lift = max(0.0, 0.002 - clearance)
         if sweeping and self.litter_rake is not None:
             self.litter_rake.update([(x, y, z + z_lift) for x, y, z in tips])
@@ -659,21 +637,21 @@ class SpotArmExcavateBridge:
             except Exception:
                 pass
 
-        # 2) 곡면 지형 표면 침투 기반 물리 반력 모델 (Kinematic↔Static 반력 보완)
+        # 2) 실제 지형 표면 침투 기반 물리 반력 모델 (Kinematic↔Static 반력 보완)
         if self.rake_root_path:
             stage = omni.usd.get_context().get_stage()
             rake_prim = stage.GetPrimAtPath(self.rake_root_path)
             if rake_prim.IsValid():
                 xf_mat = UsdGeom.Xformable(rake_prim).ComputeLocalToWorldTransform(Usd.TimeCode.Default())
                 max_pen = 0.0
-                best_surf_z = -math.inf if self.surface else 0.0
+                best_surf_z = -1e9
                 min_tip_z = 9.9
                 for name, c, s in RAKE_PARTS:
                     if not name.startswith("tooth"):
                         continue
                     pt = xf_mat.Transform(Gf.Vec3d(c[0], c[1], c[2] - s[2] * 0.5))
                     wx, wy, wz = float(pt[0]), float(pt[1]), float(pt[2])
-                    sz = (self.surface or _curved_surface_z)(wx, wy)
+                    sz = self._ground_z_at(wx, wy, self.cur_ground_z)
                     pen = sz - wz
                     if wz < min_tip_z:
                         min_tip_z = wz
@@ -682,7 +660,7 @@ class SpotArmExcavateBridge:
                         best_surf_z = sz
                     elif max_pen == 0.0 and sz > best_surf_z:
                         best_surf_z = sz
-                self.last_terrain_z = best_surf_z
+                self.last_terrain_z = best_surf_z if best_surf_z > -1e8 else self.cur_ground_z
                 self.last_tip_z = min_tip_z if min_tip_z < 9.0 else 0.0
                 if max_pen > 0.0:
                     terrain_fz = SOIL_STIFFNESS_N_PER_M * max_pen
@@ -700,12 +678,20 @@ class SpotArmExcavateBridge:
             return
         cmd = str(data.get("cmd", "")).upper()
         if cmd == "POSITION":
-            t_xyz = tuple(float(v) for v in data.get("target_base_xyz", [0.80, 0.0, -0.50]))
+            raw = data.get("target_base_xyz")
+            if not isinstance(raw, (list, tuple)) or len(raw) != 3:
+                print(f"[arm_bridge] POSITION 무시: target_base_xyz 누락/형식 오류 ({raw})", flush=True)
+                return
+            t_xyz = tuple(float(v) for v in raw)
             dig_depth = float(data.get("dig_depth_m", 0.05))
-            x_plant = min(0.92, t_xyz[0] + 0.14)
-            body_z, pitch = self._robot_body_z_and_pitch(x_plant, t_xyz[1])
-            tip_world_z = 0.08 if dig_depth <= 0.08 else 0.055
-            z_plant_base = max(-body_z + 0.03, tip_world_z - body_z)
+            body_z, pitch = self._robot_body_z_and_pitch()
+            x_plant = min(RAKE_PLANT_X_MAX_M, t_xyz[0] + RAKE_PLANT_X_OFFSET_M)
+            # 접지 지점의 실제 지면 높이 (map z). 조회 실패 시 서버가 보낸 목표 높이(= 탐지 좌표 z, 지표면) 사용
+            plant_wx, plant_wy = self._base_to_world_xy(x_plant, t_xyz[1])
+            self.cur_ground_z = self._ground_z_at(plant_wx, plant_wy, body_z + t_xyz[2])
+            self.last_terrain_z = self.cur_ground_z
+            tip_clearance = RAKE_TIP_CLEARANCE_SHALLOW_M if dig_depth <= 0.08 else RAKE_TIP_CLEARANCE_DEEP_M
+            z_plant_base = self.cur_ground_z + tip_clearance - body_z
             hover_z = z_plant_base + 0.44
 
             self.cur_dig_depth = dig_depth
@@ -727,7 +713,11 @@ class SpotArmExcavateBridge:
             self.fx_filt = 0.0
             self.pitch_filt = pitch
             mode_str = "1차(얕은 쓸기)" if dig_depth <= 0.08 else "2차(강한 파기)"
-            print(f"[arm_bridge] POSITION 수신 [{mode_str}]: x={x_plant:.2f}m, fallback_z={z_plant_base:.2f}m", flush=True)
+            print(
+                f"[arm_bridge] POSITION 수신 [{mode_str}]: base=({x_plant:.2f}, {t_xyz[1]:.2f}) "
+                f"map=({plant_wx:.2f}, {plant_wy:.2f}) ground_z={self.cur_ground_z:.2f}m fallback_z={z_plant_base:.2f}m",
+                flush=True,
+            )
         elif cmd == "HOLD":
             self.phase_waypoints = []
             self.force_descend_active = False
@@ -735,9 +725,9 @@ class SpotArmExcavateBridge:
         elif cmd == "RETRACT":
             self.force_descend_active = False
             self.force_hold_active = False
-            body_z, pitch = self._robot_body_z_and_pitch(*self.cur_target_base_xyz[:2])
+            body_z, pitch = self._robot_body_z_and_pitch()
             # 현재 갈퀴 높이(cur_target_base_xyz[2])에서 위로 +0.20m 수직 상승 (곡면 위에서도 아래로 꽂히지 않음)
-            lift_z = min(0.25, max(self.cur_target_base_xyz[2] + 0.20, 0.30 - body_z))
+            lift_z = min(0.25, max(self.cur_target_base_xyz[2] + 0.20, self.last_terrain_z + 0.30 - body_z))
             lift_x = max(0.65, min(0.85, self.cur_target_base_xyz[0]))
             lift_vec = self._dict_to_vec(_solve_2link_ik((lift_x, self.cur_target_base_xyz[1], lift_z), pitch))
             stow_vec = self._dict_to_vec(STOW_RAD)
@@ -747,7 +737,8 @@ class SpotArmExcavateBridge:
             print(f"[arm_bridge] RETRACT 수신 → 수직 상승(z={lift_z:.2f}m) 후 STOW 복귀", flush=True)
         elif cmd == "EXPOSE":
             # 물리 낙엽·흙 덩어리는 갈퀴가 실제로 뒤로 끌어당겨 노출하므로 인위적 삭제를 하지 않음
-            print("[arm_bridge] EXPOSE 구간 도달 (물리 갈퀴 견인으로 낙엽 제거 진행 중)", flush=True)
+            tgt = data.get("target_map_xyz")
+            print(f"[arm_bridge] EXPOSE 구간 도달 target_map={tgt} (물리 갈퀴 견인으로 soil_cover 제거 진행 중)", flush=True)
 
     def _on_cmd_vel(self, msg) -> None:
         self.cmd_vel[0] = max(-0.5, min(0.8, float(msg.linear.x)))
@@ -765,6 +756,11 @@ class SpotArmExcavateBridge:
         self.last_cmd_t = 0.
 
     def _initialize_stance(self):
+        if self.surface is None:
+            self.spot.initialize()
+            self.spot.post_reset()
+            self.spot.robot.set_joints_default_state(self.spot.default_pos)
+            return
         from omni.physx import get_physx_scene_query_interface
 
         x, y, _ = self.spawn
@@ -785,7 +781,7 @@ class SpotArmExcavateBridge:
         robot.set_joint_velocities(zero)
         self.spot._previous_action.fill(0)
         self.spot._policy_counter = 0
-        self.spot.forward(PHYSICS_DT, np.zeros(3))
+        self.spot.forward(self.physics_dt, np.zeros(3))
         actual, _ = robot.get_world_pose()
         if not np.isfinite(actual).all() or abs(actual[2] - xyz[2]) > .05:
             raise RuntimeError(f"스폰 위치 적용 실패: 목표 {xyz}, 실제 {actual}")
@@ -883,7 +879,7 @@ class SpotArmExcavateBridge:
                     self.force_descend_active = False
                     self.arm_state = "PLANTED"
                     print(f"[arm_bridge] 안전 폴백 높이 도달(z={self.cur_target_base_xyz[2]:.2f}m) → PLANTED", flush=True)
-        elif self.force_hold_active and (self.contact_sensor_available or ENABLE_CURVED_TERRAIN or self.surface is not None):
+        elif self.force_hold_active:
             # DIGGING 중 순응(어드미턴스) 제어: EMA 필터 + 불감대 적용으로 떨림 없이 곡면 추종
             if in_contact and self.fx_filt > FORCE_OBSTRUCT_X_N:
                 self.arm_state = "OBSTRUCTED"
@@ -930,7 +926,7 @@ class SpotArmExcavateBridge:
                 "force_x_n": round(self.last_fx, 2),
                 "terrain_z_m": round(self.last_terrain_z, 4),
                 "rake_tip_z_m": round(self.last_tip_z, 4),
-                "force_control_active": bool(self.contact_sensor_available or ENABLE_CURVED_TERRAIN or self.surface is not None),
+                "force_control_active": True,
             })
             self.arm_status_pub.publish(msg)
 
@@ -956,6 +952,37 @@ class SpotArmExcavateBridge:
             odom.twist.twist.angular.z = float(ang_vel[2])
             self.odom_pub.publish(odom)
 
+    def _create_locomotion(self, spawn_xyz):
+        if LOCOMOTION == "flat":
+            from isaacsim.robot.policy.examples.robots import SpotFlatTerrainPolicy
+            return SpotFlatTerrainPolicy(prim_path=SPOT_PATH, name="Spot", position=np.array(spawn_xyz))
+
+        src_dir = next((d for d in ISAAC_SIM_DIR_CANDIDATES if (d / "spot_rl_policy.py").is_file()), None)
+        if src_dir is None:
+            raise FileNotFoundError(f"spot_rl_policy.py 없음: {ISAAC_SIM_DIR_CANDIDATES}")
+        if str(src_dir) not in sys.path:
+            sys.path.insert(0, str(src_dir))
+        import spot_rl_policy
+        importlib.reload(spot_rl_policy)  # Script Editor 재실행 시 수정 내용 반영
+
+        ckpt = spot_rl_policy.find_file(RL_CHECKPOINT_CANDIDATES)
+        if ckpt is None:
+            raise FileNotFoundError(
+                "험지 RL 체크포인트(curriculum_phase5_best.pt) 없음 → isaac_sim/rl/checkpoints/ 에 두거나 "
+                f"FIRE_DIGGER_RL_CKPT 로 지정. 탐색: {RL_CHECKPOINT_CANDIDATES}"
+            )
+        ground_z_many = spot_rl_policy.make_ground_z_many(
+            lambda x, y: self.terrain.raycast(x, y, spot_rl_policy.SCAN_IGNORE_PATH_KEYS),
+            self.terrain.heightmap,
+        )
+        return spot_rl_policy.SpotRLLocomotion(
+            prim_path=SPOT_PATH,
+            position=spawn_xyz,
+            checkpoint=ckpt,
+            ground_z_many=ground_z_many,
+            stowed_usd=spot_rl_policy.find_file(RL_STOWED_USD_CANDIDATES),
+        )
+
     async def setup(self) -> None:
         import rclpy
         from geometry_msgs.msg import Twist
@@ -963,7 +990,6 @@ class SpotArmExcavateBridge:
         from rclpy.qos import QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
         from std_msgs.msg import String
         from isaacsim.core.api import World
-        from isaacsim.robot.policy.examples.robots import SpotFlatTerrainPolicy
 
         stage = omni.usd.get_context().get_stage()
         if not omni.timeline.get_timeline_interface().is_stopped():
@@ -986,29 +1012,30 @@ class SpotArmExcavateBridge:
         if stage.GetPrimAtPath(SPOT_PATH):
             raise RuntimeError("기존 Spot이 다른 레이어에 남아 있습니다. 지형만 있는 씬을 여세요.")
         World.clear_instance()
-        self.world = World(stage_units_in_meters=1.0, physics_dt=PHYSICS_DT, rendering_dt=RENDERING_DT)
+        self.world = World(stage_units_in_meters=1.0, physics_dt=self.physics_dt, rendering_dt=RENDERING_DT)
         await self.world.initialize_simulation_context_async()
-        if not self.surface:
-            _ensure_physics_ground(stage)
-            _spawn_curved_terrain(stage)
         # 빈 씬(File → New)에서 바로 실행해도 잘 보이도록 기본 조명 보장
         if not any(p.GetTypeName().endswith("Light") for p in stage.Traverse()):
             from pxr import UsdLux
             light = UsdLux.DomeLight.Define(stage, "/World/DefaultDomeLight")
             light.CreateIntensityAttr(1000.0)
 
-        # spot_goto.py와 동일한 검증된 12축 노란 Spot 배치
-        local_usd = Path.home() / "rokey3_ws/Fire_Digger/isaac_sim/rl/.assets/spot.usd"
-        self.spot = SpotFlatTerrainPolicy(
-            prim_path=SPOT_PATH, name="Spot", position=np.array(self.spawn), orientation=self.spawn_q.copy(),
-            usd_path=str(local_usd) if local_usd.is_file() else None,
-        )
-        root = stage.GetPrimAtPath(SPOT_PATH)
-        if not root or not root.HasAPI(UsdPhysics.ArticulationRootAPI):
-            raise RuntimeError(f"{SPOT_PATH}에 Spot 물리 관절 루트가 없습니다.")
-        print(f"[arm_bridge] Spot 물리 루트 확인 · 시작 위치 {self.spawn}", flush=True)
         if self.surface:
+            from isaacsim.robot.policy.examples.robots import SpotFlatTerrainPolicy
+            local_usd = Path.home() / "rokey3_ws/Fire_Digger/isaac_sim/rl/.assets/spot.usd"
+            self.spot = SpotFlatTerrainPolicy(
+                prim_path=SPOT_PATH, name="Spot", position=np.array(self.spawn), orientation=self.spawn_q.copy(),
+                usd_path=str(local_usd) if local_usd.is_file() else None,
+            )
+            root = stage.GetPrimAtPath(SPOT_PATH)
+            if not root or not root.HasAPI(UsdPhysics.ArticulationRootAPI):
+                raise RuntimeError(f"{SPOT_PATH}에 Spot 물리 관절 루트가 없습니다.")
+            print(f"[arm_bridge] Spot 물리 루트 확인 · 시작 위치 {self.spawn}", flush=True)
             _bind_foot_material(stage)
+        else:
+            self.spawn = self.terrain.spawn_xyz()
+            self.spot = self._create_locomotion(self.spawn)
+            print(f"[arm_bridge] Spot 스폰 위치: {self.spawn} (보행={LOCOMOTION})", flush=True)
         # /World/Spot/body 위에 Spot Arm + 4발 갈퀴 부착
         body_path = _find_body_path(stage, SPOT_PATH)
         self.joint_ops = _build_arm_and_rake_rig(stage, body_path)
@@ -1018,9 +1045,6 @@ class SpotArmExcavateBridge:
         )
         self.rake_col_ops = _create_rake_kinematic_collider(stage)
         self._init_contact_sensor()
-
-        if SPAWN_TEST_SOIL_COVER and not self.surface:
-            _spawn_test_soil_cover(stage, TEST_EMBER_XYZ)
 
         self.world.add_physics_callback("spot_arm_excavate", callback_fn=self._on_physics_step)
         tl = omni.timeline.get_timeline_interface()
@@ -1078,7 +1102,7 @@ def main() -> None:
     old = getattr(builtins, "_fire_digger_arm_bridge", None)
     if old is not None:
         old.cleanup()
-    bridge = SpotArmExcavateBridge(folder, SPAWN_XYZ[:2])
+    bridge = SpotArmExcavateBridge(folder, DEFAULT_SPAWN_XYZ[:2])
     builtins._fire_digger_arm_bridge = bridge
 
     async def _run():

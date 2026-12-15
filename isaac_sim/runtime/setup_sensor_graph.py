@@ -1,11 +1,18 @@
-"""로봇(ROBOT="spot": /World/Spot 몸체 | "temp": 임시 base_link Xform)에 전면 센서와 별도 SpotFrontView를 달고 OmniGraph ROS 2 센서 발행 구성. Script Editor 실행 (launch_isaac.sh로 띄운 Isaac).
-ROBOT="spot" 순서: spot_goto.py 실행("Spot 배치 완료") → 이 스크립트 → Play. Spot 이동은 spot_goto.py(Shift+클릭·goto)가 담당.
-발행(INTERFACE_SPEC 1.1/1.2): /camera/rgb·depth·semantic·camera_info (640×480, Sensor Data QoS, frame_id camera_optical_frame),
-  /camera/semantic_labels(시맨틱 영상과 같은 주기, RELIABLE+TRANSIENT_LOCAL: 별도 helper CamSemLabels, 보조 이미지 토픽 SEM_LABELS_AUX_TOPIC 함께 발행, 미사용), /tf(odom→base_link, Raw: 포즈 직접 입력), /tf_static(base_link→camera_link→camera_optical_frame, Raw), /clock,
-  /odom(nav_msgs/Odometry, GT, BEST_EFFORT, ODOM_STEP 게이트: 몸체 포즈 차분으로 속도 계산 → ROS2PublishOdometry 입력). /odom·/tf(odom→base_link)는 포즈를 읽은 프레임에만 발행(PoseValid).
-구독(ROBOT="temp"만): /cmd_vel(Twist, RELIABLE) → CONTROL_MODE="cmd_vel"이면 임시 base_link 운동학 적분 이동(0.5s 무수신 시 정지),
-  CONTROL_MODE="patrol"이면 잔불 근처 자동 순찰(rosbag 녹화용).
+"""Spot 전면 카메라와 OmniGraph ROS 2 센서 발행을 구성한다.
+Phase 5, 굴착 브리지, 기본 주행 순으로 활성 Spot을 찾아 /odom·/tf를 발행한다.
+카메라 영상·시맨틱 라벨과 /clock을 연결하며 임시 로봇은 /cmd_vel 또는 순찰 모드를 쓴다.
 """
+
+# 센서 그래프 실행 및 토픽 상세
+# 로봇(ROBOT="spot": /World/Spot 몸체 | "temp": 임시 base_link Xform)에 전면 카메라를 달고 OmniGraph ROS 2 센서 발행 구성. Script Editor 실행 (launch_isaac.sh로 띄운 Isaac).
+# ROBOT="spot" 순서: Spot 생성 스크립트 → 이 스크립트 → Play. 2차 통합: spot_arm_excavate_bridge.py(/cmd_vel RL 보행) | 1차·단독: spot_goto.py(Shift+클릭·goto).
+#   /odom·/tf 포즈는 builtins 핸들(Phase 5·굴착·기본 보행 순)에서 읽음.
+# 발행(INTERFACE_SPEC 1.1/1.2): /camera/rgb·depth·semantic·camera_info (640×480, Sensor Data QoS, frame_id camera_optical_frame),
+#   /camera/semantic_labels(시맨틱 영상과 같은 주기, RELIABLE+TRANSIENT_LOCAL: 별도 helper CamSemLabels, 보조 이미지 토픽 SEM_LABELS_AUX_TOPIC 함께 발행, 미사용), /tf(odom→base_link, Raw: 포즈 직접 입력), /tf_static(base_link→camera_link→camera_optical_frame, Raw), /clock,
+#   /odom(nav_msgs/Odometry, GT, BEST_EFFORT, ODOM_STEP 게이트: 몸체 포즈 차분으로 속도 계산 → ROS2PublishOdometry 입력). /odom·/tf(odom→base_link)는 포즈를 읽은 프레임에만 발행(PoseValid).
+# 구독(ROBOT="temp"만): /cmd_vel(Twist, RELIABLE) → CONTROL_MODE="cmd_vel"이면 임시 base_link 운동학 적분 이동(0.5s 무수신 시 정지),
+#   CONTROL_MODE="patrol"이면 잔불 근처 자동 순찰(rosbag 녹화용).
+
 
 import builtins
 import os
@@ -23,7 +30,7 @@ from pxr import Gf, Sdf, Usd, UsdGeom
 ROBOT = "spot"                                 # "spot": spot_goto.py / spot_drive_test.py 의 Spot 몸체 | "temp": 임시 Xform 로봇
 ODOM_PATH = "/World/odom"                      # 월드 원점 = odom (= map, 명세 0.2)
 BASE_PATH = "/World/base_link"                 # ROBOT="temp" 임시 로봇 prim
-SPOT_PATH = "/World/Spot"                      # spot_goto.py · spot_drive_test.py 와 동일
+SPOT_PATH = "/World/Spot"                      # spot_arm_excavate_bridge.py · spot_goto.py · spot_drive_test.py 와 동일
 SPOT_BODY_NAME = "body"                        # Spot 몸통 링크 prim 이름 (= base_link 프레임, 몸통 중심)
 GRAPH_PATH = "/World/ROS_SensorGraph"
 EMBER_ROOT = "/World/Embers"
@@ -88,8 +95,8 @@ def _build_robot(stage):
     if ROBOT == "spot":
         body = _find_spot_body(stage)
         if body is None:
-            print(f"[sensor_graph] 중단: {SPOT_PATH} 아래 '{SPOT_BODY_NAME}' prim 없음 → spot_goto.py 를 먼저 실행"
-                  f"(\"Spot 배치 완료\" 확인)한 뒤 다시 실행하세요.")
+            print(f"[sensor_graph] 중단: {SPOT_PATH} 아래 '{SPOT_BODY_NAME}' prim 없음 → spot_arm_excavate_bridge.py"
+                  f"(2차) 또는 spot_goto.py(1차)를 먼저 실행한 뒤 다시 실행하세요.")
             return None
         base_path, offset = str(body.GetPath()), SPOT_CAM_OFFSET_M
     else:
@@ -453,7 +460,7 @@ def main():
         return
     base_path, camera_path, cam_offset = built
     _build_graph(camera_path, cam_offset)
-    mode = CONTROL_MODE if ROBOT == "temp" else "none"   # Spot 은 spot_goto.py 가 움직임 (/cmd_vel 미사용)
+    mode = CONTROL_MODE if ROBOT == "temp" else "none"   # Spot 은 arm_bridge(/cmd_vel)·spot_goto.py 가 움직임 (이 스크립트는 /cmd_vel 미구독)
     _start_patrol(stage, mode)
     _start_cmd_vel(stage, mode)
     _start_odom(stage, base_path)

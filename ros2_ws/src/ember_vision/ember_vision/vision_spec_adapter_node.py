@@ -1,5 +1,6 @@
 """ember_vision ↔ docs/INTERFACE_SPEC.md(2.1·2.3·2.4절) 경계 어댑터 노드.
 역할: /hotspot/suspects·/mission/state 결합, 알고리즘 전환 및 /vision/capture_verify 2차 재검증을 처리한다.
+      stage 판정(default_stage=auto): 노출 확정 온도 미만 열원(지중 잔불)·연기 → suspect, 이상 → confirmed.
 연동: /ember/detected, /vision/capture_verify, /vision/set_algorithm, /vision/algorithm_status.
 """
 from __future__ import annotations
@@ -17,6 +18,7 @@ from .image_utils import dumps_safe, guarded, imgmsg_to_numpy, to_bgr8
 
 SPEC_TO_INTERNAL_ALGO = {'opencv': 'threshold', 'yolo': 'yolo'}
 STAGE_RANK = {'suspect': 0, 'confirmed': 1}
+STAGE_MODES = ('auto', 'suspect', 'confirmed')
 INTERNAL_TO_SPEC_ALGO = {'threshold': 'opencv', 'opencv': 'opencv', 'yolo': 'yolo'}
 
 
@@ -49,13 +51,15 @@ class SpecAdapterCore:
         self,
         merge_radius_m: float = 0.5,
         require_patrol: bool = True,
-        default_stage: str = 'confirmed',
+        default_stage: str = 'auto',
         expose_confirm_temp_c: float = 180.0,
         expose_confirm_dt_k: float = 120.0,
     ):
         self.merge_radius_m = float(merge_radius_m)
         self.require_patrol = bool(require_patrol)
-        self.default_stage = default_stage if default_stage in ('suspect', 'confirmed') else 'confirmed'
+        # auto: 온도로 판정 (지중 잔불 → suspect → 굴착, 노출 잔불 → confirmed → 즉시 업로드)
+        # suspect / confirmed: 열화상 탐지 전체를 해당 stage 로 강제 (테스트·1차 호환용)
+        self.default_stage = default_stage if default_stage in STAGE_MODES else 'auto'
         self.expose_confirm_temp_c = float(expose_confirm_temp_c)
         self.expose_confirm_dt_k = float(expose_confirm_dt_k)
 
@@ -121,9 +125,22 @@ class SpecAdapterCore:
             'message': str(data.get('message', '')),
         }
 
-    def _stage(self, source: str) -> str:
-        """열화상 근거 없이 연기만 보인 지점은 suspect 로 보고한다."""
-        return 'suspect' if source == 'smoke' else self.default_stage
+    def is_exposed_temp(self, max_temp_c: float, max_dt_k: float) -> bool:
+        """노출 잔불 확정 기준(절대 온도 또는 주변 대비 온도차) 충족 여부. 굴착 후 재검증과 같은 기준."""
+        return max_temp_c >= self.expose_confirm_temp_c or max_dt_k >= self.expose_confirm_dt_k
+
+    def _stage(self, source: str, max_temp_c: float = 0.0, max_dt_k: float = 0.0) -> str:
+        """탐지 지점의 보고 stage 를 정한다.
+
+        - 연기만 보인 지점(열화상 근거 없음)은 항상 suspect.
+        - auto: 노출 확정 기준 이상이면 confirmed, 미만(지중 잔불 55~95°C 등)이면 suspect.
+        - suspect / confirmed: 열화상 탐지를 해당 stage 로 강제.
+        """
+        if source == 'smoke':
+            return 'suspect'
+        if self.default_stage == 'auto':
+            return 'confirmed' if self.is_exposed_temp(max_temp_c, max_dt_k) else 'suspect'
+        return self.default_stage
 
     def _is_duplicate_pos(self, x: float, y: float, z: float, rank: int) -> bool:
         r2 = self.merge_radius_m * self.merge_radius_m
@@ -161,7 +178,9 @@ class SpecAdapterCore:
             if sid is None or not isinstance(pos, (list, tuple)) or len(pos) < 3:
                 continue
             sid_int = int(sid)
-            stage = self._stage(str(s.get('source', 'thermal')))
+            peak_c = float(s.get('last_peak_c', 0.0) or 0.0)
+            dt_k = float(s.get('max_dt_k', 0.0) or 0.0)
+            stage = self._stage(str(s.get('source', 'thermal')), peak_c, dt_k)
             rank = STAGE_RANK[stage]
             if self._reported_ids.get(sid_int, -1) >= rank:
                 continue
@@ -176,8 +195,8 @@ class SpecAdapterCore:
                 'x': round(x, 3),
                 'y': round(y, 3),
                 'z': round(z, 3),
-                'max_temp_c': round(float(s.get('last_peak_c', 0.0)), 2),
-                'max_dt_k': float(s.get('max_dt_k', 0.0)),
+                'max_temp_c': round(peak_c, 2),
+                'max_dt_k': dt_k,
                 'hits': int(s.get('hits', 3)),
                 'stage': stage,
                 'score': s.get('score'),
@@ -282,7 +301,7 @@ class SpecAdapterCore:
                     None,
                 )
 
-        verified = (temp_c >= self.expose_confirm_temp_c) or (dt_k >= self.expose_confirm_dt_k)
+        verified = self.is_exposed_temp(temp_c, dt_k)
         if not verified:
             before_t = before['max_temp_c'] if before else None
             delta_str = f', delta={temp_c - before_t:+.1f}C' if before_t is not None else ''
@@ -366,7 +385,7 @@ def _create_ros_node_class():
             dp('snapshot_dir', '/tmp/fire_digger_snapshots')
             dp('merge_radius_m', 0.5)
             dp('require_patrol', True)
-            dp('default_stage', 'confirmed')
+            dp('default_stage', 'auto')              # auto | suspect | confirmed
             dp('target_frame', 'map')
             dp('camera_frame', '')
             dp('camera_frame_convention', 'optical')
