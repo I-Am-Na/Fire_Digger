@@ -2,3 +2,8 @@
 # 원본 refined 맵과 학습 기본 경로는 유지한다.
 # create_refined_smooth.py로 다시 만들 수 있다.
 /postfire_world_refined_smooth/
+/postfire_world_refined_smooth_v2/
+/postfire_world_refined_smooth_v2_low/
+
+# create_visual_v2.py로 생성하는 로컬 시각 레이어
+/postfire_world_visual_v2/

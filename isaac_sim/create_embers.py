@@ -1,6 +1,8 @@
 """노출 잔불(exposed_ember) 생성·랜덤 배치(seed 고정) + 바닥 ground 라벨 + GT 좌표 저장. Script Editor 실행.
 연동: INTERFACE_SPEC 1.2 semantic class 라벨(exposed_ember, ground) → /camera/semantic, /camera/semantic_labels.
-형상: USD 기본 도형 + UsdPreviewSurface emissive, 충돌체 없음, 높이 0.15m 이하(depth→scan 미검출).
+형상: 지름 15cm·두께 3~5cm 납작한 캡슐(호떡 모양) 15개, UsdPreviewSurface emissive, 충돌체 없음(depth→scan 미검출 높이).
+배치: 씬에 이미 있는 에셋(나무·테스트 물체·Spot·Flow 불 등, 바닥 제외)의 XY 영역과 겹치지 않게, 나무 줄기에서 1.5m 이상,
+  잔불끼리 3m 이상, 원점(스폰) 2.5m 밖 — create_trees.py 실행 후 이 스크립트 실행.
 온도: 잔불별 220~380°C(INTERFACE_SPEC 2.2) 랜덤 → temperature 라벨 + GT temp_c 기록 (ROS 영상은 class만 사용).
 출력: isaac_sim/embers_gt.json (map 좌표, m) — 비전 3D 좌표·온도 검증용.
 """
@@ -15,20 +17,26 @@ from pxr import Gf, Sdf, Usd, UsdGeom, UsdShade
 
 # ───────── 설정 ─────────
 SEED = 42
-NUM_EMBERS = 8
+NUM_EMBERS = 15
 FLOOR_HALF_M = 10.0          # 20m x 20m 바닥
 EDGE_MARGIN_M = 1.5          # 바닥 가장자리 여유
 SPAWN_CLEAR_M = 2.5          # 로봇 스폰(원점) 주변 비움
 MIN_EMBER_GAP_M = 3.0        # 잔불 간 최소 거리 (비전 중복 제거 반경과 분리)
 MIN_TREE_GAP_M = 1.5         # 나무와 최소 거리
-SCALE_RANGE = (0.8, 1.2)
-MAX_HEIGHT_PRE_SCALE_M = 0.12  # x 최대 스케일 1.2 = 0.144m (< 0.15m)
+EMBER_DIAMETER_M = 0.15     # 호떡 지름 (고정)
+EMBER_THICKNESS_M = (0.03, 0.05)  # 두께 랜덤 범위
+CAPSULE_MID_M = 0.02         # 캡슐 원통부 높이 → 옆면이 곧고 위아래가 둥근 납작한 모양 (Z로 눌러 두께를 맞춤)
+LIFT_M = 0.002               # 바닥과 z-fighting 방지
+ASSET_CLEAR_M = 0.3          # 기존 에셋 영역과 추가 여유
+LARGE_ASSET_M = 8.0          # 한 변이 이보다 큰 형상은 바닥·지형으로 보고 회피 대상에서 제외
+FLOW_CLEAR_M = 1.0           # Flow 불 emitter 위치 주변 회피 반경
 EMBER_TEMP_RANGE_C = (220, 380)  # INTERFACE_SPEC 2.2 exposed_ember
 
 EMBER_ROOT = "/World/Embers"
 LOOKS_ROOT = "/World/Looks/EmberMats"
 FLOOR_PATH = "/World/ForestFloor"
 TREE_ROOT = "/World/Trees"   # 나무 배치 후 재실행하면 자동 회피
+OCC_SKIP_ROOTS = [FLOOR_PATH, "/World/Looks", "/Render"]
 
 EMBER_LABEL = "exposed_ember"
 GROUND_LABEL = "ground"
@@ -100,7 +108,58 @@ def _tree_positions(stage, mpu):
     return out
 
 
-def _sample_positions(rng, trees):
+# ───────── 기존 에셋과 겹침 방지 (create_trees.py · create_embers.py 공통 로직) ─────────
+def _occupied_boxes(stage, mpu, own_root):
+    """씬에 이미 있는 형상(Gprim)의 world XY bbox 목록 [(x0, y0, x1, y1, path)] (m).
+    제외: own_root(지금 다시 만드는 것), 바닥·지형(한 변 > LARGE_ASSET_M), 숨김 프림, OCC_SKIP_ROOTS.
+    Flow 불 emitter는 형상이 없어 위치 ± FLOW_CLEAR_M 사각형으로 추가."""
+    cache = UsdGeom.BBoxCache(Usd.TimeCode.Default(), [UsdGeom.Tokens.default_, UsdGeom.Tokens.render])
+    xcache = UsdGeom.XformCache()
+    skip = [own_root] + OCC_SKIP_ROOTS
+    boxes, large = [], []
+    it = iter(Usd.PrimRange.Stage(stage, Usd.TraverseInstanceProxies()))
+    for prim in it:
+        path = prim.GetPath().pathString
+        if any(path == r or path.startswith(r + "/") for r in skip):
+            it.PruneChildren()
+            continue
+        if prim.GetTypeName().startswith("FlowEmitter"):
+            t = xcache.GetLocalToWorldTransform(prim).ExtractTranslation()
+            x, y = t[0] * mpu, t[1] * mpu
+            boxes.append((x - FLOW_CLEAR_M, y - FLOW_CLEAR_M, x + FLOW_CLEAR_M, y + FLOW_CLEAR_M, path))
+            continue
+        if not prim.IsA(UsdGeom.Gprim):
+            continue
+        if UsdGeom.Imageable(prim).ComputeVisibility() == UsdGeom.Tokens.invisible:
+            continue
+        rng = cache.ComputeWorldBound(prim).ComputeAlignedRange()
+        if rng.IsEmpty():
+            continue
+        x0, y0 = rng.GetMin()[0] * mpu, rng.GetMin()[1] * mpu
+        x1, y1 = rng.GetMax()[0] * mpu, rng.GetMax()[1] * mpu
+        if max(x1 - x0, y1 - y0) > LARGE_ASSET_M:
+            large.append(path)
+            continue
+        boxes.append((x0, y0, x1, y1, path))
+    return boxes, large
+
+
+def _hits_box(x, y, r, boxes):
+    """(x, y) 중심 반지름 r 원이 어떤 bbox와 겹치면 True."""
+    for x0, y0, x1, y1, _ in boxes:
+        dx = max(x0 - x, 0.0, x - x1)
+        dy = max(y0 - y, 0.0, y - y1)
+        if math.hypot(dx, dy) < r:
+            return True
+    return False
+
+
+def _report_occupied(tag, boxes, large):
+    owners = sorted({p.split("/")[2] if p.count("/") >= 2 else p for *_, p in boxes})
+    print(f"[{tag}] 기존 에셋 {len(boxes)}개 영역 회피 (최상위: {', '.join(owners) or '없음'})"
+          f" / 바닥·지형으로 보고 제외 {len(large)}개: {', '.join(large[:5])}{' …' if len(large) > 5 else ''}")
+
+def _sample_positions(rng, trees, boxes):
     lim = FLOOR_HALF_M - EDGE_MARGIN_M
     picked = []
     for _ in range(5000):
@@ -113,6 +172,8 @@ def _sample_positions(rng, trees):
             continue
         if any(math.hypot(x - tx, y - ty) < MIN_TREE_GAP_M for tx, ty in trees):
             continue
+        if _hits_box(x, y, EMBER_DIAMETER_M / 2 + ASSET_CLEAR_M, boxes):
+            continue
         picked.append((x, y))
     if len(picked) < NUM_EMBERS:
         print(f"[create_embers] WARN: {len(picked)}/{NUM_EMBERS}개만 배치됨 (간격 조건 완화 필요)")
@@ -121,58 +182,19 @@ def _sample_positions(rng, trees):
 
 # ───────── 잔불 1개 생성 (단위: m, 내부에서 stage 단위로 환산) ─────────
 def _build_ember(stage, path, rng, u, mats):
+    """지름 15cm 납작한 캡슐. Z축 캡슐(반지름 7.5cm, 원통부 2cm, 전체 17cm)을 Z로 눌러 두께 3~5cm로 만듦."""
+    thickness = rng.uniform(*EMBER_THICKNESS_M)
+    r = EMBER_DIAMETER_M / 2
+    full_h = CAPSULE_MID_M + 2 * r                 # 누르기 전 전체 높이
     root = UsdGeom.Xform.Define(stage, path)
-
-    # 재 패치: 얇은 원판 (바닥과 z-fighting 방지로 살짝 띄움)
-    ash = UsdGeom.Cylinder.Define(stage, f"{path}/AshPatch")
-    ash.CreateAxisAttr("Z")
-    ash.CreateRadiusAttr(0.40 * u)
-    ash.CreateHeightAttr(0.01 * u)
-    _set_extent(ash)
-    _xform(ash.GetPrim(), translate=(0, 0, 0.007 * u))
-    _bind(ash.GetPrim(), mats["ash"])
-
-    # 숯 통나무 3개: 눕힌 원기둥, 대략 방사형
-    for i in range(3):
-        log = UsdGeom.Cylinder.Define(stage, f"{path}/CharLog_{i}")
-        log.CreateAxisAttr("X")
-        log.CreateRadiusAttr(rng.uniform(0.04, 0.055) * u)
-        log.CreateHeightAttr(rng.uniform(0.40, 0.55) * u)
-        _set_extent(log)
-        yaw = i * 120.0 + rng.uniform(-25, 25)
-        off = rng.uniform(0.0, 0.08)
-        _xform(
-            log.GetPrim(),
-            translate=(off * math.cos(math.radians(yaw)) * u,
-                       off * math.sin(math.radians(yaw)) * u,
-                       0.065 * u),
-            rotate_xyz=(0, 0, yaw),
-        )
-        _bind(log.GetPrim(), mats["char"])
-
-    # 발광 불씨 6개: 구/큐브 혼합, 높이 0.15m 이하
-    glow_mats = [mats["glow_hot"], mats["glow_mid"], mats["glow_deep"]]
-    for i in range(6):
-        r = rng.uniform(0.03, 0.06)
-        ang = rng.uniform(0, 2 * math.pi)
-        dist = rng.uniform(0.0, 0.25)
-        x, y = dist * math.cos(ang), dist * math.sin(ang)
-        if i % 2 == 0:
-            g = UsdGeom.Sphere.Define(stage, f"{path}/Glow_{i}")
-            g.CreateRadiusAttr(r * u)
-            rot = (0, 0, 0)
-            half_h = r
-        else:
-            g = UsdGeom.Cube.Define(stage, f"{path}/Glow_{i}")
-            g.CreateSizeAttr(2 * r * u)
-            rot = tuple(rng.uniform(0, 45) for _ in range(3))
-            half_h = r * math.sqrt(3)  # 회전 큐브 최악 반높이
-        _set_extent(g)
-        z = min(rng.uniform(0.02, 0.09) + half_h, MAX_HEIGHT_PRE_SCALE_M - half_h)
-        _xform(g.GetPrim(), translate=(x * u, y * u, z * u), rotate_xyz=rot)
-        _bind(g.GetPrim(), glow_mats[i % 3])
-
-    return root
+    cap = UsdGeom.Capsule.Define(stage, f"{path}/Disc")
+    cap.CreateAxisAttr("Z")
+    cap.CreateRadiusAttr(r * u)
+    cap.CreateHeightAttr(CAPSULE_MID_M * u)
+    _set_extent(cap)
+    _xform(cap.GetPrim(), translate=(0, 0, (thickness / 2 + LIFT_M) * u), scale=(1, 1, thickness / full_h))
+    _bind(cap.GetPrim(), mats[rng.choice(["glow_hot", "glow_mid", "glow_deep"])])
+    return root, thickness
 
 
 # ───────── 메인 ─────────
@@ -194,8 +216,6 @@ def main():
     UsdGeom.Scope.Define(stage, LOOKS_ROOT)
 
     mats = {
-        "ash": _make_material(stage, "Ash", (0.32, 0.30, 0.28), 0.95),
-        "char": _make_material(stage, "Charcoal", (0.03, 0.03, 0.03), 0.9),
         "glow_hot": _make_material(stage, "GlowHot", (1.0, 0.45, 0.1), 0.6, emissive=(1.0, 0.45, 0.08)),
         "glow_mid": _make_material(stage, "GlowMid", (1.0, 0.3, 0.05), 0.6, emissive=(1.0, 0.28, 0.03)),
         "glow_deep": _make_material(stage, "GlowDeep", (0.8, 0.12, 0.02), 0.6, emissive=(0.85, 0.1, 0.01)),
@@ -204,16 +224,17 @@ def main():
     rng = random.Random(SEED)
     temp_rng = random.Random(SEED + 1)  # 별도 시드 → 배치/형상 불변
     trees = _tree_positions(stage, mpu)
-    positions = _sample_positions(rng, trees)
+    boxes, large = _occupied_boxes(stage, mpu, EMBER_ROOT)
+    _report_occupied("create_embers", boxes, large)
+    positions = _sample_positions(rng, trees, boxes)
 
     gt = []
     for idx, (x, y) in enumerate(positions):
         name = f"Ember_{idx:02d}"
         path = f"{EMBER_ROOT}/{name}"
-        s = rng.uniform(*SCALE_RANGE)
         yaw = rng.uniform(-180, 180)
-        root = _build_ember(stage, path, rng, u, mats)
-        _xform(root.GetPrim(), translate=(x * u, y * u, 0), rotate_xyz=(0, 0, yaw), scale=(s, s, s))
+        root, thickness = _build_ember(stage, path, rng, u, mats)
+        _xform(root.GetPrim(), translate=(x * u, y * u, 0), rotate_xyz=(0, 0, yaw))
         temp_c = temp_rng.randint(*EMBER_TEMP_RANGE_C)
         _apply_label(root.GetPrim(), EMBER_LABEL)
         _apply_label(root.GetPrim(), str(temp_c), instance_name="temperature")
@@ -222,8 +243,9 @@ def main():
             "prim_path": path,
             "x": round(x, 3),
             "y": round(y, 3),
-            "z": round(0.05 * s, 3),          # 잔불 덩어리 대략 중심 높이
-            "radius_m": round(0.40 * s, 3),   # 재 패치 반경
+            "z": round(thickness / 2 + LIFT_M, 3),  # 원판 중심 높이
+            "radius_m": round(EMBER_DIAMETER_M / 2, 3),
+            "thickness_m": round(thickness, 3),
             "temp_c": temp_c,
         })
 

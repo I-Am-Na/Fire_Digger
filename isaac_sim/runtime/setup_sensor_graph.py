@@ -1,13 +1,14 @@
-"""로봇(ROBOT="spot": /World/Spot 몸체 | "temp": 임시 base_link Xform)에 전면 카메라를 달고 OmniGraph ROS 2 센서 발행 구성. Script Editor 실행 (launch_isaac.sh로 띄운 Isaac).
+"""로봇(ROBOT="spot": /World/Spot 몸체 | "temp": 임시 base_link Xform)에 전면 센서와 별도 SpotFrontView를 달고 OmniGraph ROS 2 센서 발행 구성. Script Editor 실행 (launch_isaac.sh로 띄운 Isaac).
 ROBOT="spot" 순서: spot_goto.py 실행("Spot 배치 완료") → 이 스크립트 → Play. Spot 이동은 spot_goto.py(Shift+클릭·goto)가 담당.
 발행(INTERFACE_SPEC 1.1/1.2): /camera/rgb·depth·semantic·camera_info (640×480, Sensor Data QoS, frame_id camera_optical_frame),
-  /camera/semantic_labels(≈1Hz, RELIABLE+TRANSIENT_LOCAL: 별도 helper CamSemLabels, 보조 이미지 토픽 SEM_LABELS_AUX_TOPIC 함께 발행, 미사용), /tf(odom→base_link, Raw: 포즈 직접 입력), /tf_static(base_link→camera_link→camera_optical_frame, Raw), /clock,
+  /camera/semantic_labels(시맨틱 영상과 같은 주기, RELIABLE+TRANSIENT_LOCAL: 별도 helper CamSemLabels, 보조 이미지 토픽 SEM_LABELS_AUX_TOPIC 함께 발행, 미사용), /tf(odom→base_link, Raw: 포즈 직접 입력), /tf_static(base_link→camera_link→camera_optical_frame, Raw), /clock,
   /odom(nav_msgs/Odometry, GT, BEST_EFFORT, ODOM_STEP 게이트: 몸체 포즈 차분으로 속도 계산 → ROS2PublishOdometry 입력). /odom·/tf(odom→base_link)는 포즈를 읽은 프레임에만 발행(PoseValid).
 구독(ROBOT="temp"만): /cmd_vel(Twist, RELIABLE) → CONTROL_MODE="cmd_vel"이면 임시 base_link 운동학 적분 이동(0.5s 무수신 시 정지),
   CONTROL_MODE="patrol"이면 잔불 근처 자동 순찰(rosbag 녹화용).
 """
 
 import builtins
+import os
 import math
 import time
 
@@ -16,7 +17,7 @@ import omni.kit.app
 import omni.timeline
 import omni.usd
 import usdrt.Sdf
-from pxr import Gf, Usd, UsdGeom
+from pxr import Gf, Sdf, Usd, UsdGeom
 
 # ───────── 설정 ─────────
 ROBOT = "spot"                                 # "spot": spot_goto.py / spot_drive_test.py 의 Spot 몸체 | "temp": 임시 Xform 로봇
@@ -35,7 +36,14 @@ FOCAL_MM = 12.0                                # 임시값 (hFOV ≈ 82°, 명�
 # 프레임 기준 주기. Spot World(rendering_dt 0.02)는 렌더 프레임이 다를 수 있음 → ros2 topic hz 실측 후 조정
 FRAME_SKIP = 3                                 # 렌더 60fps 기준 15Hz → ros2 topic hz 로 실측 후 조정 (10~15Hz)
 ODOM_STEP = 2                                  # 렌더 60fps 기준 30Hz → ros2 topic hz 로 실측 후 조정 (30~50Hz)
-SEM_LABELS_FRAME_SKIP = 59                     # /camera/semantic_labels 렌더 60fps 기준 ≈1Hz (명세 1Hz 또는 Latch)
+# 경량 모드에서도 기본 4프레임마다 전송한다. 실제 14 FPS 기준 약 3.5 Hz다.
+# 전면 카메라만 실제 렌더 속도에 맞춰 조정한다. 0이면 매 프레임 전송한다.
+FRAME_SKIP = int(os.environ.get("FIRE_DIGGER_CAMERA_SKIP", FRAME_SKIP))
+if FRAME_SKIP < 0:
+    raise ValueError("FIRE_DIGGER_CAMERA_SKIP은 0 이상의 정수여야 합니다.")
+# 두 helper가 같은 SemanticSegmentationSDIsaacSimulationGate의 step을 설정한다.
+# 라벨만 1 Hz로 낮추면 시맨틱 영상까지 느려질 수 있어 동일한 간격을 사용한다.
+SEM_LABELS_FRAME_SKIP = FRAME_SKIP
 # CameraHelper 는 이미지·labels 에 같은 QoS 를 써서, labels 전용 helper 가 내는 이미지는 보조 토픽으로 보냄 (Isaac이 앞 '_' 를 빼서 실제로는 숨겨지지 않음)
 SEM_LABELS_AUX_TOPIC = "/_fire_digger/semantic_labels_aux"
 
@@ -66,6 +74,10 @@ def _find_spot_body(stage):
     return None
 
 
+def _spot_view_path(base_path):
+    return f"{base_path}/camera_link/SpotFrontView"
+
+
 def _build_robot(stage):
     """odom prim + 로봇 몸체(base_link) + camera_link/Camera 구성. (base_path, camera_path, cam_offset) 또는 None."""
     u = 1.0 / UsdGeom.GetStageMetersPerUnit(stage)
@@ -91,21 +103,34 @@ def _build_robot(stage):
     _set_matrix(link.GetPrim(), Gf.Matrix4d().SetTranslate(Gf.Vec3d(*[v * u for v in offset])))
 
     camera_path = f"{cam_link_path}/Camera"
-    cam = UsdGeom.Camera.Define(stage, camera_path)
-    cam.CreateFocalLengthAttr(FOCAL_MM)
-    cam.CreateHorizontalApertureAttr(20.955)
-    cam.CreateVerticalApertureAttr(20.955 * RES[1] / RES[0])
-    cam.CreateClippingRangeAttr(Gf.Vec2f(0.05 * u, 100.0 * u))
     # USD 카메라(-Z 전방, +Y 상방)를 camera_link X 전방·Z 상방에 정렬. 행 = 카메라 축의 link 좌표
     rot = Gf.Matrix4d(0, -1, 0, 0,
                       0, 0, 1, 0,
                       -1, 0, 0, 0,
                       0, 0, 0, 1)
-    _set_matrix(cam.GetPrim(), rot)
+    # 뷰포트 조작이 ROS·열화상 센서 자세를 바꾸지 않도록 카메라 prim만 분리한다.
+    paths = [camera_path]
+    if ROBOT == "spot":
+        paths.append(_spot_view_path(base_path))
+    for path in paths:
+        cam = UsdGeom.Camera.Define(stage, path)
+        cam.CreateProjectionAttr(UsdGeom.Tokens.perspective)
+        cam.CreateFocalLengthAttr(FOCAL_MM)
+        cam.CreateHorizontalApertureAttr(20.955)
+        cam.CreateVerticalApertureAttr(20.955 * RES[1] / RES[0])
+        cam.CreateClippingRangeAttr(Gf.Vec2f(0.05 * u, 100.0 * u))
+        _set_matrix(cam.GetPrim(), rot)
+        if ROBOT == "spot":
+            cam.GetPrim().CreateAttribute("omni:kit:cameraLock", Sdf.ValueTypeNames.Bool).Set(True)
     return base_path, camera_path, offset
 
 
 def _build_graph(camera_path, cam_offset):
+    # 통합 보행·굴착은 렌더링 매 프레임 odom을 발행한다.
+    integrated = ROBOT == "spot" and any(
+        getattr(getattr(builtins, name, None), "spot", None) is not None
+        for name in ("_fire_digger_phase5_drive", "_fire_digger_arm_bridge")
+    )
     if omni.usd.get_context().get_stage().GetPrimAtPath(GRAPH_PATH).IsValid():
         omni.usd.get_context().get_stage().RemovePrim(GRAPH_PATH)
     keys = og.Controller.Keys
@@ -197,7 +222,7 @@ def _build_graph(camera_path, cam_offset):
         ("TFCamOptical.inputs:topicName", "tf_static"),
         ("TFCamOptical.inputs:staticPublisher", True),
         ("PoseValid.inputs:condition", False),               # 첫 유효 포즈 전에는 발행 안 함
-        ("OdomGate.inputs:step", ODOM_STEP),
+        ("OdomGate.inputs:step", 1 if integrated else ODOM_STEP),
         ("PubOdom.inputs:topicName", "/odom"),
         ("PubOdom.inputs:odomFrameId", "odom"),
         ("PubOdom.inputs:chassisFrameId", "base_link"),
@@ -336,8 +361,9 @@ def _start_cmd_vel(stage, mode):
 
 # ───────── /odom 입력 갱신 (GT 포즈 + 포즈 차분 속도) ─────────
 def _spot_pose():
-    """spot_goto / spot_drive_test 의 Spot 몸체 월드 포즈 (물리 값). odom = 월드 원점이므로 그대로 odom 기준."""
-    for name in ("_fire_digger_spot_goto", "_fire_digger_spot_test"):
+    """학습 보행·굴착·기본 보행 어댑터의 Spot 몸체 월드 포즈 (물리 값). odom = 월드 원점이므로 그대로 odom 기준."""
+    for name in ("_fire_digger_phase5_drive", "_fire_digger_arm_bridge",
+                 "_fire_digger_spot_goto", "_fire_digger_spot_test"):
         g = getattr(builtins, name, None)
         if g is None or not getattr(g, "ready", False) or getattr(g, "spot", None) is None:
             continue
@@ -432,8 +458,20 @@ def main():
     _start_cmd_vel(stage, mode)
     _start_odom(stage, base_path)
     print(f"[sensor_graph] 완료: ROBOT={ROBOT}, base_link={base_path}, 카메라 {camera_path} (offset {cam_offset}), "
-          f"FRAME_SKIP={FRAME_SKIP}, CONTROL_MODE={mode}. Play(▶) 시 발행 시작")
-    if ROBOT == "spot":
+          f"FRAME_SKIP={FRAME_SKIP}, 전면 영상·라벨 {FRAME_SKIP + 1}프레임마다, CONTROL_MODE={mode}. Play(▶) 시 발행 시작")
+    arm = getattr(builtins, "_fire_digger_arm_bridge", None)
+    if ROBOT == "spot" and getattr(arm, "spot", None) is not None:
+        from omni.kit.viewport.utility import get_active_viewport
+        viewport = get_active_viewport()
+        if viewport is not None:
+            viewport.camera_path = _spot_view_path(base_path)
+        if getattr(arm, "publish_odom", False):
+            arm.publish_odom = False
+            if arm.odom_pub is not None:
+                arm.node.destroy_publisher(arm.odom_pub)
+                arm.odom_pub = None
+        print(f"[sensor_graph] 굴착 브리지 · 전면 카메라 {camera_path} · /odom은 센서 그래프에서 발행")
+    elif ROBOT == "spot":
         print("[sensor_graph] Spot 이동: 뷰포트 Shift+왼쪽 클릭 또는 builtins._fire_digger_spot_goto.goto(x, y). "
               "spot_goto.py 를 다시 실행하면 카메라가 지워지므로 이 스크립트도 다시 실행하세요.")
 
