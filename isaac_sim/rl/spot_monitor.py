@@ -1,9 +1,10 @@
 """Isaac Lab과 MuJoCo의 Spot 학습·평가 비교 화면을 로컬 HTTP로 제공한다.
 RSL-RL 로그로 같은 커리큘럼 안의 보행 추세, 보상·패널티 분해, 학습 건강 판정을 계산한다.
-spot_analysis의 짝 검정과 spot_ppo_metrics의 학습 진단을 제공한다.
+spot_analysis의 짝 검정과 spot_ppo_metrics의 학습 진단을 제공하며 단계별 실행 폴더도 읽는다.
 """
 
 import argparse
+from spot_vision_monitor import VisionRoutes
 import json
 import math
 import mimetypes
@@ -406,6 +407,9 @@ class Monitor:
         completed = max(start or 0, events[-1].step + 1 if events else 0,
                         checkpoints[0]["iteration"] if checkpoints else 0, final or 0)
         done = max(0, completed - start) if start is not None else None
+        # 6단계 훈련은 재개 시에도 iterations에 단계 전체 회차를 기록한다.
+        if (self.root / "plan.json").is_file() and re.fullmatch(r"stage_[1-6]", directory.name):
+            done = completed
         last_event = events[-1].wall_time if events else None
         updated_at = max((value for value in (last_event, status.get("updated_at")) if value is not None), default=None)
         now = time.time()
@@ -527,7 +531,7 @@ class Dashboard:
         }
 
 
-class Handler(BaseHTTPRequestHandler):
+class MonitorHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         url = urlsplit(self.path)
         if url.path in ("/api/snapshot", "/api/analysis"):
@@ -585,14 +589,20 @@ class Handler(BaseHTTPRequestHandler):
             super().log_request(code, size)
 
 
+class Handler(VisionRoutes, MonitorHandler):
+    """기존 학습 화면과 Vision 목표 화면을 함께 제공한다."""
+
+
 def main():
     parser = argparse.ArgumentParser(description="PostFire Spot 로컬 학습 모니터")
     parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--run-root", type=Path, help="개별 학습 폴더들이 직접 들어 있는 경로")
     parser.add_argument("--log-root", type=Path, default=Path.home() / "fire_digger_rl_logs")
     parser.add_argument("--mujoco-root", type=Path, default=WEB_DIR.parents[1] / "mujoco" / "results")
     parser.add_argument("--source", choices=("auto", "isaac", "mujoco"), default="auto")
     args = parser.parse_args()
-    root = args.log_root.expanduser().resolve() / "rsl_rl" / "spot_postfire"
+    root = (args.run_root.expanduser().resolve() if args.run_root else
+            args.log_root.expanduser().resolve() / "rsl_rl" / "spot_postfire")
     try:
         server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     except (OSError, OverflowError) as error:

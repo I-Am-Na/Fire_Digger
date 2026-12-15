@@ -1,0 +1,76 @@
+<!doctype html>
+<!-- Spot 혼합 훈련장의 난이도별 구역 배치와 설계 상한을 보여 준다.
+     layout.py에서 plan.json과 검증된 좌표를 삽입한다.
+     외부 라이브러리와 서버 없이 내보낸 index.html을 연다. -->
+<html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Fire Digger · Spot 혼합 훈련장</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f5ef;color:#183433;font:15px/1.55 system-ui,sans-serif;word-break:keep-all}
+main{max-width:1140px;margin:auto;padding:24px}header,.bar,.choice,.stats{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+header{border-bottom:1px solid #bdc9bd;padding-bottom:18px;margin-bottom:20px}
+small{font:bold 12px monospace;letter-spacing:.09em;color:#447269}h1{font-size:clamp(23px,3vw,34px);margin:4px 0 0;letter-spacing:-.05em}
+h2{margin:0;font-size:18px}p{margin:6px 0 0;color:#49635f}section,aside{background:white;border-radius:16px;padding:20px;border:1px solid #dbe2dc}
+article{display:grid;grid-template-columns:1.7fr 1fr;gap:18px}
+button{cursor:pointer;border:0;color:inherit;background:none;font:inherit;border-radius:6px;padding:5px 10px}button:hover,button:focus-visible{outline:2px solid #163834;outline-offset:1px}
+nav{display:flex;background:#edf1eb;padding:3px;border-radius:9px;font-size:13px}nav .on{background:#153e3c;color:white}
+#grid{display:grid;grid-template-columns:34px repeat(10,minmax(0,1fr));gap:4px;align-items:center;margin:15px 0 6px}
+#grid span{text-align:center;color:#54706b;font:12px monospace}
+#grid button{aspect-ratio:1;display:grid;place-items:center;font-size:clamp(10px,1.2vw,15px);font-weight:650;padding:0;transition:opacity .14s}
+#grid .picked{outline:2px solid #112c2a;outline-offset:1px}#grid .fade{opacity:.19}
+#legend{margin-top:10px}#legend button{display:grid;width:100%;grid-template-columns:15px 1fr 52px 45px;text-align:left;align-items:center;gap:8px;padding:7px 3px;font-size:14px}
+i{display:block;width:14px;height:14px;border-radius:4px}#legend b{text-align:right;font-weight:500;font-variant-numeric:tabular-nums}
+#legend .on{background:#edf1eb}#detail{border-top:1px solid #d9e1d7;margin-top:15px;padding-top:14px;min-height:190px}#detail strong{font-size:20px}#detail p{font-size:14px}.stats{font-size:14px;margin-top:12px;padding:10px;background:#edf3ef;border-radius:8px}
+footer{margin-top:14px;color:#45645d;font-size:13px}.bar p{font-size:12px}
+@media(max-width:810px){article{grid-template-columns:1fr}main{padding:10px}section,aside{padding:12px}#grid{gap:3px;grid-template-columns:25px repeat(10,minmax(0,1fr))}#grid span{font-size:10px}#grid button{font-size:clamp(9px,2.4vw,15px)}}
+</style>
+<main>
+<header><div><small>FIRE DIGGER　/　SPOT　·　설계안 01</small><h1>산악 보행 혼합 훈련장</h1></div><div>100 × 100 m　·　구역당 10 × 10 m<p>10단계　/　100구역　/　5 cm 격자</p></div></header>
+<article><section>
+<div class="bar"><h2>구역 배치</h2><nav id="tabs"><button class="on">지형</button><button>경사 상한</button><button>장애물 높이</button></nav></div>
+<div id="grid"></div>
+<div class="bar"><p>↑ +X 난이도 상승　　← +Y</p><p id="unit">구역을 누르면 상세 정보가 표시됩니다.</p></div>
+</section><aside><div class="bar"><h2>전체 개방 시 배분</h2><button id="reset">전체 보기</button></div>
+<div id="legend"></div><div id="detail" aria-live="polite"></div>
+</aside></article>
+<footer>기준 맵　PostFire 정밀 맵 · 평균 경사 14.68° · 최대 24.3°　|　표시값은 설계 상한입니다. 실제 지형과 주행 성능은 생성 후 측정합니다.</footer>
+</main>
+<script>
+const data=/*LAYOUT*/null;
+if(!data) document.querySelector('main').textContent='layout.py로 내보낸 index.html을 열어 주세요.';
+else {
+const {plan,cells}=data, types=plan.terrain;
+const colors={F:'#e0e7e3',H:'#c6deb4',S:'#93c6cc',M:'#699f83',R:'#e2c7a4',L:'#f1ae74',C:'#df8d82',W:'#cbbce0'};
+const get=id=>document.getElementById(id),grid=get('grid'),legend=get('legend');
+let filter='',pick=cells.find(c=>c.tile==='L06-03'),mode=0;
+const title={F:'평지',H:'언덕',S:'경사',M:'산악',R:'돌',L:'원목',C:'복합',W:'저μ'};
+function label(t){const s=document.createElement('span');s.textContent=t;grid.append(s)}
+label('');for(let j=10;j>=1;j--)label(String(j).padStart(2,'0'));
+for(const c of [...cells].reverse()){
+  if(c.column===10) label('L'+String(c.level).padStart(2,'0'));
+  const b=document.createElement('button'); b.title=c.tile+' · '+c.name;
+  b.setAttribute('aria-label',b.title);b.cell=c;b.onclick=()=>{pick=c;filter='';render()};grid.append(b)
+}
+for(const [k,v] of Object.entries(types)){
+  const b=document.createElement('button');b.kind=k;
+  b.innerHTML='<i style="background:'+colors[k]+'"></i>'+v.name+'<b>'+v.tiles+'칸</b><b>'+v.envs+'대</b>';
+  b.onclick=()=>{filter=filter===k?'':k;if(filter)pick=cells.find(c=>c.kind===k);render()};legend.append(b)
+}
+const tabs=[...get('tabs').children];tabs.forEach((b,i)=>b.onclick=()=>{mode=i;render()});
+get('reset').onclick=()=>{filter='';mode=0;render()};
+function render(){
+  tabs.forEach((b,i)=>b.classList.toggle('on',i===mode));
+  get('unit').textContent=['구역을 누르면 상세 정보가 표시됩니다.','바닥 경사 상한 · 장애물 표면 제외','최대 노출 높이(cm) · 복합은 큰 값 표시'][mode];
+  for(const b of grid.querySelectorAll('button')){
+    const c=b.cell,h=Math.max(c.rock_max_cm,c.log_max_cm);
+    b.textContent=[title[c.kind],c.slope_cap_deg+'°',h||'–'][mode];
+    b.style.background=[colors[c.kind],'hsl(168 36% '+(95-c.slope_cap_deg*1.7)+'%)','hsl(27 79% '+(96-h*1.25)+'%)'][mode];
+    b.classList.toggle('picked',pick===c);b.classList.toggle('fade',!!filter&&filter!==c.kind);
+  }
+  for(const b of legend.children)b.classList.toggle('on',b.kind===filter);
+  const c=pick;
+  const limits=[c.rock_max_cm?'돌 '+c.rock_max_cm+' cm':'',c.log_max_cm?'통나무 '+c.log_max_cm+' cm':''].filter(Boolean);
+  get('detail').innerHTML='<small>'+c.tile+'　/　X '+c.x_m+' m　 Y '+c.y_m+' m</small><br><strong>'+c.name+'</strong><p>'+types[c.kind].purpose+'</p><div class="stats"><b>경사 ≤ '+c.slope_cap_deg+'°</b><span>'+(limits.join(' 또는 ')||'장애물 없음')+'</span></div><p>시작 후보 반경 25 cm · 후보 주변 1 m 비움</p>';
+}
+render()
+}
+</script></html>

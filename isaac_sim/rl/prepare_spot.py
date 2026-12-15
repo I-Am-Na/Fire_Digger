@@ -3,6 +3,7 @@ spot_with_arm.usd의 링크별 관성·형상을 spot.usd 몸통에 합쳐 다�
 갈퀴는 손목 아래 마운트(spot_arm_excavate_bridge.RAKE_PARTS와 같은 값)이며 지지대·가로대·이빨 4개의 외형을 그대로 충돌체로 사용한다.
 Isaac Sim Python과 pxr만 사용하며 앱이나 학습을 시작하지 않는다.
 """
+import argparse
 from pathlib import Path
 from urllib.request import urlretrieve
 
@@ -40,7 +41,7 @@ def add_rake(stage, rake):
         rake_box(stage, rake + f"/tooth{i}", (0.30, (i - 1.5) * 0.07, -0.10), (0.02, 0.015, 0.09))
 
 
-def build():
+def build(model=MODEL):
     # 다른 PC에서 처음 실행할 때도 5.1의 동일한 모델을 로컬에 준비한다.
     base_url = "https://omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/5.1/Isaac/Robots/BostonDynamics/spot"
     (ASSETS / "configuration").mkdir(parents=True, exist_ok=True)
@@ -109,10 +110,12 @@ def build():
     layer.TransferContent(stage.GetRootLayer())
     for name in ("spot.usd", "spot_with_arm.usd"):
         layer.UpdateCompositionAssetDependency(str(ASSETS / name), "./" + name)
-    if not layer.Export(str(MODEL)):
-        raise RuntimeError(f"USD 저장 실패: {MODEL}")
-    print(f"Spot 몸통 합산 {total:.3f} kg, CoM {com} m → {MODEL}")
+    if not layer.Export(str(model)):
+        raise RuntimeError(f"USD 저장 실패: {model}")
+    print(f"Spot 몸통 합산 {total:.3f} kg, CoM {com} m → {model}")
 
 
 if __name__ == "__main__":
-    build()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--blind-flat", action="store_true", help="독립 평지 학습용 모델을 별도 저장")
+    build(ASSETS / "spot_stowed_rake_lower.usda" if parser.parse_args().blind_flat else MODEL)
