@@ -18,14 +18,18 @@
     {
       "id": "Ember_00",
       "prim_path": "/World/PostFireWorld/Embers/Ember_00",
-      "label": "exposed_ember",
-      "kind": "exposed",
+      "label": "buried_ember_zone",
+      "kind": "buried",
       "x": 8.002,
       "y": 7.48,
       "z": 1.652,
-      "temp_c": 254,
+      "temp_c": 93,
       "radius_m": 0.075,
-      "thickness_m": 0.038
+      "thickness_m": 0.038,
+      "cover_prim_path": "/World/PostFireWorld/SoilCovers/Ember_00_soil_cover",
+      "cover_label": "soil_cover",
+      "exposed_label": "exposed_ember",
+      "exposed_temp_c": 254
     },
     {
       "id": "Ember_01",
@@ -42,14 +46,18 @@
     {
       "id": "Ember_02",
       "prim_path": "/World/PostFireWorld/Embers/Ember_02",
-      "label": "exposed_ember",
-      "kind": "exposed",
+      "label": "buried_ember_zone",
+      "kind": "buried",
       "x": -9.098,
       "y": 7.237,
       "z": 1.404,
-      "temp_c": 236,
+      "temp_c": 89,
       "radius_m": 0.075,
-      "thickness_m": 0.041
+      "thickness_m": 0.041,
+      "cover_prim_path": "/World/PostFireWorld/SoilCovers/Ember_02_soil_cover",
+      "cover_label": "soil_cover",
+      "exposed_label": "exposed_ember",
+      "exposed_temp_c": 236
     },
     {
       "id": "Ember_03",
@@ -66,14 +74,18 @@
     {
       "id": "Ember_04",
       "prim_path": "/World/PostFireWorld/Embers/Ember_04",
-      "label": "exposed_ember",
-      "kind": "exposed",
+      "label": "buried_ember_zone",
+      "kind": "buried",
       "x": 4.589,
       "y": 1.631,
       "z": 0.038,
-      "temp_c": 250,
+      "temp_c": 74,
       "radius_m": 0.075,
-      "thickness_m": 0.038
+      "thickness_m": 0.038,
+      "cover_prim_path": "/World/PostFireWorld/SoilCovers/Ember_04_soil_cover",
+      "cover_label": "soil_cover",
+      "exposed_label": "exposed_ember",
+      "exposed_temp_c": 250
     },
     {
       "id": "Ember_05",
@@ -90,14 +102,18 @@
     {
       "id": "Ember_06",
       "prim_path": "/World/PostFireWorld/Embers/Ember_06",
-      "label": "exposed_ember",
-      "kind": "exposed",
+      "label": "buried_ember_zone",
+      "kind": "buried",
       "x": -1.574,
       "y": 6.608,
       "z": 1.378,
-      "temp_c": 335,
+      "temp_c": 55,
       "radius_m": 0.075,
-      "thickness_m": 0.045
+      "thickness_m": 0.045,
+      "cover_prim_path": "/World/PostFireWorld/SoilCovers/Ember_06_soil_cover",
+      "cover_label": "soil_cover",
+      "exposed_label": "exposed_ember",
+      "exposed_temp_c": 335
     },
     {
       "id": "Ember_07",
@@ -445,5 +461,20 @@
       "strength": 0.889,
       "enabled": true
     }
-  ]
+  ],
+  "labels": [
+    "exposed_ember",
+    "buried_ember_zone",
+    "soil_cover"
+  ],
+  "temp_range_c": {
+    "exposed_ember": [
+      220,
+      380
+    ],
+    "buried_ember_zone": [
+      55,
+      95
+    ]
+  }
 }

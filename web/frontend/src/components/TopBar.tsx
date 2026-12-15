@@ -18,6 +18,7 @@ interface TopBarProps {
   robotPose: RobotPose | null;
   algorithm: VisionAlgorithm;
   algorithmReady: boolean;
+  isSwitchingAlgorithm: boolean;
   onChangeAlgorithm: (algo: VisionAlgorithm) => void;
 }
 
@@ -39,9 +40,10 @@ export function TopBar({
   robotPose,
   algorithm,
   algorithmReady,
+  isSwitchingAlgorithm,
   onChangeAlgorithm,
 }: TopBarProps) {
-  const algoSwitchDisabled = !rosConnected || !algorithmReady;
+  const algoSwitchDisabled = !rosConnected || isSwitchingAlgorithm;
 
   return (
     <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 bg-slate-900/95 px-4 py-2.5 backdrop-blur">
@@ -69,15 +71,17 @@ export function TopBar({
           title={
             !rosConnected
               ? "ROS 2 브리지가 연결되어야 알고리즘을 전환할 수 있습니다."
-              : !algorithmReady
-                ? "탐지 모델 전환 중..."
-                : "탐지 알고리즘 런타임 전환"
+              : isSwitchingAlgorithm
+                ? "탐지 모델 전환 요청 진행 중..."
+                : !algorithmReady
+                  ? "직전 알고리즘 전환 실패 — 다시 시도할 수 있습니다."
+                  : "탐지 알고리즘 런타임 전환"
           }
         >
-          {algorithmReady ? (
-            <Cpu className="h-3.5 w-3.5 text-sky-400" />
-          ) : (
+          {isSwitchingAlgorithm ? (
             <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-400" />
+          ) : (
+            <Cpu className={`h-3.5 w-3.5 ${algorithmReady ? "text-sky-400" : "text-rose-400"}`} />
           )}
           <div className="flex overflow-hidden rounded-md border border-slate-700 bg-slate-900">
             {(["opencv", "yolo"] as const).map((item) => {

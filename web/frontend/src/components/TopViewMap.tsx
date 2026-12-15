@@ -104,6 +104,7 @@ export function TopViewMap({
   onSelectEmber,
 }: TopViewMapProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const suppressNextClickRef = useRef(false);
   const [hoverWorld, setHoverWorld] = useState<Point2D | null>(null);
   const [hoveredEmberId, setHoveredEmberId] = useState<number | null>(null);
   const [mapImageError, setMapImageError] = useState(false);
@@ -111,6 +112,13 @@ export function TopViewMap({
   const [coverageMode, setCoverageMode] = useState(false);
   const [dragStart, setDragStart] = useState<Point2D | null>(null);
   const [dragCurrent, setDragCurrent] = useState<Point2D | null>(null);
+  const [spacingInput, setSpacingInput] = useState<string>(String(laneSpacing));
+  const [spacingError, setSpacingError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setSpacingInput(String(laneSpacing));
+    setSpacingError(null);
+  }, [laneSpacing]);
 
   useEffect(() => {
     setMapImageError(false);
@@ -166,9 +174,9 @@ export function TopViewMap({
 
     ctx.clearRect(0, 0, w, h);
 
-    // 0. 기탐색 완료 영역 오버레이 (실시간 모드에서 표시)
+    // 0. 기탐색 완료 영역 오버레이 (실제 제외 반경 max(0.5, laneSpacing * 0.55) / resolution 그대로 표시)
     if (!isHistoryMode && visitedPoints.length > 0) {
-      const radiusPx = Math.max(8, (Math.max(0.5, laneSpacing * 0.55) / mapMeta.resolution));
+      const radiusPx = Math.max(0.5, laneSpacing * 0.55) / mapMeta.resolution;
       ctx.save();
       ctx.fillStyle = "rgba(16, 185, 129, 0.14)";
       for (const pt of visitedPoints) {
@@ -430,7 +438,8 @@ export function TopViewMap({
     const max_y = roundMeter(Math.max(dragStart.y, endWorld.y));
     setDragStart(null);
     setDragCurrent(null);
-    if (Math.hypot(max_x - min_x, max_y - min_y) >= 0.3) {
+    suppressNextClickRef.current = true;
+    if (Math.hypot(max_x - min_x, max_y - min_y) >= 0.3 && !spacingError) {
       onGenerateCoverage({ min_x, min_y, max_x, max_y });
       setCoverageMode(false);
     }
@@ -446,6 +455,10 @@ export function TopViewMap({
   };
 
   const handleClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (suppressNextClickRef.current) {
+      suppressNextClickRef.current = false;
+      return;
+    }
     if (coverageMode) return;
     const canvas = canvasRef.current;
     if (!canvas || !mapMeta) return;
@@ -578,22 +591,36 @@ export function TopViewMap({
               {coverageMode ? "구역 드래그 중..." : "커버리지 구역 (ㄹ자)"}
             </button>
 
-            <label className="inline-flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-900 px-2 py-1 text-[11px] text-slate-300">
+            <label
+              className={`inline-flex items-center gap-1 rounded-lg border bg-slate-900 px-2 py-1 text-[11px] ${
+                spacingError ? "border-rose-500 text-rose-300" : "border-slate-800 text-slate-300"
+              }`}
+              title={spacingError ?? "ㄹ자 레인 간격 (0.5 ~ 10.0 m)"}
+            >
               <span>간격</span>
               <input
                 type="number"
                 min={0.5}
                 max={10}
                 step={0.5}
-                value={laneSpacing}
+                value={spacingInput}
                 disabled={!canEditWaypoints}
+                aria-invalid={Boolean(spacingError)}
                 onChange={(e) => {
-                  const val = parseFloat(e.target.value);
-                  if (Number.isFinite(val) && val > 0) onChangeLaneSpacing(val);
+                  const raw = e.target.value;
+                  setSpacingInput(raw);
+                  const val = parseFloat(raw);
+                  if (!Number.isFinite(val) || val < 0.5 || val > 10.0) {
+                    setSpacingError("간격은 0.5 ~ 10.0m 범위여야 합니다.");
+                  } else {
+                    setSpacingError(null);
+                    onChangeLaneSpacing(val);
+                  }
                 }}
                 className="w-12 rounded bg-slate-950 px-1 py-0.5 text-right font-mono text-slate-100 outline-none focus:ring-1 focus:ring-sky-500"
               />
               <span>m</span>
+              {spacingError && <span className="text-[10px] text-rose-400">0.5~10</span>}
             </label>
           </div>
 
