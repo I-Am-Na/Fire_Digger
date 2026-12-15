@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import logging
 import math
@@ -15,6 +16,8 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
+
+from PIL import Image, UnidentifiedImageError
 
 _BACKEND_DIR = Path(__file__).resolve().parent
 if str(_BACKEND_DIR) not in sys.path:
@@ -237,9 +240,28 @@ def create_app(
         if not img_bytes:
             raise HTTPException(status_code=400, detail="image_file must not be empty")
 
+        try:
+            with Image.open(io.BytesIO(img_bytes)) as img:
+                img.load()
+                if img.format != "PNG":
+                    raise HTTPException(status_code=422, detail=f"image_file must be a valid PNG (got {img.format})")
+                actual_w, actual_h = img.size
+        except HTTPException:
+            raise
+        except (UnidentifiedImageError, OSError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=f"Invalid PNG image: {exc}") from exc
+
+        if actual_w != width_px or actual_h != height_px:
+            raise HTTPException(
+                status_code=422,
+                detail=f"PNG dimensions ({actual_w}x{actual_h}) do not match width_px/height_px ({width_px}x{height_px})",
+            )
+
         version_ts = int(time.time() * 1000)
+        versioned_name = f"topview_map_{version_ts}_{secrets.token_hex(2)}.png"
+        versioned_path = target_maps / versioned_name
         meta = {
-            "image_url": f"/static/maps/topview_map.png?v={version_ts}",
+            "image_url": f"/static/maps/{versioned_name}",
             "width_px": int(width_px),
             "height_px": int(height_px),
             "resolution": float(resolution),
@@ -247,9 +269,10 @@ def create_app(
             "origin_y": float(origin_y),
         }
         target_maps.mkdir(parents=True, exist_ok=True)
-        tmp_img = target_map_image.with_suffix(".png.tmp")
+        # 버전별 이미지 파일을 먼저 안전하게 기록한 뒤, 마지막에 map_meta.json만 원자적으로 교체
+        tmp_img = versioned_path.with_suffix(".png.tmp")
         tmp_img.write_bytes(img_bytes)
-        tmp_img.replace(target_map_image)
+        tmp_img.replace(versioned_path)
 
         tmp_meta = target_map_meta.with_suffix(".json.tmp")
         tmp_meta.write_text(json.dumps(meta, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -312,6 +335,7 @@ def create_app(
         manager.active_mission_id = mission_id
         manager.active_waypoints = waypoints_dicts
         manager.current_waypoint_index = 0
+        manager._restored_from_db = False
         return mission
 
     @app.post(
@@ -466,16 +490,19 @@ def create_app(
             else None
         )
         start_pt = (float(body.start.x), float(body.start.y)) if body.start is not None else None
-        waypoints, total_dist = generate_boustrophedon_coverage(
-            min_x=float(body.min_x),
-            min_y=float(body.min_y),
-            max_x=float(body.max_x),
-            max_y=float(body.max_y),
-            lane_spacing_m=float(body.lane_spacing_m),
-            start=start_pt,
-            visited_points=visited,
-            visited_radius_m=float(body.visited_radius_m) if body.visited_radius_m is not None else None,
-        )
+        try:
+            waypoints, total_dist = generate_boustrophedon_coverage(
+                min_x=float(body.min_x),
+                min_y=float(body.min_y),
+                max_x=float(body.max_x),
+                max_y=float(body.max_y),
+                lane_spacing_m=float(body.lane_spacing_m),
+                start=start_pt,
+                visited_points=visited,
+                visited_radius_m=float(body.visited_radius_m) if body.visited_radius_m is not None else None,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         return {"waypoints": waypoints, "total_distance_m": total_dist}
 
     @app.get("/api/path/visited", response_model=VisitedPointsResponse)

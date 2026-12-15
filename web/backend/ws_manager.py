@@ -67,6 +67,7 @@ class ConnectionManager:
         self.algorithm_ready: bool = True
         self.robot_pose: Optional[dict[str, float]] = None
         self.active_waypoints: list[dict[str, Any]] = []
+        self._restored_from_db: bool = False
         self.visited_points: list[dict[str, float]] = []
         self._visited_min_step_m: float = 0.5
         self._visited_max_points: int = 5000
@@ -79,11 +80,13 @@ class ConnectionManager:
             self.active_waypoints = running["waypoints"]
             self.fsm_state = "PATROL"
             self.current_waypoint_index = 0
+            self._restored_from_db = True
         else:
             self.active_mission_id = None
             self.active_waypoints = []
             self.fsm_state = "IDLE"
             self.current_waypoint_index = 0
+            self._restored_from_db = False
 
     def record_visited_point(self, x: float, y: float) -> None:
         """주행 중 로봇 좌표를 일정 간격(0.5m)으로 기탐색 경로에 누적한다."""
@@ -295,8 +298,28 @@ class ConnectionManager:
                 self.active_mission_id = None
                 self.active_waypoints = []
                 self.current_waypoint_index = 0
+                self._restored_from_db = False
+            elif state == "IDLE" and not mission_id and self.active_mission_id and self._restored_from_db:
+                stale_id = self.active_mission_id
+                logger.warning(
+                    "ROS reported IDLE(mission_id=None); auto-closing stale RUNNING mission '%s' as STOPPED",
+                    stale_id,
+                )
+                database.update_mission_ended(
+                    mission_id=stale_id,
+                    status="STOPPED",
+                    ended_at=utc_now_iso(),
+                    db_path=self.db_path,
+                )
+                self.active_mission_id = None
+                self.active_waypoints = []
+                self.current_waypoint_index = 0
+                self._restored_from_db = False
+                reason = "STOPPED"
+                mission_id = stale_id
             elif state != "IDLE" and isinstance(mission_id, str) and mission_id:
                 self.active_mission_id = mission_id
+                self._restored_from_db = False
 
             normalized_payload = {
                 "mission_id": mission_id,

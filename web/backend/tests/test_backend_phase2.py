@@ -6,10 +6,12 @@
 
 from __future__ import annotations
 
+import io
 import sys
 from pathlib import Path
 
 from fastapi.testclient import TestClient
+from PIL import Image
 
 _BACKEND_DIR = Path(__file__).resolve().parent.parent
 if str(_BACKEND_DIR) not in sys.path:
@@ -142,11 +144,44 @@ def test_coverage_boustrophedon_and_visited_exclusion(tmp_path: Path):
             assert cleared_evt["type"] == "visited_cleared"
 
 
+def _make_png_bytes(width: int, height: int) -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", (width, height), (30, 40, 32)).save(buf, format="PNG")
+    return buf.getvalue()
+
+
 def test_vision_algorithm_switch_and_map_upload_push(tmp_path: Path):
     with _make_client(tmp_path) as client:
         # ROS 미연결 시 503
         res_503 = client.post("/api/vision/algorithm", json={"algorithm": "yolo"})
         assert res_503.status_code == 503
+
+        # 손상된 PNG / 해상도 불일치 업로드는 기존 맵을 덮어쓰지 않고 422 거부
+        bad_png_res = client.post(
+            "/api/map",
+            data={
+                "width_px": "400",
+                "height_px": "400",
+                "resolution": "0.05",
+                "origin_x": "-10.0",
+                "origin_y": "-10.0",
+            },
+            files={"image_file": ("bad.png", b"not-a-valid-png", "image/png")},
+        )
+        assert bad_png_res.status_code == 422
+
+        mismatch_res = client.post(
+            "/api/map",
+            data={
+                "width_px": "400",
+                "height_px": "400",
+                "resolution": "0.05",
+                "origin_x": "-10.0",
+                "origin_y": "-10.0",
+            },
+            files={"image_file": ("wrong_size.png", _make_png_bytes(64, 64), "image/png")},
+        )
+        assert mismatch_res.status_code == 422
 
         with client.websocket_connect("/ws/client") as cli_ws, client.websocket_connect("/ws/ros") as ros_ws:
             assert cli_ws.receive_json()["payload"]["ros_connected"] is True  # ros_status
@@ -159,8 +194,8 @@ def test_vision_algorithm_switch_and_map_upload_push(tmp_path: Path):
             assert ros_cmd["type"] == "set_algorithm"
             assert ros_cmd["payload"] == {"algorithm": "yolo"}
 
-            # 탑뷰 맵 업로드 → 200 + GET /api/map 갱신 + /ws/client로 map_updated 푸시
-            fake_png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+            # 유효한 PNG 탑뷰 맵 업로드 → 200 + 버전별 파일 저장 + /ws/client로 map_updated 푸시
+            valid_png = _make_png_bytes(400, 400)
             res_map = client.post(
                 "/api/map",
                 data={
@@ -170,18 +205,48 @@ def test_vision_algorithm_switch_and_map_upload_push(tmp_path: Path):
                     "origin_x": "-10.0",
                     "origin_y": "-10.0",
                 },
-                files={"image_file": ("topview_map.png", fake_png, "image/png")},
+                files={"image_file": ("topview_map.png", valid_png, "image/png")},
             )
             assert res_map.status_code == 200
             map_body = res_map.json()
             assert map_body["width_px"] == 400
             assert map_body["origin_x"] == -10.0
-            assert map_body["image_url"].startswith("/static/maps/topview_map.png?v=")
+            assert map_body["image_url"].startswith("/static/maps/topview_map_")
+            assert map_body["image_url"].endswith(".png")
 
             evt = cli_ws.receive_json()
             assert evt["type"] == "map_updated"
-            assert evt["payload"]["width_px"] == 400
+            assert evt["payload"]["image_url"] == map_body["image_url"]
 
             get_meta = client.get("/api/map").json()
             assert get_meta["origin_x"] == -10.0
-            assert get_meta["width_px"] == 400
+            assert get_meta["image_url"] == map_body["image_url"]
+
+
+def test_coverage_rejects_huge_coords_and_excessive_lanes(tmp_path: Path):
+    with _make_client(tmp_path) as client:
+        # 1e16 + 0.2 == 1e16 부동소수점 정체 방지 (span_y > 0)
+        res_huge = client.post(
+            "/api/path/generate-coverage",
+            json={
+                "min_x": 0.0,
+                "max_x": 10.0,
+                "min_y": 1e16,
+                "max_y": 1e16 + 4.0,
+                "lane_spacing_m": 0.2,
+            },
+        )
+        assert res_huge.status_code == 422
+
+        # 레인 수 상한 초과 거부 (500m / 0.5m = 1001 > 200)
+        res_many = client.post(
+            "/api/path/generate-coverage",
+            json={
+                "min_x": 0.0,
+                "max_x": 10.0,
+                "min_y": 0.0,
+                "max_y": 500.0,
+                "lane_spacing_m": 0.5,
+            },
+        )
+        assert res_many.status_code == 422

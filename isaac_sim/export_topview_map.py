@@ -5,6 +5,7 @@
 """
 import asyncio
 import json
+import math
 import os
 import urllib.error
 import urllib.request
@@ -30,7 +31,7 @@ IMAGE_URL = "/static/maps/topview_map.png"         # 명세 GET /api/map image_u
 META_NAME = "map_meta.json"                        # web/backend/config.py MAP_META_PATH 와 같은 이름
 WARMUP_STEPS = 4                    # 재질·조명 로딩 대기
 AUTO_UPLOAD = True                  # True면 캡처 직후 Backend POST /api/map으로 자동 푸시
-WEB_API_URL = os.getenv("FIRE_DIGGER_WEB_API_URL", "http://127.0.0.1:8000")
+WEB_API_URL = os.getenv("FIRE_DIGGER_WEB_API_URL", "http://10.10.0.3:8000")
 
 
 def _set_visibility(stage, paths, visible, saved=None):
@@ -137,9 +138,15 @@ async def run():
     stage = omni.usd.get_context().get_stage()
     mpu = UsdGeom.GetStageMetersPerUnit(stage)
     min_xy, max_xy = _detect_bounds_m(stage, mpu)
-    width_m, height_m = max_xy[0] - min_xy[0], max_xy[1] - min_xy[1]
-    w_px, h_px = int(round(width_m / RESOLUTION)), int(round(height_m / RESOLUTION))
-    cx, cy = (min_xy[0] + max_xy[0]) / 2.0, (min_xy[1] + max_xy[1]) / 2.0
+    raw_w = max_xy[0] - min_xy[0]
+    raw_h = max_xy[1] - min_xy[1]
+    # 픽셀 수를 올림으로 정하고, 촬영 폭·높이와 최대 좌표·중심을 (px * RESOLUTION)에 정확히 일치시킴
+    w_px = max(1, int(math.ceil(raw_w / RESOLUTION - 1e-9)))
+    h_px = max(1, int(math.ceil(raw_h / RESOLUTION - 1e-9)))
+    width_m = w_px * RESOLUTION
+    height_m = h_px * RESOLUTION
+    max_xy = (round(min_xy[0] + width_m, 6), round(min_xy[1] + height_m, 6))
+    cx, cy = min_xy[0] + width_m / 2.0, min_xy[1] + height_m / 2.0
     _make_camera(stage, width_m, height_m, cx, cy, mpu)
     saved = _set_visibility(stage, HIDE_PATHS, False)
 

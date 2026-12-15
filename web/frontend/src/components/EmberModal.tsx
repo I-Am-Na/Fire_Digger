@@ -1,6 +1,7 @@
 /**
  * 확정 열원 상세 스냅샷 모달 컴포넌트 (EmberModal).
- * 1차 확정 RGB·열화상 2장 및 2차 굴착 전(Before)/후(After) 4장 비교 뷰어와 3D 좌표·온도 메타를 표시한다.
+ * /static/snapshots/... 이미지(resolveAssetUrl)를 로드해 1차 RGB·열화상 2장 및
+ * 2차 굴착 전(Before)/후(After) 4장 비교 뷰어와 3D 좌표·온도 메타를 표시한다.
  */
 
 import { Flame, ImageOff, MapPin, X } from "lucide-react";

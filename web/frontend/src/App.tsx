@@ -48,6 +48,7 @@ interface EventLogItem {
 }
 
 const MAX_TRAIL_POINTS = 250;
+const MAX_VISITED_POINTS = 5000;
 const MAX_EVENT_LOGS = 40;
 
 /** 동일 미션의 조회 결과와 WS로 선행 수신된 열원을 ID 기준으로 중복 없이 병합한다. */
@@ -75,6 +76,7 @@ export default function App() {
   // 2차 고도화 상태 (탐지 알고리즘 · 기탐색 구역 · 커버리지 옵션 · 의심 마커)
   const [algorithm, setAlgorithm] = useState<VisionAlgorithm>("opencv");
   const [algorithmReady, setAlgorithmReady] = useState<boolean>(true);
+  const [isSwitchingAlgorithm, setIsSwitchingAlgorithm] = useState<boolean>(false);
   const [visitedPoints, setVisitedPoints] = useState<Point2D[]>([]);
   const [excludeVisited, setExcludeVisited] = useState<boolean>(true);
   const [laneSpacing, setLaneSpacing] = useState<number>(2.0);
@@ -106,6 +108,9 @@ export default function App() {
   const wsMissionSeqRef = useRef(0);
   const wsRosSeqRef = useRef(0);
   const wsPoseSeqRef = useRef(0);
+  const wsMapSeqRef = useRef(0);
+  const wsAlgoSeqRef = useRef(0);
+  const wsVisitedSeqRef = useRef(0);
   const bootstrapSeqRef = useRef(0);
   const bootstrapFailedRef = useRef(false);
   const emberFetchSeqRef = useRef(0);
@@ -158,6 +163,9 @@ export default function App() {
     const startMissionSeq = wsMissionSeqRef.current;
     const startRosSeq = wsRosSeqRef.current;
     const startPoseSeq = wsPoseSeqRef.current;
+    const startMapSeq = wsMapSeqRef.current;
+    const startAlgoSeq = wsAlgoSeqRef.current;
+    const startVisitedSeq = wsVisitedSeqRef.current;
 
     try {
       const [status, meta, missionList, visited] = await Promise.all([
@@ -170,11 +178,17 @@ export default function App() {
       if (bootSeq !== bootstrapSeqRef.current) return;
 
       bootstrapFailedRef.current = false;
-      setMapMeta(meta);
       setMissions(missionList);
-      setVisitedPoints(visited);
-      setAlgorithm(status.algorithm);
-      setAlgorithmReady(status.algorithm_ready);
+      if (wsMapSeqRef.current === startMapSeq) {
+        setMapMeta(meta);
+      }
+      if (wsVisitedSeqRef.current === startVisitedSeq) {
+        setVisitedPoints(visited.slice(-MAX_VISITED_POINTS));
+      }
+      if (wsAlgoSeqRef.current === startAlgoSeq) {
+        setAlgorithm(status.algorithm);
+        setAlgorithmReady(status.algorithm_ready);
+      }
 
       if (wsRosSeqRef.current === startRosSeq) {
         setRosConnected(status.ros_connected);
@@ -257,12 +271,13 @@ export default function App() {
             return [...prev, { x: pose.x, y: pose.y }].slice(-MAX_TRAIL_POINTS);
           });
           if (fsmStateRef.current !== "IDLE") {
+            wsVisitedSeqRef.current += 1;
             setVisitedPoints((prev) => {
               const last = prev[prev.length - 1];
               if (last && Math.hypot(last.x - pose.x, last.y - pose.y) < 0.5) {
                 return prev;
               }
-              return [...prev, { x: pose.x, y: pose.y }];
+              return [...prev, { x: pose.x, y: pose.y }].slice(-MAX_VISITED_POINTS);
             });
           }
           break;
@@ -323,9 +338,11 @@ export default function App() {
           break;
         }
         case "algorithm_changed": {
+          wsAlgoSeqRef.current += 1;
           const { algorithm: nextAlgo, ready, message } = msg.payload;
           setAlgorithm(nextAlgo);
           setAlgorithmReady(ready);
+          setIsSwitchingAlgorithm(false);
           appendLog(
             ready ? "success" : "warn",
             `탐지 알고리즘 상태: ${nextAlgo.toUpperCase()} (${ready ? "준비 완료" : "전환 실패/대기"}${message ? ` - ${message}` : ""})`
@@ -336,6 +353,7 @@ export default function App() {
           break;
         }
         case "map_updated": {
+          wsMapSeqRef.current += 1;
           setMapMeta(msg.payload);
           appendLog(
             "info",
@@ -344,6 +362,7 @@ export default function App() {
           break;
         }
         case "visited_cleared": {
+          wsVisitedSeqRef.current += 1;
           setVisitedPoints([]);
           appendLog("info", "기탐색 구역 기록이 초기화되었습니다.");
           break;
@@ -441,11 +460,14 @@ export default function App() {
 
   // 2차: 기탐색 기록 초기화 (DELETE /api/path/visited)
   const handleClearVisited = async () => {
+    const seqBeforeClear = wsVisitedSeqRef.current;
     setIsBusy(true);
     setErrorBanner(null);
     try {
       await clearVisitedPoints();
-      setVisitedPoints([]);
+      if (wsVisitedSeqRef.current === seqBeforeClear) {
+        setVisitedPoints([]);
+      }
     } catch (err) {
       const msg = err instanceof ApiError ? err.detail : "탐색 기록 초기화에 실패했습니다.";
       setErrorBanner(msg);
@@ -457,12 +479,12 @@ export default function App() {
   // 2차: 탐지 알고리즘 동적 전환 (POST /api/vision/algorithm)
   const handleChangeAlgorithm = async (nextAlgo: VisionAlgorithm) => {
     setErrorBanner(null);
-    setAlgorithmReady(false);
+    setIsSwitchingAlgorithm(true);
     try {
       await setVisionAlgorithm(nextAlgo);
       appendLog("info", `탐지 알고리즘 전환 요청 전송: ${nextAlgo.toUpperCase()}...`);
     } catch (err) {
-      setAlgorithmReady(true);
+      setIsSwitchingAlgorithm(false);
       const msg = err instanceof ApiError ? err.detail : "탐지 알고리즘 전환 요청에 실패했습니다.";
       setErrorBanner(msg);
       appendLog("error", msg);
@@ -577,6 +599,7 @@ export default function App() {
         robotPose={robotPose}
         algorithm={algorithm}
         algorithmReady={algorithmReady}
+        isSwitchingAlgorithm={isSwitchingAlgorithm}
         onChangeAlgorithm={(next) => void handleChangeAlgorithm(next)}
       />
 
