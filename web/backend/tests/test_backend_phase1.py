@@ -386,3 +386,57 @@ def test_heartbeat_timeout_and_recovery(fast_hb_client: TestClient):
             assert rec_msg["type"] == "ros_status"
             assert rec_msg["payload"] == {"ros_connected": True}
             assert client.get("/api/system/status").json()["ros_connected"] is True
+
+
+def test_stale_running_mission_auto_closed_on_ros_idle(tmp_path: Path):
+    import database
+
+    db_path = tmp_path / "fire_digger_stale.db"
+    snapshots_dir = tmp_path / "snapshots_stale"
+    database.init_db(db_path)
+    database.create_mission(
+        mission_id="m_stale_0001",
+        waypoints=[{"x": 1.0, "y": 2.0, "yaw": None}],
+        created_at="2026-12-11T13:04:22.101Z",
+        db_path=db_path,
+    )
+
+    app = create_app(db_path=db_path, snapshots_dir=snapshots_dir)
+    with TestClient(app) as tc:
+        # 서버 재시작 직후에는 DB의 RUNNING 미션이 복구되어 있음
+        assert tc.get("/api/system/status").json()["active_mission_id"] == "m_stale_0001"
+
+        with tc.websocket_connect("/ws/client") as ws_client:
+            with tc.websocket_connect("/ws/ros") as ws_ros:
+                assert ws_client.receive_json()["type"] == "ros_status"
+
+                # ROS mission_manager가 초기 IDLE(mission_id=None, reason=None) 발행
+                ws_ros.send_json(
+                    {
+                        "type": "mission_state",
+                        "timestamp": "2026-12-15T08:00:00.000Z",
+                        "payload": {
+                            "mission_id": None,
+                            "state": "IDLE",
+                            "reason": None,
+                            "current_waypoint_index": 0,
+                            "total_waypoints": 0,
+                        },
+                    }
+                )
+                msg = ws_client.receive_json()
+                assert msg["type"] == "mission_state"
+                assert msg["payload"]["state"] == "IDLE"
+                assert msg["payload"]["mission_id"] == "m_stale_0001"
+                assert msg["payload"]["reason"] == "STOPPED"
+
+                # DB에서도 STOPPED 처리되고 새 미션 생성(201)이 가능해야 함
+                status_body = tc.get("/api/system/status").json()
+                assert status_body["active_mission_id"] is None
+                assert status_body["fsm_state"] == "IDLE"
+
+                res = tc.post(
+                    "/api/missions",
+                    json={"waypoints": [{"x": 3.0, "y": 4.0, "yaw": None}]},
+                )
+                assert res.status_code == 201

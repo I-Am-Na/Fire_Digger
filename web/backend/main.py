@@ -335,6 +335,7 @@ def create_app(
         manager.active_mission_id = mission_id
         manager.active_waypoints = waypoints_dicts
         manager.current_waypoint_index = 0
+        manager._restored_from_db = False
         return mission
 
     @app.post(

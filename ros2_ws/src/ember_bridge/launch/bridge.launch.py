@@ -22,8 +22,8 @@ def generate_launch_description():
         DeclareLaunchArgument('use_sim_time', default_value='true'),
         DeclareLaunchArgument(
             'backend_http_url',
-            default_value='http://127.0.0.1:8000',
-            description='개인 PC FastAPI 백엔드 주소 (예: http://192.168.0.20:8000)',
+            default_value='http://10.10.0.3:8000',
+            description='개인 PC FastAPI 백엔드 주소 (예: http://10.10.0.3:8000)',
         ),
         DeclareLaunchArgument(
             'backend_ws_url',

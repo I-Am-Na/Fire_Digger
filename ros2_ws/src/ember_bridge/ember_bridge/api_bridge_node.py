@@ -44,7 +44,7 @@ def _create_node_class():
         def __init__(self) -> None:
             super().__init__('api_bridge_node')
             dp = self.declare_parameter
-            env_http = os.getenv('FIRE_DIGGER_BACKEND_URL', 'http://127.0.0.1:8000')
+            env_http = os.getenv('FIRE_DIGGER_BACKEND_URL', 'http://10.10.0.3:8000')
             dp('backend_http_url', env_http)
             dp('backend_ws_url', '')
             dp('heartbeat_period_sec', 2.0)

@@ -31,7 +31,7 @@ IMAGE_URL = "/static/maps/topview_map.png"         # 명세 GET /api/map image_u
 META_NAME = "map_meta.json"                        # web/backend/config.py MAP_META_PATH 와 같은 이름
 WARMUP_STEPS = 4                    # 재질·조명 로딩 대기
 AUTO_UPLOAD = True                  # True면 캡처 직후 Backend POST /api/map으로 자동 푸시
-WEB_API_URL = os.getenv("FIRE_DIGGER_WEB_API_URL", "http://127.0.0.1:8000")
+WEB_API_URL = os.getenv("FIRE_DIGGER_WEB_API_URL", "http://10.10.0.3:8000")
 
 
 def _set_visibility(stage, paths, visible, saved=None):
