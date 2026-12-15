@@ -1,6 +1,6 @@
-"""Spot Vision 150회 정책을 한 지면에서 고정된 8방향과 장애물 경로로 평가한다.
-spot_evaluation의 리셋 직전 측정과 compare_blind_rough_flat의 명령·정책을 사용한다.
-첫 종료까지만 집계하고 배치별 대표 영상과 시험별 원자료를 저장한다.
+"""Spot Vision 정책을 한 지면에서 고정된 8방향과 장애물 경로로 평가한다.
+spot_evaluation의 리셋 직전 측정과 명령 루프를 지면 비교와 Smooth 재생에서 공유한다.
+첫 종료까지만 집계하고 녹화기가 지정된 경우에만 대표 영상을 저장한다.
 """
 import argparse
 import math
@@ -41,7 +41,7 @@ def summarize(meter, cases, reasons, dt, commands, steps):
     return results
 
 
-def rollout(base, app, actor, writer, cases, plan):
+def rollout(base, app, actor, writer, cases, plan, *, realtime=False):
     import torch
     from spot_checkpoint_video import capture_frame
     from spot_evaluation import Measurements
@@ -55,29 +55,38 @@ def rollout(base, app, actor, writer, cases, plan):
     torch.testing.assert_close(data.joint_pos, data.default_joint_pos, atol=1e-5, rtol=0)
     torch.testing.assert_close(data.joint_vel, data.default_joint_vel, atol=1e-5, rtol=0)
     torch.testing.assert_close(data.root_pos_w[:, :2], base.fd_start_pose[:, :2], atol=1e-4, rtol=0)
+    if "poses" in plan:
+        torch.testing.assert_close(data.root_pos_w, base.fd_start_pose[:, :3], atol=1e-4, rtol=0)
+        dot = (data.root_quat_w * base.fd_start_pose[:, 3:]).sum(dim=1).abs()
+        torch.testing.assert_close(dot, torch.ones_like(dot), atol=1e-5, rtol=0)
     expected = data.heading_w.new_tensor([c["yaw"] for c in cases])
     diff = data.heading_w[:len(cases)] - expected
     check((diff.cos() > .99999).all().item(), "실제 출발 방향과 시험 계획 불일치")
     check_vision(base)
     velocity = base.command_manager.get_command("base_velocity")
-    angle = cases[0]["yaw"]
-    c, s = math.cos(angle), math.sin(angle)
-    offset = (-1.45*c-2.25*s, -1.45*s+2.25*c)
-    for _ in range(30):
-        frame = capture_frame(base, offset)
-        if frame.any():
-            writer.append_data(frame)
-            break
-    else:
-        raise RuntimeError("첫 영상 프레임이 비었습니다.")
+    if writer is not None:
+        angle = cases[0]["yaw"]
+        c, s = math.cos(angle), math.sin(angle)
+        offset = (-1.45*c-2.25*s, -1.45*s+2.25*c)
+        for _ in range(30):
+            frame = capture_frame(base, offset)
+            if frame.any():
+                writer.append_data(frame)
+                break
+        else:
+            raise RuntimeError("첫 영상 프레임이 비었습니다.")
     meter = base.fd_measurements = Measurements(base)
     reasons = [""] * len(cases)
     for name, vx, vy, wz in commands:
+        if realtime:
+            print(f"[명령] {name} · {vx} m/s · {wz} rad/s", flush=True)
         velocity[:] = velocity.new_tensor([vx, vy, wz])
         obs = base.observation_manager.compute()
         for tick in range(steps):
             if not app.is_running():
                 raise InterruptedError("평가 중단")
+            if realtime:
+                start = time.monotonic()
             actions = actor(obs["policy"])
             check(torch.isfinite(actions).all().item(), "정책 출력 오류")
             obs, reward, terminated, truncated, _ = base.step(actions)
@@ -90,8 +99,10 @@ def rollout(base, app, actor, writer, cases, plan):
                 reasons[index] = "+".join(terms)
             meter.finish_step(manager, reward)
             check(not (newly_done & (meter.reason == 0)).any().item(), "미분류 종료")
-            if not reasons[0] and tick % 2:
+            if writer is not None and not reasons[0] and tick % 2:
                 writer.append_data(capture_frame(base, offset))
+            if realtime:
+                time.sleep(max(0., base.step_dt - (time.monotonic() - start)))
             if all(reasons):
                 break
         if all(reasons):
@@ -100,20 +111,12 @@ def rollout(base, app, actor, writer, cases, plan):
     return summarize(meter, cases, reasons, base.step_dt, commands, steps)
 
 
-def evaluate(args, app, plan, dest):
-    import gymnasium as gym
-    import imageio.v2 as imageio
-    import torch
-    from pxr import UsdGeom
-    import omni.usd
+def floor_config(path, device, count, seed):
     from blind_postfire_test import configure
-    from compare_blind_rough_flat import policies
-    from spot_evaluation import measured_timeout, prepare_trials
-    from spot_vision_postfire import inspect_mesh
-    from train_blind_rough_flat import TASK, flat_config
+    from spot_evaluation import measured_timeout
+    from train_blind_rough_flat import flat_config
 
-    path = MAPS[args.floor]
-    cfg = flat_config(ROBOT, args.device, COUNT, plan["seed"], True)
+    cfg = flat_config(ROBOT, device, count, seed, True)
     cfg.scene.env_spacing = 25.
     cfg.events.reset_robot_joints.params.update(position_range=(0., 0.), velocity_range=(0., 0.))
     # 지면 이외의 차이를 줄이기 위해 로봇 재질 무작위화를 끈다.
@@ -124,6 +127,22 @@ def evaluate(args, app, plan, dest):
     cfg.viewer.resolution = (960, 544)
     configure(cfg, path)
     cfg.terminations.time_out.func = measured_timeout
+    return cfg
+
+
+def evaluate(args, app, plan, dest):
+    import gymnasium as gym
+    import imageio.v2 as imageio
+    import torch
+    from pxr import UsdGeom
+    import omni.usd
+    from compare_blind_rough_flat import policies
+    from spot_evaluation import prepare_trials
+    from spot_vision_postfire import inspect_mesh
+    from train_blind_rough_flat import TASK
+
+    path = MAPS[args.floor]
+    cfg = floor_config(path, args.device, COUNT, plan["seed"])
     raw = gym.make(TASK, cfg=cfg, render_mode="rgb_array")
     base = raw.unwrapped
     try:
