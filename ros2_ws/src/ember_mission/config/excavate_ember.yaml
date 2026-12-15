@@ -19,3 +19,5 @@ excavate_ember_server:
     expose_trigger_dist_m: 0.25
     retract_stop_hold_sec: 0.30
     allow_missing_back_depth: true # 평지 단독 테스트 시 /spot/back/depth 미수신 허용 (통합 시 false 권장)
+    heading_hold_kp: 0.8           # 후진 견인 중 마찰 편향 억제용 yaw 유지 게인
+    heading_hold_max_wz: 0.30      # 후진 중 최대 보정 각속도 (rad/s)

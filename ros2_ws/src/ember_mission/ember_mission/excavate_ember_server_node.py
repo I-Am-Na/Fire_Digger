@@ -57,6 +57,8 @@ class ExcavateEmberServerNode(Node):
             expose_trigger_dist_m=float(dp("expose_trigger_dist_m", 0.25).value),
             retract_stop_hold_sec=float(dp("retract_stop_hold_sec", 0.30).value),
             allow_missing_back_depth=bool(dp("allow_missing_back_depth", True).value),
+            heading_hold_kp=float(dp("heading_hold_kp", 0.8).value),
+            heading_hold_max_wz=float(dp("heading_hold_max_wz", 0.30).value),
         )
 
         # 최신 센서 상태
@@ -142,9 +144,10 @@ class ExcavateEmberServerNode(Node):
                 arm_max_error_rad=self._arm_max_error_rad,
             )
 
-    def _publish_cmd_vel(self, vx: float) -> None:
+    def _publish_cmd_vel(self, vx: float, wz: float = 0.0) -> None:
         msg = Twist()
         msg.linear.x = float(vx)
+        msg.angular.z = float(wz)
         self._cmd_vel_pub.publish(msg)
 
     def _publish_arm_cmd(self, payload: dict) -> None:
@@ -201,8 +204,8 @@ class ExcavateEmberServerNode(Node):
                 snap = self._snapshot()
                 out = fsm.step(dt, snap, cancel_requested=goal_handle.is_cancel_requested)
 
-                # /cmd_vel 발행
-                self._publish_cmd_vel(out.cmd_vel_x)
+                # /cmd_vel 발행 (후진 속도 + Heading-Hold 각속도 보정)
+                self._publish_cmd_vel(out.cmd_vel_x, out.cmd_vel_wz)
 
                 # 팔 브리지 명령 발행 (상태 변경 또는 주기적 유지)
                 if out.arm_cmd == "POSITION" and last_arm_cmd != "POSITION":

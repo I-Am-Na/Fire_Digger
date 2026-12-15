@@ -26,6 +26,7 @@ class MissionConfig:
     excavate_timeout_sec: float = 15.0
     verify_timeout_sec: float = 5.0
     use_navigate_to_pose: bool = True
+    reapproach_before_second_dig: bool = True  # 1차 후진 굴착 후 2차 전 1차 진입 포즈로 재정렬(방식 A)
 
 
 def utc_now_iso() -> str:
@@ -49,6 +50,24 @@ def compute_approach_pose(
     goal_x = suspect_xyz[0] - ux * standoff_m
     goal_y = suspect_xyz[1] - uy * standoff_m
     return (goal_x, goal_y, yaw)
+
+
+def select_second_approach_pose(
+    first_approach_pose: Optional[tuple[float, float, float]],
+    current_robot_xy: tuple[float, float],
+    suspect_xyz: tuple[float, float, float],
+    standoff_m: float = 0.80,
+    reuse_first_pose: bool = True,
+) -> tuple[float, float, float]:
+    """2차 굴착 전 재접근 목표 포즈를 결정한다.
+
+    방식 A(reuse_first_pose=True, 기본값): 1차 접근 포즈를 재사용해 검증된 후방 공간과
+    동일 굴착 라인으로 3자유도(vx, vy, wz) 복귀한다.
+    방식 B(reuse_first_pose=False): 현재 로봇 위치 기준으로 최단 접근 포즈를 재계산한다.
+    """
+    if reuse_first_pose and first_approach_pose is not None:
+        return first_approach_pose
+    return compute_approach_pose(current_robot_xy, suspect_xyz, standoff_m=standoff_m)
 
 
 def decide_after_first_excavation(

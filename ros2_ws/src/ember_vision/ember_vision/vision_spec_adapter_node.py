@@ -1,14 +1,11 @@
-"""ember_vision ↔ docs/INTERFACE_SPEC.md(2.1·2.3절) 경계 어댑터 노드.
+"""ember_vision ↔ docs/INTERFACE_SPEC.md(2.1·2.3·2.4절) 경계 어댑터 노드.
 
 /hotspot/suspects와 /mission/state를 결합해 PATROL 중 신규 열원을 /ember/detected(JSON)로
 발행하고 스냅샷(/tmp/fire_digger_snapshots)을 저장한다. /vision/set_algorithm 은
 /hotspot/set_algorithm 으로 넘기고, 실제 전환 결과(/hotspot/algorithm_status)를 받아
-/vision/algorithm_status 로 알린다. RGB 연기만 보인 지점은 stage=suspect 로 보고한다.
-
-설계 의도:
-- 기존 hotspot_detector_node·eval_node·단위 테스트를 수정해 깨뜨리지 않고, 외부 인터페이스
-  경계(스펙 JSON·미션별 캐시 초기화·스냅샷 저장·알고리즘명 매핑)만 별도 어댑터 노드로 분리한다.
-- 2차에서 탐지 알고리즘(OpenCV/YOLO)이나 내부 구현이 바뀌어도 상위 브리지·미션 계약을 그대로 유지한다.
+/vision/algorithm_status 로 알린다. 2차 환경(ember_interfaces 설치 시)에서는
+/vision/capture_verify 서비스 서버를 제공해 굴착 전/후 온도 측정·스냅샷 저장 및
+노출 잔불 확정 시 before/after 스냅샷을 묶어 /ember/detected(stage='confirmed')로 발행한다.
 """
 from __future__ import annotations
 
@@ -53,17 +50,26 @@ def estimate_confidence(max_dt_k: float, hits: int = 3) -> float:
 class SpecAdapterCore:
     """ROS 비의존 상태 관리·중복 제거·/ember/detected 페이로드 빌더."""
 
-    def __init__(self, merge_radius_m: float = 0.5, require_patrol: bool = True,
-                 default_stage: str = 'confirmed'):
+    def __init__(
+        self,
+        merge_radius_m: float = 0.5,
+        require_patrol: bool = True,
+        default_stage: str = 'confirmed',
+        expose_confirm_temp_c: float = 180.0,
+        expose_confirm_dt_k: float = 120.0,
+    ):
         self.merge_radius_m = float(merge_radius_m)
         self.require_patrol = bool(require_patrol)
         self.default_stage = default_stage if default_stage in ('suspect', 'confirmed') else 'confirmed'
+        self.expose_confirm_temp_c = float(expose_confirm_temp_c)
+        self.expose_confirm_dt_k = float(expose_confirm_dt_k)
 
         self.mission_id: str | None = None
         self.mission_state: str = 'IDLE'
         self.algorithm: str = 'opencv'
         self._reported_ids: dict[int, int] = {}      # 지점 id -> 보고한 stage 순위
         self._reported_positions: list[tuple[float, float, float, int]] = []
+        self._pending_before: dict | None = None     # 직전 BEFORE_EXCAVATE 기록
 
     def on_mission_state(self, data: dict) -> bool:
         """/mission/state JSON 반영. 새 mission_id 진입 시 중복 제거 캐시를 초기화한다."""
@@ -75,10 +81,12 @@ class SpecAdapterCore:
         if mid_str is not None and mid_str != self.mission_id:
             self._reported_ids.clear()
             self._reported_positions.clear()
+            self._pending_before = None
             self.mission_id = mid_str
             reset = True
         elif state == 'IDLE' and mid_str is None:
             self.mission_id = None
+            self._pending_before = None
 
         self.mission_state = state
         return reset
@@ -195,6 +203,8 @@ class SpecAdapterCore:
         rgb_path: str | None,
         thermal_path: str | None,
         detected_at: str | None = None,
+        before_rgb_path: str | None = None,
+        before_thermal_path: str | None = None,
     ) -> dict:
         """INTERFACE_SPEC 2.3절 /ember/detected JSON 페이로드를 생성한다."""
         score = item.get('score')
@@ -203,7 +213,7 @@ class SpecAdapterCore:
         else:
             confidence = round(min(1.0, max(0.0, float(score))), 3)
         return {
-            'mission_id': self.mission_id or 'standalone',
+            'mission_id': item.get('mission_id') or self.mission_id or 'standalone',
             'stage': item['stage'],
             'x': float(item['x']),
             'y': float(item['y']),
@@ -213,10 +223,80 @@ class SpecAdapterCore:
             'algorithm': item['algorithm'],
             'rgb_path': rgb_path,
             'thermal_path': thermal_path,
-            'before_rgb_path': None,
-            'before_thermal_path': None,
+            'before_rgb_path': before_rgb_path,
+            'before_thermal_path': before_thermal_path,
             'detected_at': detected_at or utc_now_iso(),
         }
+
+    def handle_capture_verify(
+        self,
+        mode: str,
+        mission_id: str,
+        suspect_xyz: tuple[float, float, float],
+        max_temp_c: float,
+        peak_dt_k: float,
+        rgb_path: str,
+        thermal_path: str,
+        detected_at: str | None = None,
+    ) -> tuple[bool, bool, str, dict | None]:
+        """/vision/capture_verify 핵심 상태·판정 처리 (ROS 비의존).
+
+        Returns:
+            (success, verified, message, confirmed_detected_payload_or_None)
+        """
+        mode_u = str(mode).strip().upper()
+        mid = str(mission_id).strip() or self.mission_id or 'standalone'
+        sx, sy, sz = (round(float(suspect_xyz[0]), 3),
+                      round(float(suspect_xyz[1]), 3),
+                      round(float(suspect_xyz[2]), 3))
+        temp_c = round(float(max_temp_c), 2)
+        dt_k = float(peak_dt_k)
+
+        if mode_u == 'BEFORE_EXCAVATE':
+            self._pending_before = {
+                'mission_id': mid,
+                'suspect_xyz': (sx, sy, sz),
+                'max_temp_c': temp_c,
+                'rgb_path': rgb_path,
+                'thermal_path': thermal_path,
+            }
+            return True, False, f'BEFORE_EXCAVATE captured ({temp_c:.1f}C)', None
+
+        if mode_u != 'AFTER_EXCAVATE':
+            return False, False, f"Unsupported mode '{mode}' (expected BEFORE_EXCAVATE or AFTER_EXCAVATE)", None
+
+        verified = (temp_c >= self.expose_confirm_temp_c) or (dt_k >= self.expose_confirm_dt_k)
+        if not verified:
+            before_t = self._pending_before['max_temp_c'] if self._pending_before else None
+            delta_str = f', delta={temp_c - before_t:+.1f}C' if before_t is not None else ''
+            return True, False, f'AFTER_EXCAVATE not exposed ({temp_c:.1f}C{delta_str})', None
+
+        before = self._pending_before
+        before_rgb = before['rgb_path'] if before else None
+        before_thermal = before['thermal_path'] if before else None
+        item = {
+            'mission_id': mid,
+            'stage': 'confirmed',
+            'x': sx,
+            'y': sy,
+            'z': sz,
+            'max_temp_c': temp_c,
+            'max_dt_k': max(dt_k, 0.0),
+            'hits': 5,
+            'algorithm': self.algorithm,
+            'score': None,
+        }
+        payload = self.build_detected_payload(
+            item,
+            rgb_path=rgb_path,
+            thermal_path=thermal_path,
+            detected_at=detected_at,
+            before_rgb_path=before_rgb,
+            before_thermal_path=before_thermal,
+        )
+        self._reported_positions.append((sx, sy, sz, STAGE_RANK['confirmed']))
+        self._pending_before = None
+        return True, True, f'AFTER_EXCAVATE confirmed ({temp_c:.1f}C)', payload
 
 
 def _save_jpeg(path: str, img_bgr: np.ndarray) -> bool:
@@ -237,8 +317,19 @@ class VisionSpecAdapterNode:
 def _create_ros_node_class():
     from rclpy.node import Node
     from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
-    from sensor_msgs.msg import Image
+    from rclpy.time import Time
+    from sensor_msgs.msg import CameraInfo, Image
     from std_msgs.msg import String
+    from tf2_ros import Buffer, TransformException, TransformListener
+
+    from .detection import estimate_ambient
+    from .geometry import Intrinsics, apply_rt, optical_to_frame_rotation, project, transform_to_rt
+    from .verification import measure_frame_max, measure_roi
+
+    try:
+        from ember_interfaces.srv import CaptureVerify
+    except ImportError:
+        CaptureVerify = None
 
     class _VisionSpecAdapterNode(Node):
         def __init__(self):
@@ -248,26 +339,49 @@ def _create_ros_node_class():
             dp('mission_state_topic', '/mission/state')
             dp('rgb_topic', '/camera/rgb')
             dp('thermal_color_topic', '/camera/thermal_fake')
+            dp('thermal_raw_topic', '/thermal/image_raw')
+            dp('camera_info_topic', '/camera/camera_info')
             dp('detected_topic', '/ember/detected')
             dp('set_algorithm_topic', '/vision/set_algorithm')
             dp('internal_algorithm_topic', '/hotspot/set_algorithm')
             dp('internal_status_topic', '/hotspot/algorithm_status')
             dp('algorithm_status_topic', '/vision/algorithm_status')
+            dp('capture_verify_service', '/vision/capture_verify')
             dp('snapshot_dir', '/tmp/fire_digger_snapshots')
             dp('merge_radius_m', 0.5)
             dp('require_patrol', True)
             dp('default_stage', 'confirmed')
+            dp('target_frame', 'map')
+            dp('camera_frame', '')
+            dp('camera_frame_convention', 'optical')
+            dp('roi_radius_m', 0.3)
+            dp('expose_confirm_temp_c', 180.0)
+            dp('expose_confirm_dt_k', 120.0)
+            dp('allow_frame_max_fallback', True)
 
             g = lambda n: self.get_parameter(n).value  # noqa: E731
             self.snapshot_dir = os.path.expanduser(str(g('snapshot_dir')))
             os.makedirs(self.snapshot_dir, exist_ok=True)
+            self.target_frame = str(g('target_frame'))
+            self.camera_frame = str(g('camera_frame'))
+            self.r_opt_to_frame = optical_to_frame_rotation(str(g('camera_frame_convention')))
+            self.roi_radius_m = float(g('roi_radius_m'))
+            self.allow_frame_max_fallback = bool(g('allow_frame_max_fallback'))
+
             self.core = SpecAdapterCore(
                 merge_radius_m=float(g('merge_radius_m')),
                 require_patrol=bool(g('require_patrol')),
                 default_stage=str(g('default_stage')),
+                expose_confirm_temp_c=float(g('expose_confirm_temp_c')),
+                expose_confirm_dt_k=float(g('expose_confirm_dt_k')),
             )
             self._latest_rgb = None
             self._latest_thermal = None
+            self._latest_thermal_raw = None
+            self._intrinsics = None
+
+            self.tf_buffer = Buffer()
+            self.tf_listener = TransformListener(self.tf_buffer, self)
 
             reliable = QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE)
             latched = QoSProfile(
@@ -285,13 +399,28 @@ def _create_ros_node_class():
             self.create_subscription(String, g('set_algorithm_topic'), self._on_set_algorithm, reliable)
             self.create_subscription(Image, g('rgb_topic'), self._on_rgb, qos_profile_sensor_data)
             self.create_subscription(Image, g('thermal_color_topic'), self._on_thermal, reliable)
+            self.create_subscription(Image, g('thermal_raw_topic'), self._on_thermal_raw, reliable)
+            self.create_subscription(CameraInfo, g('camera_info_topic'), self._on_camera_info, qos_profile_sensor_data)
 
             # 탐지기가 latched 로 보내므로 실행 순서와 관계없이 현재 상태를 받는다
             self.create_subscription(String, g('internal_status_topic'), self._on_detector_status,
                                      latched)
+
+            self._verify_srv = None
+            if CaptureVerify is not None:
+                self._verify_srv = self.create_service(
+                    CaptureVerify, g('capture_verify_service'), self._on_capture_verify
+                )
+                self.get_logger().info(f"CaptureVerify 서비스 준비: {g('capture_verify_service')}")
+            else:
+                self.get_logger().info(
+                    'ember_interfaces 미설치 환경 → /vision/capture_verify 서비스 비활성 (1차 MVP 모드)'
+                )
+
             self.get_logger().info(
                 f"vision_spec_adapter 시작: {g('suspects_topic')} -> {g('detected_topic')} "
-                f"(snapshot_dir={self.snapshot_dir}, require_patrol={g('require_patrol')})"
+                f"(snapshot_dir={self.snapshot_dir}, require_patrol={g('require_patrol')}, "
+                f"default_stage={g('default_stage')})"
             )
 
         def _on_rgb(self, msg):
@@ -299,6 +428,13 @@ def _create_ros_node_class():
 
         def _on_thermal(self, msg):
             self._latest_thermal = msg
+
+        def _on_thermal_raw(self, msg):
+            self._latest_thermal_raw = msg
+
+        def _on_camera_info(self, msg):
+            if msg.k[0] > 0.0 and msg.k[4] > 0.0:
+                self._intrinsics = Intrinsics.from_k(msg.k, msg.width, msg.height)
 
         @guarded
         def _on_mission_state(self, msg):
@@ -337,9 +473,9 @@ def _create_ros_node_class():
             self.pub_algo_status.publish(String(data=dumps_safe(status)))
             self.get_logger().info(f'알고리즘 상태: {status}')
 
-        def _capture_snapshots(self, mission_id: str, suspect_id: int) -> tuple[str, str] | None:
+        def _capture_snapshots(self, mission_id: str, tag: int | str) -> tuple[str, str] | None:
             ts = int(time.time() * 1000)
-            prefix = os.path.join(self.snapshot_dir, f'{mission_id}_{ts}_{suspect_id}')
+            prefix = os.path.join(self.snapshot_dir, f'{mission_id}_{ts}_{tag}')
             rgb_path = f'{prefix}_rgb.jpg'
             thermal_path = f'{prefix}_thermal.jpg'
 
@@ -394,6 +530,102 @@ def _create_ros_node_class():
                     f"pos=({payload['x']}, {payload['y']}, {payload['z']}) "
                     f"temp={payload['max_temp_c']}°C stage={payload['stage']}"
                 )
+
+        def _measure_suspect_temp(self, suspect_xyz: tuple[float, float, float]):
+            """최신 /thermal/image_raw에서 suspect_xyz 투영 ROI(실패 시 frame_max 폴백) 최고 온도를 측정."""
+            raw_msg = self._latest_thermal_raw
+            if raw_msg is None:
+                return None, 'No /thermal/image_raw frame received'
+            temps = imgmsg_to_numpy(raw_msg).astype(np.float32, copy=False)
+            ambient_c = estimate_ambient(temps)
+
+            cam_frame = self.camera_frame or raw_msg.header.frame_id
+            if cam_frame and self._intrinsics is not None:
+                try:
+                    tf = self.tf_buffer.lookup_transform(cam_frame, self.target_frame, Time())
+                    r_cam, t_cam = transform_to_rt(tf)
+                    pt_frame = apply_rt(r_cam, t_cam, np.asarray(suspect_xyz, dtype=float))
+                    pt_opt = self.r_opt_to_frame.T @ pt_frame
+                    if float(pt_opt[2]) > 0.05:
+                        uv = project(pt_opt, self._intrinsics)
+                        if uv is not None:
+                            u, v = uv
+                            r_px = max(8.0, self.roi_radius_m * self._intrinsics.fx / float(pt_opt[2]))
+                            m = measure_roi(temps, ambient_c, u, v, r_px, method='projected')
+                            if m is not None:
+                                return m, ''
+                except TransformException as exc:
+                    self.get_logger().warn(f'CaptureVerify TF 조회 실패({self.target_frame}->{cam_frame}): {exc}')
+
+            if self.allow_frame_max_fallback:
+                m = measure_frame_max(temps, ambient_c)
+                if m is not None:
+                    return m, 'fallback=frame_max'
+            return None, 'Suspect projection failed and fallback disabled'
+
+        def _on_capture_verify(self, req, resp):
+            mode_u = str(req.mode).strip().upper()
+            mission_id = str(req.mission_id).strip() or self.core.mission_id or 'standalone'
+            suspect_xyz = (float(req.suspect_point.x), float(req.suspect_point.y), float(req.suspect_point.z))
+
+            if mode_u not in ('BEFORE_EXCAVATE', 'AFTER_EXCAVATE'):
+                resp.success = False
+                resp.verified = False
+                resp.max_temp_c = 0.0
+                resp.rgb_path = ''
+                resp.thermal_path = ''
+                resp.message = f"Unsupported mode '{req.mode}'"
+                return resp
+
+            meas, note = self._measure_suspect_temp(suspect_xyz)
+            if meas is None:
+                resp.success = False
+                resp.verified = False
+                resp.max_temp_c = 0.0
+                resp.rgb_path = ''
+                resp.thermal_path = ''
+                resp.message = note
+                self.get_logger().warn(f'/vision/capture_verify 실패: {note}')
+                return resp
+
+            tag = 'before' if mode_u == 'BEFORE_EXCAVATE' else 'after'
+            saved = self._capture_snapshots(mission_id, tag)
+            if saved is None:
+                resp.success = False
+                resp.verified = False
+                resp.max_temp_c = float(meas.peak_c)
+                resp.rgb_path = ''
+                resp.thermal_path = ''
+                resp.message = 'Failed to save verification snapshots'
+                return resp
+            rgb_path, thermal_path = saved
+
+            ok, verified, msg, confirmed_payload = self.core.handle_capture_verify(
+                mode=mode_u,
+                mission_id=mission_id,
+                suspect_xyz=suspect_xyz,
+                max_temp_c=meas.peak_c,
+                peak_dt_k=meas.peak_dt_k,
+                rgb_path=rgb_path,
+                thermal_path=thermal_path,
+            )
+            resp.success = ok
+            resp.verified = verified
+            resp.max_temp_c = float(meas.peak_c)
+            resp.rgb_path = rgb_path
+            resp.thermal_path = thermal_path
+            resp.message = f'{msg} ({note})' if note else msg
+
+            if confirmed_payload is not None:
+                self.pub_detected.publish(String(data=dumps_safe(confirmed_payload)))
+                self.get_logger().info(
+                    f"/ember/detected(confirmed) 발행: mission={confirmed_payload['mission_id']} "
+                    f"pos=({confirmed_payload['x']}, {confirmed_payload['y']}, {confirmed_payload['z']}) "
+                    f"temp={confirmed_payload['max_temp_c']}°C"
+                )
+            else:
+                self.get_logger().info(f'/vision/capture_verify [{mode_u}]: {resp.message}')
+            return resp
 
     return _VisionSpecAdapterNode
 

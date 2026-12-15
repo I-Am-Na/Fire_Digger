@@ -13,6 +13,7 @@ import threading
 import time
 from typing import Any, Optional
 
+from action_msgs.msg import GoalStatus
 from geometry_msgs.msg import Point, PoseStamped
 from nav2_msgs.action import FollowWaypoints, NavigateToPose
 from nav_msgs.msg import Odometry
@@ -34,6 +35,7 @@ from .mission_core import (
     decide_after_first_excavation,
     parse_ember_detected,
     parse_mission_command,
+    select_second_approach_pose,
 )
 
 
@@ -59,6 +61,7 @@ class MissionManagerNode(Node):
             excavate_timeout_sec=float(dp("excavate_timeout_sec", 15.0).value),
             verify_timeout_sec=float(dp("verify_timeout_sec", 5.0).value),
             use_navigate_to_pose=bool(dp("use_navigate_to_pose", True).value),
+            reapproach_before_second_dig=bool(dp("reapproach_before_second_dig", True).value),
         )
 
         self._mission_id: Optional[str] = None
@@ -263,35 +266,54 @@ class MissionManagerNode(Node):
             return None
         return res_wrap.result
 
-    def _run_approach(self, suspect: dict[str, Any]) -> bool:
+    def _run_approach(
+        self,
+        suspect: dict[str, Any],
+        target_pose: Optional[tuple[float, float, float]] = None,
+    ) -> Optional[tuple[float, float, float]]:
+        """의심 열원 정면 standoff 위치로 접근. 성공 시 목표 포즈 (gx, gy, gyaw), 실패 시 None 반환."""
+        if target_pose is None:
+            with self._lock:
+                robot_xy = self._robot_xy
+            pose = compute_approach_pose(
+                robot_xy,
+                (float(suspect["x"]), float(suspect["y"]), float(suspect["z"])),
+                standoff_m=self.cfg.approach_standoff_m,
+            )
+        else:
+            pose = target_pose
+
         if not self.cfg.use_navigate_to_pose:
-            return True
+            return pose
         if not self._nav_pose_client.wait_for_server(timeout_sec=2.0):
             self.get_logger().warn("[mission_manager] /navigate_to_pose unavailable; assuming already in reach")
-            return True
-        with self._lock:
-            robot_xy = self._robot_xy
-        gx, gy, gyaw = compute_approach_pose(
-            robot_xy,
-            (float(suspect["x"]), float(suspect["y"]), float(suspect["z"])),
-            standoff_m=self.cfg.approach_standoff_m,
-        )
+            return pose
+
+        gx, gy, gyaw = pose
         goal = NavigateToPose.Goal()
         goal.pose = self._make_pose_stamped(gx, gy, gyaw)
         send_fut = self._nav_pose_client.send_goal_async(goal)
         gh = self._wait_future(send_fut, 3.0)
         if gh is None or not gh.accepted:
-            return False
+            return None
         res_fut = gh.get_result_async()
         res_wrap = self._wait_future(res_fut, 30.0)
-        return res_wrap is not None
+        if res_wrap is None:
+            gh.cancel_goal_async()
+            return None
+        if res_wrap.status != GoalStatus.STATUS_SUCCEEDED:
+            self.get_logger().warn(f"[mission_manager] /navigate_to_pose ended with status={res_wrap.status}")
+            return None
+        return pose
 
     def _run_excavate_and_verify(self, suspect: dict[str, Any], total_wps: int) -> None:
-        suspect_pt = Point(x=float(suspect["x"]), y=float(suspect["y"]), z=float(suspect["z"]))
+        suspect_xyz = (float(suspect["x"]), float(suspect["y"]), float(suspect["z"]))
+        suspect_pt = Point(x=suspect_xyz[0], y=suspect_xyz[1], z=suspect_xyz[2])
 
-        # 1. APPROACH
+        # 1. APPROACH (1차 진입 포즈를 저장해 2차 굴착 재복귀 시 재사용)
         self._publish_state(self._mission_id, "APPROACH", None, self._wp_index, total_wps)
-        if not self._run_approach(suspect) or self._stop_requested:
+        first_approach_pose = self._run_approach(suspect)
+        if first_approach_pose is None or self._stop_requested:
             return
 
         # 2. VERIFY (굴착 전 기준 온도/스냅샷 확보)
@@ -326,6 +348,26 @@ class MissionManagerNode(Node):
         if decision != "RETRY_DEEPER":
             # CONFIRMED(잔불 노출 → CaptureVerify 서버가 /ember/detected 발행 완료) 또는 ABORT_NO_EMBER
             return
+
+        # 4-2. APPROACH (2차 재접근: 1차 후진으로 벌어진 거리·마찰 편향을 1차 진입 포즈로 3자유도 복귀)
+        if self.cfg.reapproach_before_second_dig:
+            self._publish_state(self._mission_id, "APPROACH", None, self._wp_index, total_wps)
+            with self._lock:
+                robot_xy = self._robot_xy
+            reapproach_pose = select_second_approach_pose(
+                first_approach_pose=first_approach_pose,
+                current_robot_xy=robot_xy,
+                suspect_xyz=suspect_xyz,
+                standoff_m=self.cfg.approach_standoff_m,
+                reuse_first_pose=True,
+            )
+            self.get_logger().info(
+                f"[mission_manager] Re-approaching 1st pose ({reapproach_pose[0]:.2f}, {reapproach_pose[1]:.2f}, "
+                f"yaw={math.degrees(reapproach_pose[2]):.1f}deg) before 2nd excavation"
+            )
+            if self._run_approach(suspect, target_pose=reapproach_pose) is None or self._stop_requested:
+                self.get_logger().warn("[mission_manager] Re-approach before 2nd excavation failed")
+                return
 
         # 5. EXCAVATE (2차: 온도 상승 확인됨 → 힘 더 실어 깊은 파기)
         self._publish_state(self._mission_id, "EXCAVATE", None, self._wp_index, total_wps)

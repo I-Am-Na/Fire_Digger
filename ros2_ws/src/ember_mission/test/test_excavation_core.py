@@ -158,3 +158,21 @@ def test_2link_analytical_ik_and_pitch_compensation():
     # 좌표 변환 검사
     bx, by, bz = map_point_to_base_link((1.0, 1.0, 0.0), 1.0, 0.2, 0.5, math.pi / 2)
     assert bx == pytest.approx(0.8, abs=1e-5) and by == pytest.approx(0.0, abs=1e-5)
+
+
+def test_digging_heading_hold_corrects_yaw_drift():
+    cfg = ExcavationConfig(heading_hold_kp=1.0, heading_hold_max_wz=0.30)
+    fsm = ExcavationFSM(cfg)
+    assert fsm.start((0.8, 0.0, 0.0), 0.05, 0.50, 15.0, _snap(yaw_rad=0.0)) is None
+
+    # PLANTED 시점 yaw=0.0을 기준 헤딩으로 기록
+    out0 = fsm.step(0.05, _snap(yaw_rad=0.0, arm_state="PLANTED"))
+    assert out0.phase == "DIGGING" and out0.cmd_vel_wz == pytest.approx(0.0)
+
+    # 마찰로 로봇이 +0.15 rad 틀어지면 음수(-) 각속도로 원래 방향 복귀 보정
+    out_pos = fsm.step(0.05, _snap(x=-0.10, lin_vel_x=-0.15, yaw_rad=0.15, arm_state="PLANTED"))
+    assert out_pos.phase == "DIGGING" and out_pos.cmd_vel_wz == pytest.approx(-0.15)
+
+    # 크게 틀어지면 max_wz(0.30)로 클램프
+    out_clamp = fsm.step(0.05, _snap(x=-0.20, lin_vel_x=-0.15, yaw_rad=-0.80, arm_state="PLANTED"))
+    assert out_clamp.cmd_vel_wz == pytest.approx(0.30)

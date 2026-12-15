@@ -154,3 +154,94 @@ def test_spec_adapter_excludes_cleared_and_dedups_same_batch():
     assert core.is_duplicate(fresh[0]) is False
     core.mark_reported(fresh[0])
     assert core.is_duplicate(fresh[1]) is True
+
+
+def test_capture_verify_first_dig_immediate_confirm():
+    core = SpecAdapterCore(default_stage='suspect', expose_confirm_temp_c=180.0, expose_confirm_dt_k=120.0)
+    core.on_mission_state({'mission_id': 'm_200', 'state': 'APPROACH'})
+
+    ok, verified, _, payload = core.handle_capture_verify(
+        mode='BEFORE_EXCAVATE',
+        mission_id='m_200',
+        suspect_xyz=(4.5, -1.2, 0.0),
+        max_temp_c=72.0,
+        peak_dt_k=52.0,
+        rgb_path='/tmp/m_200_before_rgb.jpg',
+        thermal_path='/tmp/m_200_before_thermal.jpg',
+    )
+    assert (ok, verified, payload) == (True, False, None)
+
+    ok2, verified2, _, payload2 = core.handle_capture_verify(
+        mode='AFTER_EXCAVATE',
+        mission_id='m_200',
+        suspect_xyz=(4.5, -1.2, 0.0),
+        max_temp_c=285.0,
+        peak_dt_k=265.0,
+        rgb_path='/tmp/m_200_after_rgb.jpg',
+        thermal_path='/tmp/m_200_after_thermal.jpg',
+    )
+    assert ok2 is True and verified2 is True and payload2 is not None
+    assert payload2['mission_id'] == 'm_200'
+    assert payload2['stage'] == 'confirmed'
+    assert payload2['max_temp_c'] == 285.0
+    assert payload2['before_rgb_path'] == '/tmp/m_200_before_rgb.jpg'
+    assert payload2['before_thermal_path'] == '/tmp/m_200_before_thermal.jpg'
+    assert payload2['rgb_path'] == '/tmp/m_200_after_rgb.jpg'
+    assert payload2['thermal_path'] == '/tmp/m_200_after_thermal.jpg'
+
+
+def test_capture_verify_two_stage_dig_preserves_before_snapshots():
+    """1차 굴착 후 온도 상승+미노출(verified=False) 시 before 스냅샷을 유지해 2차 확정 때 묶어 발행."""
+    core = SpecAdapterCore(default_stage='suspect', expose_confirm_temp_c=180.0, expose_confirm_dt_k=120.0)
+    core.on_mission_state({'mission_id': 'm_201', 'state': 'APPROACH'})
+
+    core.handle_capture_verify(
+        mode='BEFORE_EXCAVATE',
+        mission_id='m_201',
+        suspect_xyz=(3.0, 1.0, 0.0),
+        max_temp_c=70.0,
+        peak_dt_k=50.0,
+        rgb_path='/tmp/b_rgb.jpg',
+        thermal_path='/tmp/b_th.jpg',
+    )
+
+    # 1차 얕은 쓸기 후: 70 -> 80°C (미션 매니저가 +10°C >= 5°C로 RETRY_DEEPER 판단할 구간)
+    ok1, ver1, msg1, pay1 = core.handle_capture_verify(
+        mode='AFTER_EXCAVATE',
+        mission_id='m_201',
+        suspect_xyz=(3.0, 1.0, 0.0),
+        max_temp_c=80.0,
+        peak_dt_k=60.0,
+        rgb_path='/tmp/a1_rgb.jpg',
+        thermal_path='/tmp/a1_th.jpg',
+    )
+    assert ok1 is True and ver1 is False and pay1 is None
+    assert '+10.0C' in msg1
+
+    # 2차 깊은 파기 후: 295°C 노출 확정 → 최초 before 스냅샷 + 2차 after 스냅샷 결합
+    ok2, ver2, _, pay2 = core.handle_capture_verify(
+        mode='AFTER_EXCAVATE',
+        mission_id='m_201',
+        suspect_xyz=(3.0, 1.0, 0.0),
+        max_temp_c=295.0,
+        peak_dt_k=275.0,
+        rgb_path='/tmp/a2_rgb.jpg',
+        thermal_path='/tmp/a2_th.jpg',
+    )
+    assert ok2 is True and ver2 is True and pay2 is not None
+    assert pay2['before_rgb_path'] == '/tmp/b_rgb.jpg'
+    assert pay2['before_thermal_path'] == '/tmp/b_th.jpg'
+    assert pay2['rgb_path'] == '/tmp/a2_rgb.jpg'
+    assert pay2['thermal_path'] == '/tmp/a2_th.jpg'
+
+    # 잘못된 mode 거부
+    ok_bad, ver_bad, _, pay_bad = core.handle_capture_verify(
+        mode='INVALID',
+        mission_id='m_201',
+        suspect_xyz=(3.0, 1.0, 0.0),
+        max_temp_c=50.0,
+        peak_dt_k=30.0,
+        rgb_path='',
+        thermal_path='',
+    )
+    assert (ok_bad, ver_bad, pay_bad) == (False, False, None)
