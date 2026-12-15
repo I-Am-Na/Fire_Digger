@@ -10,3 +10,4 @@ mission_manager:
     excavate_timeout_sec: 15.0
     verify_timeout_sec: 5.0
     use_navigate_to_pose: true
+    reapproach_before_second_dig: true  # 1차 후진 굴착 후 2차 전 1차 진입 포즈로 재접근(방식 A)

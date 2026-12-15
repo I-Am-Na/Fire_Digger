@@ -12,6 +12,7 @@ from ember_mission.mission_core import (
     decide_after_first_excavation,
     parse_ember_detected,
     parse_mission_command,
+    select_second_approach_pose,
 )
 
 
@@ -63,3 +64,18 @@ def test_mission_state_payload_and_parsers():
 
     det = parse_ember_detected(json.dumps({"stage": "suspect", "x": 1.0, "y": 2.0, "z": 0.0}))
     assert det is not None and det["stage"] == "suspect"
+
+
+def test_select_second_approach_pose_option_a_and_b():
+    suspect = (5.0, 2.0, 0.0)
+    first_pose = compute_approach_pose((3.0, 2.0), suspect, standoff_m=0.80)  # (4.20, 2.00, 0.0)
+    drifted_xy = (3.75, 1.70)
+
+    # 방식 A: 마찰로 휘어진 현재 위치와 무관하게 1차 진입 포즈를 그대로 재사용
+    pose_a = select_second_approach_pose(first_pose, drifted_xy, suspect, standoff_m=0.80, reuse_first_pose=True)
+    assert pose_a == first_pose
+
+    # 방식 B: 현재 위치 기준으로 새 접근 포즈 재계산
+    pose_b = select_second_approach_pose(first_pose, drifted_xy, suspect, standoff_m=0.80, reuse_first_pose=False)
+    assert not math.isclose(pose_b[1], first_pose[1], abs_tol=1e-2)
+    assert math.isclose(math.hypot(suspect[0] - pose_b[0], suspect[1] - pose_b[1]), 0.80, abs_tol=1e-6)

@@ -48,6 +48,8 @@ def generate_launch_description():
                               description='INTERFACE_SPEC 경계 어댑터(/ember/detected, /mission/state, /vision/*) 실행'),
         DeclareLaunchArgument('spec_snapshot_dir', default_value='/tmp/fire_digger_snapshots',
                               description='/ember/detected 로컬 스냅샷 임시 저장 경로'),
+        DeclareLaunchArgument('default_stage', default_value='confirmed',
+                              description='1차 MVP: confirmed | 2차 굴착 연동: suspect'),
 
         Node(package='ember_vision', executable='thermal_sim_node', output='screen',
              parameters=[params, sim_time,
@@ -62,7 +64,8 @@ def generate_launch_description():
         Node(package='ember_vision', executable='vision_spec_adapter_node', output='screen',
              condition=IfCondition(LaunchConfiguration('spec_adapter')),
              parameters=[params, sim_time,
-                         {'snapshot_dir': _str('spec_snapshot_dir')}]),
+                         {'snapshot_dir': _str('spec_snapshot_dir'),
+                          'default_stage': _str('default_stage')}]),
         Node(package='ember_vision', executable='eval_node', output='screen',
              condition=IfCondition(LaunchConfiguration('eval')),
              parameters=[sim_time,

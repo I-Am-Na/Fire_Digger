@@ -2,8 +2,8 @@
 depth_avoid_nav_node: Nav2 없이 사방 depth 카메라만으로 나무를 피해 목표까지 가는 국소 회피 노드.
 구독: 카메라별 depth(32FC1)·camera_info, /odom, /goal_pose
 발행: /cmd_vel, /avoid/state, /avoid/polar, /avoid/heading
-액션 서버: /follow_waypoints (nav2_msgs/FollowWaypoints, INTERFACE_SPEC의 mission_manager 계약과 동일).
-단일 스레드 executor로 실행하며, 웨이포인트 진행은 15Hz 제어 루프가 처리한다.
+액션 서버: /follow_waypoints (순찰), /navigate_to_pose (Coarse 회피 → Fine 3자유도 정밀 정렬).
+단일 스레드 executor로 실행하며, 웨이포인트·포즈 접근 진행은 15Hz 제어 루프가 처리한다.
 """
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ import numpy as np
 import rclpy
 from cv_bridge import CvBridge
 from geometry_msgs.msg import PoseStamped, Twist
-from nav2_msgs.action import FollowWaypoints
+from nav2_msgs.action import FollowWaypoints, NavigateToPose
 from nav2_msgs.msg import MissedWaypoint
 from nav_msgs.msg import Odometry
 from rclpy.action import ActionServer, CancelResponse, GoalResponse
@@ -38,11 +38,15 @@ from ember_navigation.depth_projection import (
     CameraModel, base_to_world, filter_obstacle_height, quaternion_to_matrix,
     remove_self_points, voxel_downsample_xy, yaw_from_quaternion,
 )
+from ember_navigation.fine_align import (
+    FineAlignConfig, can_direct_dock, step_fine_align,
+)
 from ember_navigation.polar_histogram import (
     ObstacleMemory, PolarGrid, build_histogram, world_to_robot,
 )
 
 SENSOR_TIMEOUT_STATE = 'SENSOR_TIMEOUT'
+FINE_ALIGN_STATE = 'FINE_ALIGN'
 ACCEPTED_GOAL_FRAMES = ('', 'map', 'odom')
 
 
@@ -58,6 +62,20 @@ class _WaypointRun:
     missed: list = field(default_factory=list)
 
 
+@dataclass
+class _PoseRun:
+    """실행 중인 /navigate_to_pose goal 1건의 진행 상태 (COARSE → FINE)."""
+
+    goal_handle: object
+    gx: float
+    gy: float
+    gyaw: float
+    done: Future
+    phase: str = 'COARSE'
+    fine_start_t: float | None = None
+    coarse_started: bool = False
+
+
 class DepthAvoidNavNode(Node):
 
     def __init__(self):
@@ -69,8 +87,9 @@ class DepthAvoidNavNode(Node):
         self._declare_parameters()
         p = self._p
 
-        # ---- 플래너 / 히스토그램 / 메모리
+        # ---- 플래너 / 히스토그램 / 메모리 / 정밀 정렬
         self.planner = AvoidPlanner(self._planner_config())
+        self.fine_cfg = self._fine_align_config()
         self.grid = PolarGrid(self.planner.cfg.num_bins)
         self.limiter = VelocityLimiter(
             ax=p('accel_x'), ay=p('accel_y'), aw=p('accel_yaw'),
@@ -87,6 +106,7 @@ class DepthAvoidNavNode(Node):
         self._last_state_pub = -1e9
         self._sensor_ok = True
         self._run: _WaypointRun | None = None   # 실행 중인 /follow_waypoints goal
+        self._pose_run: _PoseRun | None = None  # 실행 중인 /navigate_to_pose goal
 
         # ---- 카메라 구독
         self.cameras: dict[str, CameraModel] = {}
@@ -128,13 +148,21 @@ class DepthAvoidNavNode(Node):
         self.inflated_pub = (self.create_publisher(LaserScan, p('polar_inflated_topic'), reliable)
                              if p('publish_inflated') else None)
 
-        # ---- 웨이포인트 액션 서버
+        # ---- 웨이포인트 / 정밀 접근 액션 서버
         if p('enable_waypoint_action'):
             self._action_server = ActionServer(
                 self, FollowWaypoints, p('waypoint_action_name'),
                 execute_callback=self._execute_waypoints,
                 goal_callback=self._on_action_goal,
                 handle_accepted_callback=self._on_action_accepted,
+                cancel_callback=lambda _gh: CancelResponse.ACCEPT,
+                callback_group=self._cb)
+        if p('enable_pose_action'):
+            self._pose_server = ActionServer(
+                self, NavigateToPose, p('pose_action_name'),
+                execute_callback=self._execute_pose,
+                goal_callback=self._on_pose_goal,
+                handle_accepted_callback=self._on_pose_accepted,
                 cancel_callback=lambda _gh: CancelResponse.ACCEPT,
                 callback_group=self._cb)
 
@@ -167,6 +195,11 @@ class DepthAvoidNavNode(Node):
         d('enable_waypoint_action', True)
         d('waypoint_action_name', 'follow_waypoints')
         d('stop_on_failure', True)
+        d('enable_pose_action', True)
+        d('pose_action_name', 'navigate_to_pose')
+        # 정밀 접근 (FineAlignConfig 필드명 그대로, fine_ 접두사)
+        for f in fields(FineAlignConfig):
+            d(f'fine_{f.name}', float(f.default))
         # 카메라
         d('camera_names', ['front', 'back', 'left', 'right'])
         defaults = {
@@ -216,6 +249,10 @@ class DepthAvoidNavNode(Node):
         kwargs = {f.name: self._p(f.name) for f in fields(PlannerConfig) if f.name != 'max_range'}
         kwargs['max_range'] = float(self._p('max_depth'))
         return PlannerConfig(**kwargs)
+
+    def _fine_align_config(self) -> FineAlignConfig:
+        kwargs = {f.name: float(self._p(f'fine_{f.name}')) for f in fields(FineAlignConfig)}
+        return FineAlignConfig(**kwargs)
 
     def _on_set_parameters(self, params) -> SetParametersResult:
         """런타임에 goal_x/goal_y가 바뀌면 둘 다 유한값일 때 새 목표로 사용."""
@@ -301,6 +338,7 @@ class DepthAvoidNavNode(Node):
     def _set_single_goal(self, x: float, y: float, source: str) -> None:
         with self._lock:
             self._finish_run('aborted', 'preempted by a single goal')   # 실행 중 액션 선점
+            self._finish_pose_run('aborted', 'preempted by a single goal')
             self.planner.set_goal(x, y)
             self.limiter.reset()
         self.get_logger().info(f'new goal from {source}: ({x:.2f}, {y:.2f})')
@@ -318,6 +356,7 @@ class DepthAvoidNavNode(Node):
         req = goal_handle.request
         with self._lock:
             self._finish_run('aborted', 'preempted by a newer follow_waypoints goal')
+            self._finish_pose_run('aborted', 'preempted by a follow_waypoints goal')
             run = _WaypointRun(goal_handle=goal_handle, poses=list(req.poses),
                                index=min(int(req.goal_index), len(req.poses) - 1),
                                loops_left=int(req.number_of_loops), done=Future())
@@ -390,12 +429,151 @@ class DepthAvoidNavNode(Node):
             run.index = 0
         self._start_waypoint(run)
 
+    # ================================================================== 정밀 접근 액션 (/navigate_to_pose)
+    def _on_pose_goal(self, goal_request) -> GoalResponse:
+        p = goal_request.pose.pose.position
+        if not (math.isfinite(p.x) and math.isfinite(p.y)):
+            self.get_logger().warn('navigate_to_pose rejected: non-finite position')
+            return GoalResponse.REJECT
+        return GoalResponse.ACCEPT
+
+    def _on_pose_accepted(self, goal_handle) -> None:
+        ps = goal_handle.request.pose
+        if ps.header.frame_id not in ACCEPTED_GOAL_FRAMES:
+            self.get_logger().warn(
+                f'navigate_to_pose frame "{ps.header.frame_id}" is not map/odom; using coordinates as-is')
+        pos = ps.pose.position
+        q = ps.pose.orientation
+        gyaw = yaw_from_quaternion(q.x, q.y, q.z, q.w)
+        with self._lock:
+            self._finish_run('aborted', 'preempted by navigate_to_pose')
+            self._finish_pose_run('aborted', 'preempted by a newer navigate_to_pose goal')
+            self.planner.clear_goal('new navigate_to_pose')
+            self.limiter.reset()
+            self._pose_run = _PoseRun(
+                goal_handle=goal_handle,
+                gx=float(pos.x),
+                gy=float(pos.y),
+                gyaw=float(gyaw),
+                done=Future(),
+            )
+        self.get_logger().info(
+            f'navigate_to_pose accepted: ({pos.x:.2f}, {pos.y:.2f}, yaw={math.degrees(gyaw):.1f}deg)')
+        goal_handle.execute()
+
+    async def _execute_pose(self, goal_handle):
+        pr = self._pose_run
+        if pr is None or pr.goal_handle is not goal_handle:
+            goal_handle.abort()
+            return NavigateToPose.Result()
+        outcome, result = await pr.done
+        getattr(goal_handle, {'succeeded': 'succeed', 'canceled': 'canceled'}.get(outcome, 'abort'))()
+        return result
+
+    def _finish_pose_run(self, outcome: str, msg: str = '') -> None:
+        pr, self._pose_run = self._pose_run, None
+        if pr is None or pr.done.done():
+            return
+        result = NavigateToPose.Result()
+        pr.done.set_result((outcome, result))
+        log = self.get_logger().info if outcome == 'succeeded' else self.get_logger().warn
+        log(f'navigate_to_pose {outcome}' + (f': {msg}' if msg else ''))
+
+    def _publish_pose_feedback(self, pr: '_PoseRun', pos: np.ndarray, yaw: float) -> None:
+        fb = NavigateToPose.Feedback()
+        fb.current_pose.header.stamp = self.get_clock().now().to_msg()
+        fb.current_pose.header.frame_id = 'map'
+        fb.current_pose.pose.position.x = float(pos[0])
+        fb.current_pose.pose.position.y = float(pos[1])
+        fb.current_pose.pose.position.z = float(pos[2])
+        fb.current_pose.pose.orientation.z = math.sin(yaw * 0.5)
+        fb.current_pose.pose.orientation.w = math.cos(yaw * 0.5)
+        fb.distance_remaining = float(math.hypot(pr.gx - float(pos[0]), pr.gy - float(pos[1])))
+        pr.goal_handle.publish_feedback(fb)
+
+    def _step_pose_run(self, hist: np.ndarray, pos: np.ndarray, yaw: float, now: float, dt: float) -> bool:
+        """활성 /navigate_to_pose 처리. True면 이번 틱의 /cmd_vel 발행을 직접 완료함."""
+        pr = self._pose_run
+        if pr is None:
+            return False
+
+        if pr.goal_handle.is_cancel_requested:
+            self.planner.clear_goal('canceled')
+            self.limiter.reset()
+            self.cmd_pub.publish(Twist())
+            self._finish_pose_run('canceled', 'canceled by client')
+            self._publish_state(IDLE)
+            return True
+
+        rx, ry = float(pos[0]), float(pos[1])
+
+        # 1) COARSE 단계: 근거리 직진 도킹 가능하면 바로 FINE 진입, 아니면 AvoidPlanner 실행
+        if pr.phase == 'COARSE':
+            if can_direct_dock(rx, ry, yaw, pr.gx, pr.gy, hist, self.grid, self.planner.extent, self.fine_cfg):
+                pr.phase = 'FINE'
+                pr.fine_start_t = now
+                self.planner.clear_goal('entering fine align')
+                self.limiter.reset()
+                self.get_logger().info('navigate_to_pose: COARSE → FINE (direct dock)')
+            elif not pr.coarse_started:
+                pr.coarse_started = True
+                self.planner.set_goal(pr.gx, pr.gy)
+                self.limiter.reset()
+                return False
+            else:
+                return False
+
+        # 2) FINE 단계: 3자유도(vx, vy, wz) Closed-Loop 정밀 정렬
+        elapsed = max(0.0, now - (pr.fine_start_t if pr.fine_start_t is not None else now))
+        res = step_fine_align(
+            rx, ry, yaw, pr.gx, pr.gy, pr.gyaw,
+            hist, self.grid, self.planner.extent, self.fine_cfg, elapsed,
+        )
+        self._publish_pose_feedback(pr, pos, yaw)
+
+        if res.done:
+            self.limiter.reset()
+            self.cmd_pub.publish(Twist())
+            self._finish_pose_run('succeeded' if res.success else 'aborted', res.reason)
+            self._publish_state(ARRIVED if res.success else FAILED)
+            return True
+
+        vx, vy, wz = self.limiter(res.vx, res.vy, res.wz, dt)
+        self.cmd_pub.publish(self._twist(vx, vy, wz))
+        self._publish_state(FINE_ALIGN_STATE)
+        return True
+
+    def _advance_pose_after_coarse(self, pos: np.ndarray, yaw: float, now: float) -> None:
+        """COARSE 단계에서 AvoidPlanner 완료/실패 시 FINE 전환 또는 abort 처리."""
+        pr = self._pose_run
+        if pr is None or pr.phase != 'COARSE':
+            return
+        self._publish_pose_feedback(pr, pos, yaw)
+        state = self.planner.state
+        if state == ARRIVED:
+            pr.phase = 'FINE'
+            pr.fine_start_t = now
+            self.planner.clear_goal('coarse arrived -> fine align')
+            self.limiter.reset()
+            self.get_logger().info('navigate_to_pose: COARSE arrived → FINE')
+        elif state == FAILED:
+            self._finish_pose_run('aborted', f'coarse nav failed: {self.planner.reason}')
+
     # ================================================================== 제어 루프 (15Hz)
     def _control_tick(self) -> None:
         now = self._now()
         with self._lock:
             dt = 0.0 if self._last_tick is None else max(now - self._last_tick, 0.0)
             self._last_tick = now
+
+            # 센서 중단 상태에서도 액션 취소 요청이 영구 대기하지 않도록 선처리
+            if self._pose_run is not None and self._pose_run.goal_handle.is_cancel_requested:
+                self.planner.clear_goal('canceled')
+                self.limiter.reset()
+                self.cmd_pub.publish(Twist())
+                self._finish_pose_run('canceled', 'canceled by client')
+                self._publish_state(IDLE)
+                return
 
             stale = self._stale_sensors(now)
             if stale:
@@ -410,7 +588,7 @@ class DepthAvoidNavNode(Node):
                 self._sensor_ok = False
                 self.limiter.reset()
                 self.cmd_pub.publish(Twist())
-                active = self.planner.state in ACTIVE_STATES
+                active = self.planner.state in ACTIVE_STATES or self._pose_run is not None
                 self._publish_state(SENSOR_TIMEOUT_STATE if active else self.planner.state)
                 return
             if not self._sensor_ok:
@@ -422,6 +600,10 @@ class DepthAvoidNavNode(Node):
             xy = world_to_robot(self.memory.points(now), pos[0], pos[1], yaw)
             hist = build_histogram(xy, self.grid, self.planner.cfg.max_range,
                                    self._p('hist_percentile'), self._p('hist_min_points'))
+
+            if self._step_pose_run(hist, pos, yaw, now, dt):
+                return
+
             prev_state = self.planner.state
             out = self.planner.step(hist, float(pos[0]), float(pos[1]), yaw, now)
 
@@ -436,6 +618,7 @@ class DepthAvoidNavNode(Node):
 
             if out.state != prev_state:
                 self.get_logger().info(f'{prev_state} → {out.state}: {out.reason}')
+            self._advance_pose_after_coarse(pos, yaw, now)
             self._advance_waypoints()
             self._publish_state(out.state)
             self._publish_debug(hist, out)

@@ -71,3 +71,16 @@ inspection_node:
     rise_threshold_k: 5.0             # 굴착 후 이만큼 오르면 '잔불 확인'
     abs_confirm_dt_k: 30.0
     save_raw_thermal: true
+
+vision_spec_adapter_node:
+  ros__parameters:
+    thermal_raw_topic: /thermal/image_raw
+    camera_info_topic: /camera/camera_info
+    capture_verify_service: /vision/capture_verify
+    target_frame: map
+    camera_frame: ""
+    camera_frame_convention: optical
+    roi_radius_m: 0.3
+    expose_confirm_temp_c: 180.0      # 노출 잔불 최종 확정 절대 온도 기준 (°C)
+    expose_confirm_dt_k: 120.0        # 노출 잔불 최종 확정 주변 대비 온도차 기준 (K)
+    max_frame_age_s: 2.0              # 열화상 프레임 최대 허용 경과 시간 (s)

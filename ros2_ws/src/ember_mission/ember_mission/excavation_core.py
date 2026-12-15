@@ -35,6 +35,8 @@ class ExcavationConfig:
     retract_stop_hold_sec: float = 0.30
     retract_timeout_sec: float = 6.0
     allow_missing_back_depth: bool = True
+    heading_hold_kp: float = 0.8             # 후진 견인 중 마찰 편향 억제용 yaw 유지 게인
+    heading_hold_max_wz: float = 0.30        # 후진 중 최대 보정 각속도 (rad/s)
 
 
 @dataclass
@@ -58,6 +60,7 @@ class StepOutput:
     phase: str                   # "POSITIONING" | "DIGGING" | "RETRACTING"
     progress: float
     cmd_vel_x: float
+    cmd_vel_wz: float = 0.0
     arm_cmd: Optional[str] = None       # "POSITION" | "HOLD" | "RETRACT" | None
     trigger_expose: bool = False
     done: bool = False
@@ -184,6 +187,7 @@ class ExcavationFSM:
 
         self.elapsed_sec = 0.0
         self.drag_start_xy: Optional[tuple[float, float]] = None
+        self.drag_start_yaw: Optional[float] = None
         self.dragged_distance_m = 0.0
         self.expose_sent = False
         self.stall_accum_sec = 0.0
@@ -210,6 +214,7 @@ class ExcavationFSM:
 
         self.elapsed_sec = 0.0
         self.drag_start_xy = None
+        self.drag_start_yaw = None
         self.dragged_distance_m = 0.0
         self.expose_sent = False
         self.stall_accum_sec = 0.0
@@ -298,11 +303,13 @@ class ExcavationFSM:
             elif snap.arm_state == "PLANTED":
                 self.phase = "DIGGING"
                 self.drag_start_xy = (snap.x, snap.y)
+                self.drag_start_yaw = snap.yaw_rad
                 self.stall_accum_sec = 0.0
                 return StepOutput(
                     phase="DIGGING",
                     progress=0.30,
                     cmd_vel_x=-abs(self.cfg.drag_speed_mps),
+                    cmd_vel_wz=0.0,
                     arm_cmd="HOLD",
                     dragged_distance_m=0.0,
                 )
@@ -354,10 +361,21 @@ class ExcavationFSM:
                         self.expose_sent = True
                         trigger_expose = True
                     prog = 0.30 + 0.55 * min(1.0, d / max(1e-3, self.drag_distance_m))
+                    wz = 0.0
+                    if self.drag_start_yaw is not None and self.cfg.heading_hold_kp > 0.0:
+                        yaw_err = math.atan2(
+                            math.sin(self.drag_start_yaw - snap.yaw_rad),
+                            math.cos(self.drag_start_yaw - snap.yaw_rad),
+                        )
+                        wz = max(
+                            -self.cfg.heading_hold_max_wz,
+                            min(self.cfg.heading_hold_max_wz, self.cfg.heading_hold_kp * yaw_err),
+                        )
                     return StepOutput(
                         phase="DIGGING",
                         progress=prog,
                         cmd_vel_x=-abs(self.cfg.drag_speed_mps),
+                        cmd_vel_wz=wz,
                         arm_cmd="HOLD",
                         trigger_expose=trigger_expose,
                         dragged_distance_m=d,

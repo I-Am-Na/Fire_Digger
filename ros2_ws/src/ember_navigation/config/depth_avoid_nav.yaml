@@ -21,6 +21,12 @@ depth_avoid_nav_node:
     enable_waypoint_action: true
     waypoint_action_name: follow_waypoints
     stop_on_failure: true            # Nav2 기본 동작과 동일: 웨이포인트 하나 실패 시 액션 abort
+    enable_pose_action: true
+    pose_action_name: navigate_to_pose
+    fine_pos_tolerance: 0.08         # 정밀 접근 위치 허용 오차 (m)
+    fine_yaw_tolerance: 0.0873       # 정밀 접근 방향 허용 오차 (rad, ~5°)
+    fine_direct_dock_dist: 1.0       # 이 거리 이하 + 경로 개방 시 우회 없이 바로 Fine 도킹 (m)
+    fine_timeout_sec: 15.0
 
     # ---------------- 카메라 (base_link 기준 camera_link 장착 자세: xyz[m], rpy[rad])
     # rpy는 camera_link(X 전방) 기준. 아래로 기울어진 카메라면 pitch를 양수(아래)로 넣는다.
