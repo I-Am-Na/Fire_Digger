@@ -1,15 +1,16 @@
-"""Fire_Digger FastAPI 관제 백엔드 엔트리포인트 (REST 7종 + WebSocket 2종).
-
-docs/INTERFACE_SPEC.md(4·5·6절)에 따라 SQLite DB·로컬 스냅샷·임시 탑뷰 맵을
-초기화하고, /ws/ros(PC B 브리지)와 /ws/client(프론트엔드) 실시간 중계를 제공한다.
+"""Fire_Digger FastAPI 관제 백엔드 엔트리포인트 (REST 1·2차 + WebSocket 2종).
+역할: SQLite DB·로컬 스냅샷·탑뷰 맵·경로 계획(TSP/ㄹ자/기탐색 제외)·알고리즘 전환을 제공한다.
+연동: /ws/ros(api_bridge_node), /ws/client(React), /api/*, docs/INTERFACE_SPEC.md.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import math
 import secrets
 import sys
+import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -42,6 +43,7 @@ from config import (
     DB_PATH,
     HEARTBEAT_CHECK_INTERVAL_SEC,
     HEARTBEAT_TIMEOUT_SEC,
+    MAPS_DIR,
     SNAPSHOTS_DIR,
     STATIC_DIR,
     ensure_directories,
@@ -49,7 +51,9 @@ from config import (
     utc_now_iso,
 )
 from map_assets import ensure_placeholder_map
+from path_planner import generate_boustrophedon_coverage, optimize_tsp
 from schemas import (
+    CoverageGenerateRequest,
     EmberListResponse,
     EmberResponse,
     MapMeta,
@@ -57,8 +61,13 @@ from schemas import (
     MissionListResponse,
     MissionResponse,
     MissionStopResponse,
+    PathPlanResponse,
     SystemStatusResponse,
+    TspOptimizeRequest,
     VisionAlgorithm,
+    VisionAlgorithmPendingResponse,
+    VisionAlgorithmRequest,
+    VisitedPointsResponse,
 )
 from ws_manager import ConnectionManager
 
@@ -119,15 +128,20 @@ def create_app(
     *,
     db_path: Path | None = None,
     snapshots_dir: Path | None = None,
+    maps_dir: Path | None = None,
     heartbeat_timeout_sec: float = HEARTBEAT_TIMEOUT_SEC,
     heartbeat_check_interval_sec: float = HEARTBEAT_CHECK_INTERVAL_SEC,
 ) -> FastAPI:
     """설정 가능한 FastAPI 앱 인스턴스를 생성한다 (운영·테스트 공용)."""
     target_db = db_path or DB_PATH
     target_snapshots = snapshots_dir or SNAPSHOTS_DIR
+    target_maps = maps_dir or MAPS_DIR
+    target_map_image = target_maps / "topview_map.png"
+    target_map_meta = target_maps / "map_meta.json"
     ensure_directories(target_db)
     target_snapshots.mkdir(parents=True, exist_ok=True)
-    ensure_placeholder_map()
+    target_maps.mkdir(parents=True, exist_ok=True)
+    ensure_placeholder_map(image_path=target_map_image, meta_path=target_map_meta)
 
     manager = ConnectionManager(
         heartbeat_timeout_sec=heartbeat_timeout_sec,
@@ -138,7 +152,7 @@ def create_app(
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         database.init_db(target_db)
-        ensure_placeholder_map()
+        ensure_placeholder_map(image_path=target_map_image, meta_path=target_map_meta)
         manager.sync_from_db()
         manager.start_heartbeat_monitor()
         try:
@@ -148,13 +162,14 @@ def create_app(
 
     app = FastAPI(
         title="Fire_Digger Backend API",
-        version="1.0.0",
+        version="2.0.0",
         lifespan=lifespan,
     )
 
     app.state.manager = manager
     app.state.db_path = target_db
     app.state.snapshots_dir = target_snapshots
+    app.state.maps_dir = target_maps
 
     app.add_middleware(
         CORSMiddleware,
@@ -180,6 +195,11 @@ def create_app(
         StaticFiles(directory=str(target_snapshots)),
         name="snapshots",
     )
+    app.mount(
+        "/static/maps",
+        StaticFiles(directory=str(target_maps)),
+        name="maps",
+    )
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
     # ------------------------------------------------------------------
@@ -194,7 +214,49 @@ def create_app(
     @app.get("/api/map", response_model=MapMeta)
     async def get_map_meta() -> dict:
         """2D 탑뷰 맵 이미지 URL과 World↔픽셀 변환 메타데이터를 반환한다."""
-        return load_map_meta()
+        return load_map_meta(target_map_meta)
+
+    @app.post("/api/map", response_model=MapMeta, status_code=status.HTTP_200_OK)
+    async def upload_map(
+        image_file: UploadFile = File(...),
+        width_px: int = Form(...),
+        height_px: int = Form(...),
+        resolution: float = Form(...),
+        origin_x: float = Form(...),
+        origin_y: float = Form(...),
+    ) -> dict:
+        """Isaac Sim 등에서 생성한 새 탑뷰 맵 PNG·메타를 저장하고 /ws/client로 map_updated를 푸시한다."""
+        if width_px <= 0 or height_px <= 0:
+            raise HTTPException(status_code=422, detail="width_px and height_px must be positive")
+        if not (math.isfinite(resolution) and resolution > 0.0):
+            raise HTTPException(status_code=422, detail="resolution must be a positive finite number")
+        if not (math.isfinite(origin_x) and math.isfinite(origin_y)):
+            raise HTTPException(status_code=422, detail="origin_x and origin_y must be finite numbers")
+
+        img_bytes = await image_file.read()
+        if not img_bytes:
+            raise HTTPException(status_code=400, detail="image_file must not be empty")
+
+        version_ts = int(time.time() * 1000)
+        meta = {
+            "image_url": f"/static/maps/topview_map.png?v={version_ts}",
+            "width_px": int(width_px),
+            "height_px": int(height_px),
+            "resolution": float(resolution),
+            "origin_x": float(origin_x),
+            "origin_y": float(origin_y),
+        }
+        target_maps.mkdir(parents=True, exist_ok=True)
+        tmp_img = target_map_image.with_suffix(".png.tmp")
+        tmp_img.write_bytes(img_bytes)
+        tmp_img.replace(target_map_image)
+
+        tmp_meta = target_map_meta.with_suffix(".json.tmp")
+        tmp_meta.write_text(json.dumps(meta, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        tmp_meta.replace(target_map_meta)
+
+        await manager.broadcast_clients("map_updated", meta)
+        return meta
 
     @app.post(
         "/api/missions",
@@ -375,6 +437,79 @@ def create_app(
 
         await manager.broadcast_clients("ember_confirmed", ember)
         return ember
+
+    # ------------------------------------------------------------------
+    # Phase 2 REST API (Path Planning, Visited Mask, Vision Algorithm)
+    # ------------------------------------------------------------------
+
+    @app.post("/api/path/optimize-tsp", response_model=PathPlanResponse)
+    async def optimize_tsp_path(body: TspOptimizeRequest) -> dict:
+        """다중 지점 TSP 최단 순회 경로를 계산한다."""
+        if not body.points:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="points must not be empty",
+            )
+        waypoints, total_dist = optimize_tsp(
+            start=(float(body.start.x), float(body.start.y)),
+            points=[(float(p.x), float(p.y)) for p in body.points],
+            return_to_start=bool(body.return_to_start),
+        )
+        return {"waypoints": waypoints, "total_distance_m": total_dist}
+
+    @app.post("/api/path/generate-coverage", response_model=PathPlanResponse)
+    async def generate_coverage_path(body: CoverageGenerateRequest) -> dict:
+        """사각형 영역에 대한 ㄹ자(Boustrophedon) 커버리지 경로를 생성한다 (기탐색 제외 옵션 지원)."""
+        visited = (
+            [(p["x"], p["y"]) for p in manager.visited_points]
+            if body.exclude_visited
+            else None
+        )
+        start_pt = (float(body.start.x), float(body.start.y)) if body.start is not None else None
+        waypoints, total_dist = generate_boustrophedon_coverage(
+            min_x=float(body.min_x),
+            min_y=float(body.min_y),
+            max_x=float(body.max_x),
+            max_y=float(body.max_y),
+            lane_spacing_m=float(body.lane_spacing_m),
+            start=start_pt,
+            visited_points=visited,
+            visited_radius_m=float(body.visited_radius_m) if body.visited_radius_m is not None else None,
+        )
+        return {"waypoints": waypoints, "total_distance_m": total_dist}
+
+    @app.get("/api/path/visited", response_model=VisitedPointsResponse)
+    async def get_visited_points() -> dict:
+        """주행 중 누적된 기탐색 좌표 목록을 반환한다."""
+        return {"points": manager.visited_points}
+
+    @app.delete("/api/path/visited", response_model=VisitedPointsResponse)
+    async def clear_visited_points() -> dict:
+        """누적된 기탐색 좌표를 초기화하고 /ws/client에 알린다."""
+        manager.clear_visited_points()
+        await manager.broadcast_clients("visited_cleared", {"cleared": True})
+        return {"points": []}
+
+    @app.post(
+        "/api/vision/algorithm",
+        response_model=VisionAlgorithmPendingResponse,
+        status_code=status.HTTP_202_ACCEPTED,
+    )
+    async def set_vision_algorithm(body: VisionAlgorithmRequest) -> dict:
+        """PC B 탐지 알고리즘(opencv|yolo) 런타임 전환 명령을 /ws/ros로 전달한다."""
+        if not manager.ros_connected:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="ROS bridge (/ws/ros) is not connected",
+            )
+        sent = await manager.send_to_ros("set_algorithm", {"algorithm": body.algorithm})
+        if not sent:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Failed to dispatch set_algorithm to ROS bridge",
+            )
+        manager.algorithm_ready = False
+        return {"algorithm": body.algorithm, "status": "PENDING"}
 
     # ------------------------------------------------------------------
     # WebSocket Brokers (2 endpoints)

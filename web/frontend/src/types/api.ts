@@ -78,6 +78,51 @@ export interface EmberListResponse {
   embers: Ember[];
 }
 
+export interface Point2D {
+  x: number;
+  y: number;
+}
+
+export interface TspOptimizeRequest {
+  start: Point2D;
+  points: Point2D[];
+  return_to_start?: boolean;
+}
+
+export interface CoverageGenerateRequest {
+  min_x: number;
+  min_y: number;
+  max_x: number;
+  max_y: number;
+  lane_spacing_m: number;
+  start?: Point2D | null;
+  exclude_visited?: boolean;
+  visited_radius_m?: number | null;
+}
+
+export interface PathPlanResponse {
+  waypoints: Waypoint[];
+  total_distance_m: number;
+}
+
+export interface VisitedPointsResponse {
+  points: Point2D[];
+}
+
+export interface VisionAlgorithmPendingResponse {
+  algorithm: VisionAlgorithm;
+  status: "PENDING";
+}
+
+export interface SuspectPoint {
+  mission_id: string;
+  x: number;
+  y: number;
+  z: number;
+  max_temp_c: number;
+  confidence: number;
+}
+
 export type ClientWsMessage =
   | { type: "ros_status"; timestamp: string; payload: { ros_connected: boolean } }
   | { type: "robot_pose"; timestamp: string; payload: RobotPose }
@@ -93,20 +138,11 @@ export type ClientWsMessage =
       };
     }
   | { type: "ember_confirmed"; timestamp: string; payload: Ember }
-  | {
-      type: "suspect_detected";
-      timestamp: string;
-      payload: {
-        mission_id: string;
-        x: number;
-        y: number;
-        z: number;
-        max_temp_c: number;
-        confidence: number;
-      };
-    }
+  | { type: "suspect_detected"; timestamp: string; payload: SuspectPoint }
   | {
       type: "algorithm_changed";
       timestamp: string;
       payload: { algorithm: VisionAlgorithm; ready: boolean; message: string };
-    };
+    }
+  | { type: "map_updated"; timestamp: string; payload: MapMeta }
+  | { type: "visited_cleared"; timestamp: string; payload: { cleared: boolean } };

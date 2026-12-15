@@ -1,25 +1,30 @@
 /**
- * Fire_Digger 1차 MVP 관제 대시보드 최상위 애플리케이션 컴포넌트 (App).
- * 초기 상태 복구(GET /api/system/status, /api/map, /api/missions), /ws/client 실시간 동기화,
- * 미션 생성/중지 제어 및 2D 맵·듀얼 MJPEG·열원 로그·미션 이력 레이아웃을 통합한다.
+ * Fire_Digger 1·2차 관제 대시보드 최상위 애플리케이션 컴포넌트 (App).
+ * 초기 상태 복구, /ws/client 실시간 동기화(포즈·미션·열원·알고리즘·맵 갱신),
+ * 미션 제어, TSP/ㄹ자 커버리지(기탐색 제외) 및 굴착 전후 스냅샷 비교를 통합한다.
  */
 
 import { AlertCircle, Terminal, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ApiError,
+  clearVisitedPoints,
   createMission,
+  generateCoveragePath,
   getMapMeta,
   getMissionEmbers,
   getMissions,
   getSystemStatus,
+  getVisitedPoints,
+  optimizeTspPath,
+  setVisionAlgorithm,
   stopMission,
 } from "./api/client";
 import { EmberLogPanel } from "./components/EmberLogPanel";
 import { EmberModal } from "./components/EmberModal";
 import { MissionHistoryPanel } from "./components/MissionHistoryPanel";
 import { TopBar } from "./components/TopBar";
-import { TopViewMap } from "./components/TopViewMap";
+import { TopViewMap, type CoverageBounds } from "./components/TopViewMap";
 import { VideoPanel } from "./components/VideoPanel";
 import { useControlWebSocket } from "./hooks/useControlWebSocket";
 import type {
@@ -29,6 +34,8 @@ import type {
   Mission,
   MissionState,
   RobotPose,
+  SuspectPoint,
+  VisionAlgorithm,
   Waypoint,
 } from "./types/api";
 import type { Point2D } from "./utils/coord";
@@ -65,6 +72,14 @@ export default function App() {
   const [robotPose, setRobotPose] = useState<RobotPose | null>(null);
   const [robotTrail, setRobotTrail] = useState<Point2D[]>([]);
 
+  // 2차 고도화 상태 (탐지 알고리즘 · 기탐색 구역 · 커버리지 옵션 · 의심 마커)
+  const [algorithm, setAlgorithm] = useState<VisionAlgorithm>("opencv");
+  const [algorithmReady, setAlgorithmReady] = useState<boolean>(true);
+  const [visitedPoints, setVisitedPoints] = useState<Point2D[]>([]);
+  const [excludeVisited, setExcludeVisited] = useState<boolean>(true);
+  const [laneSpacing, setLaneSpacing] = useState<number>(2.0);
+  const [suspectPoint, setSuspectPoint] = useState<SuspectPoint | null>(null);
+
   // 실시간 편집/진행 중 웨이포인트 및 열원 목록
   const [liveWaypoints, setLiveWaypoints] = useState<Waypoint[]>([]);
   const [liveEmbers, setLiveEmbers] = useState<Ember[]>([]);
@@ -84,6 +99,8 @@ export default function App() {
   const logSeqRef = useRef(1);
   const activeMissionIdRef = useRef<string | null>(null);
   activeMissionIdRef.current = activeMissionId;
+  const fsmStateRef = useRef<MissionState>("IDLE");
+  fsmStateRef.current = fsmState;
 
   // REST 응답 ↔ WS 실시간 이벤트 간 역전 방지용 세대 카운터
   const wsMissionSeqRef = useRef(0);
@@ -143,10 +160,11 @@ export default function App() {
     const startPoseSeq = wsPoseSeqRef.current;
 
     try {
-      const [status, meta, missionList] = await Promise.all([
+      const [status, meta, missionList, visited] = await Promise.all([
         getSystemStatus(),
         getMapMeta(),
         getMissions(30, 0),
+        getVisitedPoints().catch(() => [] as Point2D[]),
       ]);
 
       if (bootSeq !== bootstrapSeqRef.current) return;
@@ -154,6 +172,9 @@ export default function App() {
       bootstrapFailedRef.current = false;
       setMapMeta(meta);
       setMissions(missionList);
+      setVisitedPoints(visited);
+      setAlgorithm(status.algorithm);
+      setAlgorithmReady(status.algorithm_ready);
 
       if (wsRosSeqRef.current === startRosSeq) {
         setRosConnected(status.ros_connected);
@@ -235,15 +256,28 @@ export default function App() {
             }
             return [...prev, { x: pose.x, y: pose.y }].slice(-MAX_TRAIL_POINTS);
           });
+          if (fsmStateRef.current !== "IDLE") {
+            setVisitedPoints((prev) => {
+              const last = prev[prev.length - 1];
+              if (last && Math.hypot(last.x - pose.x, last.y - pose.y) < 0.5) {
+                return prev;
+              }
+              return [...prev, { x: pose.x, y: pose.y }];
+            });
+          }
           break;
         }
         case "mission_state": {
           wsMissionSeqRef.current += 1;
           const { mission_id, state, reason, current_waypoint_index, total_waypoints } =
             msg.payload;
+          fsmStateRef.current = state;
           setFsmState(state);
           setCurrentWaypointIndex(current_waypoint_index);
           setTotalWaypoints(total_waypoints);
+          if (state === "PATROL" || state === "IDLE") {
+            setSuspectPoint(null);
+          }
 
           if (state === "IDLE") {
             activeMissionIdRef.current = null;
@@ -268,6 +302,7 @@ export default function App() {
         }
         case "ember_confirmed": {
           const ember = msg.payload;
+          setSuspectPoint(null);
           setLiveEmbers((prev) => {
             if (prev.some((e) => e.id === ember.id)) return prev;
             return [ember, ...prev];
@@ -277,6 +312,40 @@ export default function App() {
             `확정 열원 #${ember.id} 탐지 (${ember.max_temp_c.toFixed(1)}°C @ ${ember.x.toFixed(1)}, ${ember.y.toFixed(1)}m)`
           );
           void refreshMissions();
+          break;
+        }
+        case "suspect_detected": {
+          setSuspectPoint(msg.payload);
+          appendLog(
+            "warn",
+            `의심 열원 감지 (${msg.payload.max_temp_c.toFixed(1)}°C @ ${msg.payload.x.toFixed(1)}, ${msg.payload.y.toFixed(1)}m) — 접근/굴착 대기`
+          );
+          break;
+        }
+        case "algorithm_changed": {
+          const { algorithm: nextAlgo, ready, message } = msg.payload;
+          setAlgorithm(nextAlgo);
+          setAlgorithmReady(ready);
+          appendLog(
+            ready ? "success" : "warn",
+            `탐지 알고리즘 상태: ${nextAlgo.toUpperCase()} (${ready ? "준비 완료" : "전환 실패/대기"}${message ? ` - ${message}` : ""})`
+          );
+          if (!ready && message) {
+            setErrorBanner(`알고리즘 전환 알림: ${message}`);
+          }
+          break;
+        }
+        case "map_updated": {
+          setMapMeta(msg.payload);
+          appendLog(
+            "info",
+            `새 탑뷰 맵이 자동 로드되었습니다 (${msg.payload.width_px}x${msg.payload.height_px}, ${msg.payload.resolution}m/px).`
+          );
+          break;
+        }
+        case "visited_cleared": {
+          setVisitedPoints([]);
+          appendLog("info", "기탐색 구역 기록이 초기화되었습니다.");
           break;
         }
         default:
@@ -310,6 +379,94 @@ export default function App() {
 
   const handleClearWaypoints = () => {
     setLiveWaypoints([]);
+  };
+
+  // 2차: TSP 최단 경로 최적화 (POST /api/path/optimize-tsp)
+  const handleOptimizeTsp = async () => {
+    if (liveWaypoints.length < 2) return;
+    setIsBusy(true);
+    setErrorBanner(null);
+    try {
+      const start = robotPose
+        ? { x: robotPose.x, y: robotPose.y }
+        : { x: liveWaypoints[0].x, y: liveWaypoints[0].y };
+      const res = await optimizeTspPath({
+        start,
+        points: liveWaypoints.map((wp) => ({ x: wp.x, y: wp.y })),
+        return_to_start: false,
+      });
+      setLiveWaypoints(res.waypoints);
+      appendLog(
+        "success",
+        `TSP 최단 경로 최적화 완료 (${res.waypoints.length}개 지점, 총 ${res.total_distance_m.toFixed(1)}m).`
+      );
+    } catch (err) {
+      const msg = err instanceof ApiError ? err.detail : "TSP 경로 최적화에 실패했습니다.";
+      setErrorBanner(msg);
+      appendLog("error", msg);
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  // 2차: 드래그 구역 ㄹ자(Boustrophedon) 커버리지 경로 생성 (POST /api/path/generate-coverage)
+  const handleGenerateCoverage = async (bounds: CoverageBounds) => {
+    setIsBusy(true);
+    setErrorBanner(null);
+    try {
+      const res = await generateCoveragePath({
+        ...bounds,
+        lane_spacing_m: laneSpacing,
+        start: robotPose ? { x: robotPose.x, y: robotPose.y } : null,
+        exclude_visited: excludeVisited,
+      });
+      if (res.waypoints.length === 0) {
+        setErrorBanner("선택한 구역이 이미 모두 탐색되었습니다. (기탐색 제외 해제 또는 기록 초기화 필요)");
+        appendLog("warn", "ㄹ자 커버리지 생성 결과: 미탐색 웨이포인트 없음.");
+        return;
+      }
+      setLiveWaypoints(res.waypoints);
+      appendLog(
+        "success",
+        `ㄹ자 커버리지 경로 생성 완료 (${res.waypoints.length}개 지점, 총 ${res.total_distance_m.toFixed(1)}m${excludeVisited ? ", 기탐색 제외 적용" : ""}).`
+      );
+    } catch (err) {
+      const msg = err instanceof ApiError ? err.detail : "커버리지 경로 생성에 실패했습니다.";
+      setErrorBanner(msg);
+      appendLog("error", msg);
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  // 2차: 기탐색 기록 초기화 (DELETE /api/path/visited)
+  const handleClearVisited = async () => {
+    setIsBusy(true);
+    setErrorBanner(null);
+    try {
+      await clearVisitedPoints();
+      setVisitedPoints([]);
+    } catch (err) {
+      const msg = err instanceof ApiError ? err.detail : "탐색 기록 초기화에 실패했습니다.";
+      setErrorBanner(msg);
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  // 2차: 탐지 알고리즘 동적 전환 (POST /api/vision/algorithm)
+  const handleChangeAlgorithm = async (nextAlgo: VisionAlgorithm) => {
+    setErrorBanner(null);
+    setAlgorithmReady(false);
+    try {
+      await setVisionAlgorithm(nextAlgo);
+      appendLog("info", `탐지 알고리즘 전환 요청 전송: ${nextAlgo.toUpperCase()}...`);
+    } catch (err) {
+      setAlgorithmReady(true);
+      const msg = err instanceof ApiError ? err.detail : "탐지 알고리즘 전환 요청에 실패했습니다.";
+      setErrorBanner(msg);
+      appendLog("error", msg);
+    }
   };
 
   // 미션 시작 (POST /api/missions)
@@ -418,6 +575,9 @@ export default function App() {
         currentWaypointIndex={currentWaypointIndex}
         totalWaypoints={totalWaypoints}
         robotPose={robotPose}
+        algorithm={algorithm}
+        algorithmReady={algorithmReady}
+        onChangeAlgorithm={(next) => void handleChangeAlgorithm(next)}
       />
 
       {/* 에러 알림 배너 */}
@@ -451,12 +611,21 @@ export default function App() {
             currentWaypointIndex={currentWaypointIndex}
             robotPose={robotPose}
             robotTrail={robotTrail}
+            visitedPoints={visitedPoints}
+            excludeVisited={excludeVisited}
+            laneSpacing={laneSpacing}
+            suspectPoint={suspectPoint}
             embers={displayedEmbers}
             viewingMissionId={viewingMission?.id ?? null}
             activeMissionId={activeMissionId}
             onAddWaypoint={handleAddWaypoint}
             onUndoWaypoint={handleUndoWaypoint}
             onClearWaypoints={handleClearWaypoints}
+            onOptimizeTsp={() => void handleOptimizeTsp()}
+            onGenerateCoverage={(bounds) => void handleGenerateCoverage(bounds)}
+            onToggleExcludeVisited={setExcludeVisited}
+            onChangeLaneSpacing={setLaneSpacing}
+            onClearVisited={() => void handleClearVisited()}
             onStartMission={() => void handleStartMission()}
             onStopMission={() => void handleStopMission()}
             onReturnLive={handleReturnLive}

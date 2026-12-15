@@ -567,9 +567,13 @@ string message                      # 상세 로그 또는 실패 사유
     "max_x": 12.0,
     "max_y": 5.0,
     "lane_spacing_m": 2.0,
-    "start": { "x": 0.0, "y": 0.0 }
+    "start": { "x": 0.0, "y": 0.0 },
+    "exclude_visited": false,
+    "visited_radius_m": null
   }
   ```
+  - *(선택 필드)* `exclude_visited: true` 지정 시 주행 중 누적된 기탐색 구역(반경 `visited_radius_m`, 미지정 시 `lane_spacing_m * 0.55`)을 제외한 미탐색 ㄹ자 구간만 생성합니다.
+  - 누적 기탐색 좌표는 `GET /api/path/visited`로 조회하고 `DELETE /api/path/visited`로 초기화합니다.
 - **Response (`200 OK`):**
   ```json
   {
@@ -588,6 +592,11 @@ string message                      # 상세 로그 또는 실패 사유
 - **Response (`202 Accepted`):** `{ "algorithm": "yolo", "status": "PENDING" }` *(실제 전환 완료는 WS `algorithm_changed`로 푸시)*
 - **에러:** `503 Service Unavailable` (ROS 미연결).
 
+#### 10) [2차 확장] `POST /api/map`
+- **Content-Type:** `multipart/form-data` (`image_file`, `width_px`, `height_px`, `resolution`, `origin_x`, `origin_y`)
+- **동작:** `static/maps/topview_map.png` 및 `map_meta.json` 갱신 저장 후 `/ws/client`로 `map_updated` 브로드캐스트.
+- **Response (`200 OK`):** 갱신된 `MapMeta` (`image_url`에 `?v=<timestamp>` 캐시 버스팅 포함).
+
 ### 5.3 WebSocket 푸시 (`ws://<WEB_IP>:8000/ws/client`)
 
 `4.2`와 동일한 `{ "type", "timestamp", "payload" }` Envelope 사용.
@@ -600,6 +609,8 @@ string message                      # 상세 로그 또는 실패 사유
 | 1차 | `ember_confirmed` | `4.3` `POST /api/embers` 응답 객체와 동일 (`id`, `mission_id`, `x`, `y`, `z`, `max_temp_c`, `confidence`, `algorithm`, `rgb_url`, `thermal_url`, `before_rgb_url`, `before_thermal_url`, `detected_at`) |
 | 2차 | `suspect_detected` | `{ "mission_id": string, "x": float, "y": float, "z": float, "max_temp_c": float, "confidence": float }` |
 | 2차 | `algorithm_changed` | `{ "algorithm": VisionAlgorithm, "ready": bool, "message": string }` |
+| 2차 확장 | `map_updated` | `MapMeta` (`image_url`, `width_px`, `height_px`, `resolution`, `origin_x`, `origin_y`) |
+| 2차 확장 | `visited_cleared` | `{ "cleared": true }` |
 
 - *(2차 UI 규약)* 프론트엔드는 `ember_confirmed` 수신 또는 `mission_state`가 `"PATROL"` / `"IDLE"`로 복귀 시 현재 표시 중인 임시 의심 마커(`suspect_detected`)를 해제합니다.
 

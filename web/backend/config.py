@@ -48,10 +48,10 @@ def ensure_directories(db_path: Path | None = None) -> None:
     MAPS_DIR.mkdir(parents=True, exist_ok=True)
 
 
-def load_map_meta() -> dict[str, Any]:
-    """static/maps/map_meta.json이 존재하면 로드하고, 없으면 기본 메타를 반환한다."""
-    if MAP_META_PATH.is_file():
-        with MAP_META_PATH.open("r", encoding="utf-8") as f:
+def load_map_meta(meta_path: Path = MAP_META_PATH) -> dict[str, Any]:
+    """map_meta.json이 존재하면 로드하고, 없으면 기본 메타를 반환한다."""
+    if meta_path.is_file():
+        with meta_path.open("r", encoding="utf-8") as f:
             data = json.load(f)
         return {
             "image_url": str(data.get("image_url", DEFAULT_MAP_META["image_url"])),

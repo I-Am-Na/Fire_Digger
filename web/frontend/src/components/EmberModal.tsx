@@ -1,6 +1,6 @@
 /**
  * 확정 열원 상세 스냅샷 모달 컴포넌트 (EmberModal).
- * RGB 및 가상 열화상 스냅샷(/static/snapshots/...)과 3D World 좌표·온도·신뢰도 메타를 표시한다.
+ * 1차 확정 RGB·열화상 2장 및 2차 굴착 전(Before)/후(After) 4장 비교 뷰어와 3D 좌표·온도 메타를 표시한다.
  */
 
 import { Flame, ImageOff, MapPin, X } from "lucide-react";
@@ -128,11 +128,44 @@ export function EmberModal({ ember, onClose }: EmberModalProps) {
           </button>
         </div>
 
-        {/* 스냅샷 2장 나란히 */}
-        <div className="grid grid-cols-1 gap-4 p-5 md:grid-cols-2">
-          <SnapshotFrame label="RGB 스냅샷" url={ember.rgb_url} />
-          <SnapshotFrame label="가상 열화상 스냅샷" url={ember.thermal_url} />
-        </div>
+        {/* 스냅샷 비교 뷰어 (2차 굴착 전 이미지가 있으면 Before/After 4장, 1차는 2장) */}
+        {ember.before_rgb_url || ember.before_thermal_url ? (
+          <div className="space-y-4 p-5">
+            <div>
+              <div className="mb-2 flex items-center gap-2 text-xs font-semibold text-amber-300">
+                <span className="rounded bg-amber-500/15 px-2 py-0.5 border border-amber-500/30">
+                  BEFORE
+                </span>
+                <span>굴착 전 (1차 의심 구역)</span>
+              </div>
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                {ember.before_rgb_url && (
+                  <SnapshotFrame label="굴착 전 RGB 스냅샷" url={ember.before_rgb_url} />
+                )}
+                {ember.before_thermal_url && (
+                  <SnapshotFrame label="굴착 전 열화상 스냅샷" url={ember.before_thermal_url} />
+                )}
+              </div>
+            </div>
+            <div>
+              <div className="mb-2 flex items-center gap-2 text-xs font-semibold text-orange-300">
+                <span className="rounded bg-orange-500/15 px-2 py-0.5 border border-orange-500/30">
+                  AFTER
+                </span>
+                <span>굴착 후 (잔불 노출 확정)</span>
+              </div>
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                <SnapshotFrame label="굴착 후 RGB 스냅샷" url={ember.rgb_url} />
+                <SnapshotFrame label="굴착 후 열화상 스냅샷" url={ember.thermal_url} />
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 gap-4 p-5 md:grid-cols-2">
+            <SnapshotFrame label="RGB 스냅샷" url={ember.rgb_url} />
+            <SnapshotFrame label="가상 열화상 스냅샷" url={ember.thermal_url} />
+          </div>
+        )}
 
         {/* 메타데이터 요약 */}
         <div className="grid grid-cols-2 gap-3 border-t border-slate-800 bg-slate-950/60 px-5 py-4 text-xs sm:grid-cols-4">

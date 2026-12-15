@@ -1,22 +1,32 @@
 /**
  * 2D 탑뷰 인터랙티브 관제 맵 컴포넌트 (TopViewMap).
- * GET /api/map 메타로 World(m)↔Canvas 픽셀 변환을 수행하며, 클릭 웨이포인트 지정,
- * 로봇 실시간 위치·방향(yaw), 이동 궤적, 확정 열원 마커 클릭 모달 연동을 제공한다.
+ * World(m)↔Canvas 변환, 클릭 웨이포인트·TSP 최적화·드래그 ㄹ자 커버리지·기탐색 오버레이·
+ * 로봇 실시간 위치/궤적·의심/확정 열원 마커 렌더링을 제공한다.
  */
 
 import {
   Crosshair,
+  Eraser,
+  Grid2x2,
   History,
   MapPin,
   Play,
   RotateCcw,
+  Route,
   Square,
   Trash2,
   Undo2,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { resolveAssetUrl } from "../config";
-import type { Ember, MapMeta, MissionState, RobotPose, Waypoint } from "../types/api";
+import type {
+  Ember,
+  MapMeta,
+  MissionState,
+  RobotPose,
+  SuspectPoint,
+  Waypoint,
+} from "../types/api";
 import {
   canvasClientToWorld,
   rosYawToCanvasRad,
@@ -24,6 +34,13 @@ import {
   worldToImagePx,
   type Point2D,
 } from "../utils/coord";
+
+export interface CoverageBounds {
+  min_x: number;
+  min_y: number;
+  max_x: number;
+  max_y: number;
+}
 
 interface TopViewMapProps {
   mapMeta: MapMeta | null;
@@ -34,12 +51,21 @@ interface TopViewMapProps {
   currentWaypointIndex: number;
   robotPose: RobotPose | null;
   robotTrail: Point2D[];
+  visitedPoints: Point2D[];
+  excludeVisited: boolean;
+  laneSpacing: number;
+  suspectPoint: SuspectPoint | null;
   embers: Ember[];
   viewingMissionId: string | null;
   activeMissionId: string | null;
   onAddWaypoint: (wp: Waypoint) => void;
   onUndoWaypoint: () => void;
   onClearWaypoints: () => void;
+  onOptimizeTsp: () => void;
+  onGenerateCoverage: (bounds: CoverageBounds) => void;
+  onToggleExcludeVisited: (next: boolean) => void;
+  onChangeLaneSpacing: (spacing: number) => void;
+  onClearVisited: () => void;
   onStartMission: () => void;
   onStopMission: () => void;
   onReturnLive: () => void;
@@ -57,12 +83,21 @@ export function TopViewMap({
   currentWaypointIndex,
   robotPose,
   robotTrail,
+  visitedPoints,
+  excludeVisited,
+  laneSpacing,
+  suspectPoint,
   embers,
   viewingMissionId,
   activeMissionId,
   onAddWaypoint,
   onUndoWaypoint,
   onClearWaypoints,
+  onOptimizeTsp,
+  onGenerateCoverage,
+  onToggleExcludeVisited,
+  onChangeLaneSpacing,
+  onClearVisited,
   onStartMission,
   onStopMission,
   onReturnLive,
@@ -73,6 +108,9 @@ export function TopViewMap({
   const [hoveredEmberId, setHoveredEmberId] = useState<number | null>(null);
   const [mapImageError, setMapImageError] = useState(false);
   const [mapImageRetryKey, setMapImageRetryKey] = useState(0);
+  const [coverageMode, setCoverageMode] = useState(false);
+  const [dragStart, setDragStart] = useState<Point2D | null>(null);
+  const [dragCurrent, setDragCurrent] = useState<Point2D | null>(null);
 
   useEffect(() => {
     setMapImageError(false);
@@ -82,6 +120,14 @@ export function TopViewMap({
   const isHistoryMode = viewingMissionId !== null && viewingMissionId !== activeMissionId;
   const isRunning = fsmState !== "IDLE" && activeMissionId !== null;
   const canEditWaypoints = !isHistoryMode && !isRunning && !isBusy;
+
+  useEffect(() => {
+    if (!canEditWaypoints) {
+      setCoverageMode(false);
+      setDragStart(null);
+      setDragCurrent(null);
+    }
+  }, [canEditWaypoints]);
 
   // 마우스 위치에 겹치는 열원 마커 탐색 (원본 이미지 픽셀 좌표 기준)
   const findEmberAtClientPos = useCallback(
@@ -119,6 +165,38 @@ export function TopViewMap({
     }
 
     ctx.clearRect(0, 0, w, h);
+
+    // 0. 기탐색 완료 영역 오버레이 (실시간 모드에서 표시)
+    if (!isHistoryMode && visitedPoints.length > 0) {
+      const radiusPx = Math.max(8, (Math.max(0.5, laneSpacing * 0.55) / mapMeta.resolution));
+      ctx.save();
+      ctx.fillStyle = "rgba(16, 185, 129, 0.14)";
+      for (const pt of visitedPoints) {
+        const { px, py } = worldToImagePx(pt.x, pt.y, mapMeta);
+        ctx.beginPath();
+        ctx.arc(px, py, radiusPx, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // 0-2. ㄹ자 커버리지 드래그 선택 사각형 미리보기
+    if (coverageMode && dragStart && dragCurrent) {
+      const p0 = worldToImagePx(dragStart.x, dragStart.y, mapMeta);
+      const p1 = worldToImagePx(dragCurrent.x, dragCurrent.y, mapMeta);
+      const rx = Math.min(p0.px, p1.px);
+      const ry = Math.min(p0.py, p1.py);
+      const rw = Math.abs(p1.px - p0.px);
+      const rh = Math.abs(p1.py - p0.py);
+      ctx.save();
+      ctx.fillStyle = "rgba(14, 165, 233, 0.16)";
+      ctx.strokeStyle = "rgba(56, 189, 248, 0.95)";
+      ctx.lineWidth = 2.5;
+      ctx.setLineDash([8, 5]);
+      ctx.fillRect(rx, ry, rw, rh);
+      ctx.strokeRect(rx, ry, rw, rh);
+      ctx.restore();
+    }
 
     // 1. 로봇 이동 궤적 (실시간 모드에서만 표시)
     if (!isHistoryMode && robotTrail.length > 1) {
@@ -241,6 +319,26 @@ export function TopViewMap({
       ctx.restore();
     });
 
+    // 3-2. 2차 의심 열원 임시 마커 (Suspect)
+    if (!isHistoryMode && suspectPoint) {
+      const { px, py } = worldToImagePx(suspectPoint.x, suspectPoint.y, mapMeta);
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(px, py, 22, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(250, 204, 21, 0.25)";
+      ctx.fill();
+      ctx.lineWidth = 2.5;
+      ctx.setLineDash([5, 4]);
+      ctx.strokeStyle = "#facc15";
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(px, py, 8, 0, Math.PI * 2);
+      ctx.fillStyle = "#eab308";
+      ctx.fill();
+      ctx.restore();
+    }
+
     // 4. 로봇 실시간 위치 & Yaw 방향 화살표 (실시간 모드에서만 표시)
     if (!isHistoryMode && robotPose) {
       const { px, py } = worldToImagePx(robotPose.x, robotPose.y, mapMeta);
@@ -286,11 +384,25 @@ export function TopViewMap({
     currentWaypointIndex,
     robotPose,
     robotTrail,
+    visitedPoints,
+    laneSpacing,
+    coverageMode,
+    dragStart,
+    dragCurrent,
+    suspectPoint,
     embers,
     hoveredEmberId,
     isHistoryMode,
     isRunning,
   ]);
+
+  const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (!coverageMode || !canEditWaypoints || !mapMeta || !canvasRef.current) return;
+    const rect = canvasRef.current.getBoundingClientRect();
+    const world = canvasClientToWorld(e.clientX, e.clientY, rect, mapMeta);
+    setDragStart(world);
+    setDragCurrent(world);
+  };
 
   const handleMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
@@ -299,16 +411,42 @@ export function TopViewMap({
     const world = canvasClientToWorld(e.clientX, e.clientY, rect, mapMeta);
     setHoverWorld(world);
 
+    if (coverageMode && dragStart) {
+      setDragCurrent(world);
+      return;
+    }
+
     const hitEmber = findEmberAtClientPos(e.clientX, e.clientY, rect);
     setHoveredEmberId(hitEmber ? hitEmber.id : null);
+  };
+
+  const handleMouseUp = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (!coverageMode || !dragStart || !mapMeta || !canvasRef.current) return;
+    const rect = canvasRef.current.getBoundingClientRect();
+    const endWorld = canvasClientToWorld(e.clientX, e.clientY, rect, mapMeta);
+    const min_x = roundMeter(Math.min(dragStart.x, endWorld.x));
+    const max_x = roundMeter(Math.max(dragStart.x, endWorld.x));
+    const min_y = roundMeter(Math.min(dragStart.y, endWorld.y));
+    const max_y = roundMeter(Math.max(dragStart.y, endWorld.y));
+    setDragStart(null);
+    setDragCurrent(null);
+    if (Math.hypot(max_x - min_x, max_y - min_y) >= 0.3) {
+      onGenerateCoverage({ min_x, min_y, max_x, max_y });
+      setCoverageMode(false);
+    }
   };
 
   const handleMouseLeave = () => {
     setHoverWorld(null);
     setHoveredEmberId(null);
+    if (dragStart) {
+      setDragStart(null);
+      setDragCurrent(null);
+    }
   };
 
   const handleClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (coverageMode) return;
     const canvas = canvasRef.current;
     if (!canvas || !mapMeta) return;
     const rect = canvas.getBoundingClientRect();
@@ -410,6 +548,83 @@ export function TopViewMap({
         </div>
       </div>
 
+      {/* 2차 경로 추천 도구 바 (TSP 최적화 · ㄹ자 구역 드래그 · 기탐색 제외) */}
+      {!isHistoryMode && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-slate-950/60 px-3.5 py-2 text-xs">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={onOptimizeTsp}
+              disabled={!canEditWaypoints || waypoints.length < 2}
+              title="지정한 웨이포인트들의 최단 순회 순서(TSP)를 계산합니다."
+              className="inline-flex items-center gap-1 rounded-lg border border-sky-500/40 bg-sky-500/15 px-2.5 py-1 font-medium text-sky-200 transition hover:bg-sky-500/25 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <Route className="h-3.5 w-3.5" />
+              최단 경로 최적화 (TSP)
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setCoverageMode((v) => !v)}
+              disabled={!canEditWaypoints}
+              title="활성화 후 맵에서 사각형 영역을 드래그하면 ㄹ자 커버리지 경로를 생성합니다."
+              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 font-medium transition disabled:cursor-not-allowed disabled:opacity-40 ${
+                coverageMode
+                  ? "border-cyan-400 bg-cyan-500/30 text-white"
+                  : "border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700"
+              }`}
+            >
+              <Grid2x2 className="h-3.5 w-3.5" />
+              {coverageMode ? "구역 드래그 중..." : "커버리지 구역 (ㄹ자)"}
+            </button>
+
+            <label className="inline-flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-900 px-2 py-1 text-[11px] text-slate-300">
+              <span>간격</span>
+              <input
+                type="number"
+                min={0.5}
+                max={10}
+                step={0.5}
+                value={laneSpacing}
+                disabled={!canEditWaypoints}
+                onChange={(e) => {
+                  const val = parseFloat(e.target.value);
+                  if (Number.isFinite(val) && val > 0) onChangeLaneSpacing(val);
+                }}
+                className="w-12 rounded bg-slate-950 px-1 py-0.5 text-right font-mono text-slate-100 outline-none focus:ring-1 focus:ring-sky-500"
+              />
+              <span>m</span>
+            </label>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-slate-300">
+              <input
+                type="checkbox"
+                checked={excludeVisited}
+                onChange={(e) => onToggleExcludeVisited(e.target.checked)}
+                className="h-3.5 w-3.5 rounded border-slate-600 bg-slate-900 text-emerald-500 focus:ring-emerald-500"
+              />
+              <span>이미 탐색한 구역 제외</span>
+              <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] text-emerald-300">
+                {visitedPoints.length}
+              </span>
+            </label>
+
+            <button
+              type="button"
+              onClick={onClearVisited}
+              disabled={visitedPoints.length === 0 || isBusy}
+              title="누적된 기탐색 구역 기록을 초기화합니다."
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2 py-1 text-[11px] text-slate-300 transition hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <Eraser className="h-3 w-3" />
+              탐색 기록 초기화
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* 과거 미션 조회 배너 */}
       {isHistoryMode && (
         <div className="flex items-center justify-between border-b border-amber-500/30 bg-amber-500/10 px-3.5 py-1.5 text-xs text-amber-200">
@@ -460,15 +675,19 @@ export function TopViewMap({
 
             <canvas
               ref={canvasRef}
+              onMouseDown={handleMouseDown}
               onMouseMove={handleMouseMove}
+              onMouseUp={handleMouseUp}
               onMouseLeave={handleMouseLeave}
               onClick={handleClick}
               className={`absolute inset-0 h-full w-full ${
-                hoveredEmberId !== null
-                  ? "cursor-pointer"
-                  : canEditWaypoints
-                    ? "cursor-crosshair"
-                    : "cursor-default"
+                coverageMode
+                  ? "cursor-crosshair"
+                  : hoveredEmberId !== null
+                    ? "cursor-pointer"
+                    : canEditWaypoints
+                      ? "cursor-crosshair"
+                      : "cursor-default"
               }`}
             />
 
@@ -481,9 +700,11 @@ export function TopViewMap({
                 </span>
               ) : (
                 <span className="text-slate-400">
-                  {canEditWaypoints
-                    ? "맵을 클릭해 웨이포인트를 지정하세요"
-                    : "열원 마커를 클릭해 스냅샷 상세 보기"}
+                  {coverageMode
+                    ? "맵에서 사각형 영역을 드래그해 ㄹ자 경로를 생성하세요"
+                    : canEditWaypoints
+                      ? "맵을 클릭해 웨이포인트를 지정하세요"
+                      : "열원 마커를 클릭해 스냅샷 상세 보기"}
                 </span>
               )}
             </div>

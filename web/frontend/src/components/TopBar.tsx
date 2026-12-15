@@ -1,11 +1,11 @@
 /**
  * 상단 관제 상태 바 컴포넌트 (TopBar).
- * WebSocket 연결, ROS 2 브리지 상태(ros_connected), FSM 상태, 로봇 실시간 포즈(x, y, yaw)를 표시한다.
+ * WebSocket·ROS 2 연결 상태, FSM 상태, 로봇 포즈 및 OpenCV/YOLO 탐지 알고리즘 전환 토글을 제공한다.
  */
 
-import { Activity, Compass, Flame, Radio, Wifi, WifiOff } from "lucide-react";
+import { Activity, Compass, Cpu, Flame, Loader2, Radio, Wifi, WifiOff } from "lucide-react";
 import type { WsConnectionState } from "../hooks/useControlWebSocket";
-import type { MissionState, RobotPose } from "../types/api";
+import type { MissionState, RobotPose, VisionAlgorithm } from "../types/api";
 import { formatYawDeg } from "../utils/coord";
 
 interface TopBarProps {
@@ -16,6 +16,9 @@ interface TopBarProps {
   currentWaypointIndex: number;
   totalWaypoints: number;
   robotPose: RobotPose | null;
+  algorithm: VisionAlgorithm;
+  algorithmReady: boolean;
+  onChangeAlgorithm: (algo: VisionAlgorithm) => void;
 }
 
 const FSM_STYLE: Record<MissionState, string> = {
@@ -34,7 +37,12 @@ export function TopBar({
   currentWaypointIndex,
   totalWaypoints,
   robotPose,
+  algorithm,
+  algorithmReady,
+  onChangeAlgorithm,
 }: TopBarProps) {
+  const algoSwitchDisabled = !rosConnected || !algorithmReady;
+
   return (
     <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 bg-slate-900/95 px-4 py-2.5 backdrop-blur">
       {/* 좌측 브랜드 타이틀 */}
@@ -46,15 +54,52 @@ export function TopBar({
           <div className="flex items-center gap-2">
             <h1 className="text-base font-bold tracking-tight text-white">FIRE_DIGGER</h1>
             <span className="rounded bg-orange-500/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-orange-300 border border-orange-500/30">
-              Phase 1 MVP
+              Phase 2
             </span>
           </div>
-          <p className="text-[11px] text-slate-400">산불 잔불 탐지 4족 보행 로봇 실시간 관제 시스템</p>
+          <p className="text-[11px] text-slate-400">산불 잔불 탐지·굴착 4족 보행 로봇 실시간 관제 시스템</p>
         </div>
       </div>
 
       {/* 중앙/우측 실시간 텔레메트리 배지 */}
       <div className="flex flex-wrap items-center gap-2 text-xs">
+        {/* 탐지 알고리즘 동적 전환 토글 (OpenCV / YOLO) */}
+        <div
+          className="flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-950/80 px-2 py-1"
+          title={
+            !rosConnected
+              ? "ROS 2 브리지가 연결되어야 알고리즘을 전환할 수 있습니다."
+              : !algorithmReady
+                ? "탐지 모델 전환 중..."
+                : "탐지 알고리즘 런타임 전환"
+          }
+        >
+          {algorithmReady ? (
+            <Cpu className="h-3.5 w-3.5 text-sky-400" />
+          ) : (
+            <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-400" />
+          )}
+          <div className="flex overflow-hidden rounded-md border border-slate-700 bg-slate-900">
+            {(["opencv", "yolo"] as const).map((item) => {
+              const active = algorithm === item;
+              return (
+                <button
+                  key={item}
+                  type="button"
+                  disabled={algoSwitchDisabled || active}
+                  onClick={() => onChangeAlgorithm(item)}
+                  className={`px-2 py-0.5 text-[11px] font-semibold uppercase transition ${
+                    active
+                      ? "bg-sky-600 text-white"
+                      : "text-slate-400 hover:bg-slate-800 hover:text-slate-200 disabled:cursor-not-allowed disabled:opacity-50"
+                  }`}
+                >
+                  {item}
+                </button>
+              );
+            })}
+          </div>
+        </div>
         {/* 로봇 포즈 */}
         <div className="flex items-center gap-2 rounded-lg border border-slate-800 bg-slate-950/70 px-3 py-1.5 font-mono text-slate-200">
           <Compass className="h-3.5 w-3.5 text-cyan-400" />

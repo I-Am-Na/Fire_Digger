@@ -96,3 +96,43 @@ class SystemStatusResponse(BaseModel):
     algorithm_ready: bool = True
     robot_pose: Optional[RobotPose] = None
     active_waypoints: list[Waypoint] = Field(default_factory=list)
+
+
+class Point2D(BaseModel):
+    x: FiniteFloat
+    y: FiniteFloat
+
+
+class TspOptimizeRequest(BaseModel):
+    start: Point2D
+    points: list[Point2D] = Field(default_factory=list)
+    return_to_start: bool = False
+
+
+class CoverageGenerateRequest(BaseModel):
+    min_x: FiniteFloat
+    min_y: FiniteFloat
+    max_x: FiniteFloat
+    max_y: FiniteFloat
+    lane_spacing_m: FiniteFloat = Field(default=2.0, gt=0.0, le=50.0)
+    start: Optional[Point2D] = None
+    exclude_visited: bool = False
+    visited_radius_m: Optional[FiniteFloat] = Field(default=None, gt=0.0, le=20.0)
+
+
+class PathPlanResponse(BaseModel):
+    waypoints: list[Waypoint]
+    total_distance_m: float
+
+
+class VisionAlgorithmRequest(BaseModel):
+    algorithm: VisionAlgorithm
+
+
+class VisionAlgorithmPendingResponse(BaseModel):
+    algorithm: VisionAlgorithm
+    status: Literal["PENDING"] = "PENDING"
+
+
+class VisitedPointsResponse(BaseModel):
+    points: list[Point2D]
