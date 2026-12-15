@@ -3,11 +3,11 @@
 mission_manager:
   ros__parameters:
     use_sim_time: true
-    approach_standoff_m: 0.80      # 의심 지점 정면 정지 거리 (0.70 ~ 0.85 m)
-    shallow_dig_depth_m: 0.05      # 1차: 표층 낙엽·재 얕은 쓸기
-    deep_dig_depth_m: 0.15         # 2차: 온도 상승 + 미노출 시 힘 더 실어 깊은 파기
-    temp_rise_threshold_c: 5.0     # 2차 굴착 진입 최소 온도 상승 기준 (°C)
+    approach_standoff_m: 0.70      # 굴착 위치: 의심 지점 정면 정지 거리 (0.70 ~ 0.85 m, 목표 너머 +0.14m 접지 여유 확보)
+    view_standoff_m: 1.50          # 굴착 후 촬영 위치: 목표가 수평 전방 카메라 시야(수직 ±33°)에 들어오는 거리
+    shallow_dig_depth_m: 0.05      # 1회차: 표층 낙엽·재 얕은 쓸기
+    deep_dig_depth_m: 0.15         # 2회차 이후: 힘 더 실어 부엽토 깊은 긁기
+    max_excavation_attempts: 3     # 굴착→후퇴→촬영 반복 최대 횟수 (노출 확인 시 즉시 종료)
     excavate_timeout_sec: 15.0
     verify_timeout_sec: 5.0
     use_navigate_to_pose: true
-    reapproach_before_second_dig: true  # 1차 후진 굴착 후 2차 전 1차 진입 포즈로 재접근(방식 A)

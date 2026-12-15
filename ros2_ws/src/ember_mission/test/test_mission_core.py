@@ -1,5 +1,5 @@
 """mission_core 순수 로직 단위 테스트.
-역할: 2단계 굴착 의사결정(노출 확정 / 온도 상승 재굴착 / 비잔불 종료), 접근 포즈, 스펙 페이로드를 검증한다.
+역할: 지중 잔불 반복 굴착 의사결정(노출 확정 / 재굴착 / 최대 횟수 종료), 회차별 깊이, 접근·관측 포즈, 스펙 페이로드를 검증한다.
 연동: ember_mission/mission_core.py.
 """
 
@@ -7,44 +7,56 @@ import json
 import math
 
 from ember_mission.mission_core import (
+    MissionConfig,
     build_mission_state_payload,
     compute_approach_pose,
-    decide_after_first_excavation,
+    compute_view_pose,
+    decide_after_excavation,
+    dig_depth_for_attempt,
     parse_ember_detected,
     parse_mission_command,
-    select_second_approach_pose,
 )
 
 
-def test_decide_confirmed_on_first():
-    decision, msg = decide_after_first_excavation(
-        before_temp_c=70.0,
-        after_temp_c=310.0,
-        verified=True,
-        temp_rise_threshold_c=5.0,
-    )
+def test_decide_confirmed_when_exposed():
+    decision, msg = decide_after_excavation(verified=True, attempt=1, max_attempts=3)
     assert decision == "CONFIRMED"
-    assert "1st" in msg
+    assert "#1" in msg
 
 
-def test_decide_retry_deeper_when_temp_rises_and_unverified():
-    decision, _ = decide_after_first_excavation(
-        before_temp_c=72.0,
-        after_temp_c=77.5,
-        verified=False,
-        temp_rise_threshold_c=5.0,
-    )
-    assert decision == "RETRY_DEEPER"
+def test_decide_retry_until_max_then_give_up():
+    assert decide_after_excavation(False, 1, 3)[0] == "RETRY"
+    assert decide_after_excavation(False, 2, 3)[0] == "RETRY"
+    assert decide_after_excavation(False, 3, 3)[0] == "GIVE_UP"
+    assert decide_after_excavation(True, 3, 3)[0] == "CONFIRMED"
+    assert decide_after_excavation(False, 1, 1)[0] == "GIVE_UP"
 
 
-def test_decide_abort_when_temp_rise_insufficient():
-    decision, _ = decide_after_first_excavation(
-        before_temp_c=72.0,
-        after_temp_c=75.0,
-        verified=False,
-        temp_rise_threshold_c=5.0,
-    )
-    assert decision == "ABORT_NO_EMBER"
+def test_dig_depth_shallow_first_then_deep():
+    assert dig_depth_for_attempt(1, 0.05, 0.15) == 0.05
+    assert dig_depth_for_attempt(2, 0.05, 0.15) == 0.15
+    assert dig_depth_for_attempt(3, 0.05, 0.15) == 0.15
+
+
+def test_view_pose_on_same_dig_line_behind_approach_pose():
+    suspect = (5.0, 2.0, 0.3)
+    dig_pose = compute_approach_pose((3.0, 0.0), suspect, standoff_m=0.80)
+    vx, vy, vyaw = compute_view_pose(dig_pose, suspect, view_standoff_m=1.50)
+    assert math.isclose(math.hypot(suspect[0] - vx, suspect[1] - vy), 1.50, abs_tol=1e-6)
+    assert math.isclose(vyaw, dig_pose[2], abs_tol=1e-9)              # 같은 방향(목표 정면)
+    # 관측 포즈는 굴착 포즈 뒤쪽(굴착 견인으로 지나온 라인) 0.7 m
+    assert math.isclose(math.hypot(dig_pose[0] - vx, dig_pose[1] - vy), 0.70, abs_tol=1e-6)
+    assert math.isclose(math.atan2(suspect[1] - vy, suspect[0] - vx), vyaw, abs_tol=1e-9)
+
+
+def test_view_pose_keeps_target_inside_level_front_camera_fov():
+    """수평 전방 카메라(몸통 앞 0.45 m, 지면 위 ~0.55 m, 수직 FOV ±33.2°) 기준으로 관측 거리 검증."""
+    cfg = MissionConfig()
+    cam_fwd, cam_h, half_vfov = 0.45, 0.55, math.radians(33.2)
+    dig_depression = math.atan2(cam_h, cfg.approach_standoff_m - cam_fwd)
+    view_depression = math.atan2(cam_h, cfg.view_standoff_m - cam_fwd)
+    assert dig_depression > half_vfov                   # 굴착 위치에서는 시야 밖 → 굴착 전 촬영 불가
+    assert view_depression < half_vfov - math.radians(4)  # 관측 위치에서는 ROI 여유를 두고 시야 안
 
 
 def test_compute_approach_pose_standoff():
@@ -64,18 +76,3 @@ def test_mission_state_payload_and_parsers():
 
     det = parse_ember_detected(json.dumps({"stage": "suspect", "x": 1.0, "y": 2.0, "z": 0.0}))
     assert det is not None and det["stage"] == "suspect"
-
-
-def test_select_second_approach_pose_option_a_and_b():
-    suspect = (5.0, 2.0, 0.0)
-    first_pose = compute_approach_pose((3.0, 2.0), suspect, standoff_m=0.80)  # (4.20, 2.00, 0.0)
-    drifted_xy = (3.75, 1.70)
-
-    # 방식 A: 마찰로 휘어진 현재 위치와 무관하게 1차 진입 포즈를 그대로 재사용
-    pose_a = select_second_approach_pose(first_pose, drifted_xy, suspect, standoff_m=0.80, reuse_first_pose=True)
-    assert pose_a == first_pose
-
-    # 방식 B: 현재 위치 기준으로 새 접근 포즈 재계산
-    pose_b = select_second_approach_pose(first_pose, drifted_xy, suspect, standoff_m=0.80, reuse_first_pose=False)
-    assert not math.isclose(pose_b[1], first_pose[1], abs_tol=1e-2)
-    assert math.isclose(math.hypot(suspect[0] - pose_b[0], suspect[1] - pose_b[1]), 0.80, abs_tol=1e-6)

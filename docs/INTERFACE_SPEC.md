@@ -1,6 +1,6 @@
 # INTERFACE SPEC: Fire_Digger 통합 인터페이스 명세서
 
-- **문서 버전:** v1.1 (SSOT — Single Source of Truth)
+- **문서 버전:** v1.2 (SSOT — Single Source of Truth)
 - **작성일:** 2026-12-10 · **최종 수정:** 2026-12-15 (2차 통합 스펙 동기화, 하단 변경 이력 참조)
 - **기준 문서:** [PRD.md](./PRD.md)
 - **목적:** 3-PC 유선 LAN 분산 환경(GPU PC A · GPU PC B · 개인 PC)에서 4인 병렬 개발 시 ROS 2 토픽/액션/서비스, HTTP MJPEG, WebSocket, REST API, SQLite 스키마 및 데이터 타입을 단일 계약으로 동결합니다.
@@ -305,8 +305,10 @@ float32 progress                    # 0.0 ~ 1.0
 패키지 위치: `ros2_ws/src/ember_interfaces/srv/CaptureVerify.srv`
 
 - **흐름 규약 (역할 분리):**
-  1. `APPROACH` 완료 직후(굴착 전): `mission_manager`가 `mode="BEFORE_EXCAVATE"`로 호출 → `detector`가 현재 RGB/열화상 스냅샷을 `before_*_path`로 저장하고 응답.
-  2. `EXCAVATE` 완료 직후(`VERIFY`): `mission_manager`가 `mode="AFTER_EXCAVATE"`로 호출 → `detector`가 노출 고열 재검증 + 굴착 후 스냅샷 저장 → **`verified == true`이면 `detector`가 직전 `before_rgb_path`/`before_thermal_path`와 굴착 후 `rgb_path`/`thermal_path`를 묶어 `/ember/detected` (`stage: "confirmed"`) 토픽으로 발행**합니다.
+  - **지상 노출 잔불(`stage: "confirmed"`):** 순찰 중 탐지 시점 스냅샷으로 `detector`가 즉시 `/ember/detected`를 발행하며 이 서비스를 호출하지 않습니다.
+  - **지중 잔불(`stage: "suspect"`) 반복 굴착:** `mission_manager`가 `[굴착 포즈(0.8 m)에서 EXCAVATE → 같은 굴착 라인의 관측 포즈(목표 정면 1.5 m)로 후퇴 → mode="AFTER_EXCAVATE" 호출]`을 노출 확인 또는 최대 횟수(`max_excavation_attempts`, 기본 3)까지 반복합니다. 1회차는 `dig_depth_m=0.05`, 이후 `0.15`.
+  1. *(선택)* `mode="BEFORE_EXCAVATE"`: 굴착 전 스냅샷을 `before_*_path`로 저장. **2차 통합에서는 호출하지 않습니다** — 굴착 포즈(0.8 m)에서는 목표가 수평 전방 카메라 시야(수직 ±33°) 아래로 벗어나기 때문입니다. 이 경우 `before_*_path`는 `null`입니다.
+  2. `mode="AFTER_EXCAVATE"`: `detector`가 노출 고열 재검증 + 굴착 후 스냅샷 저장 → **`verified == true`이면 `detector`가 굴착 후 `rgb_path`/`thermal_path`(및 BEFORE 기록이 있으면 `before_*_path`)를 묶어 `/ember/detected` (`stage: "confirmed"`) 토픽으로 발행**합니다.
   3. 이를 통해 `api_bridge_node`는 1차/2차 구분 없이 `/ember/detected` 구독만으로 Backend 업로드를 일원화합니다.
 
 ```ros2
@@ -832,3 +834,4 @@ export type ClientWsMessage =
 | :--- | :--- | :--- | :--- |
 | v1.0 | 2026-12-10 | 최초 동결 | — |
 | v1.1 | 2026-12-15 | 2차 통합 동기화: ① `/excavate_ember` 서버를 PC B `excavate_ember_server`로 명시(이름·타입 불변) ② `/excavate/arm_command`·`/excavate/arm_status` 토픽 신설(1.4절) ③ `/navigate_to_pose` 서버를 `depth_avoid_nav`로 명시 ④ `/cmd_vel` 단일 발행자 규약 추가 ⑤ 체크리스트 2차 항목 추가 | 하위 호환 (기존 이름·필드 변경 없음) |
+| v1.2 | 2026-12-16 | 지중 잔불 굴착 흐름을 '굴착 → 관측 포즈(1.5 m) 후퇴 → 굴착 후 촬영' 반복(최대 3회)으로 변경, 2차 통합에서 `BEFORE_EXCAVATE` 미호출(`before_*_path` = `null`) 명시 (2.4절) | 하위 호환 (srv 정의·mode 값 불변) |

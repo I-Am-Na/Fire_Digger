@@ -47,3 +47,4 @@ fake_sim_node:
 depth_avoid_nav_node:
   ros__parameters:
     pixel_stride: 2                  # 160x120 → 80x60 점
+    ground_reference: fixed          # fake_sim 은 z=0 평지 (실전 yaml 의 heightmap 을 덮어씀)
