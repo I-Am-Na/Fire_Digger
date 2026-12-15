@@ -19,7 +19,7 @@ VALID_END_REASONS = (None, "COMPLETED", "STOPPED", "FAILED")
 
 @dataclass
 class MissionConfig:
-    approach_standoff_m: float = 0.80        # INTERFACE_SPEC 1.3절: 0.70 ~ 0.85 m (갈퀴 리치)
+    approach_standoff_m: float = 0.70        # INTERFACE_SPEC 1.3절: 0.70 ~ 0.85 m (목표 너머 +0.14m 접지 여유 확보)
     view_standoff_m: float = 1.50            # 굴착 후 촬영 관측 거리: 전방 카메라(수평, 수직 FOV ±33°)에 목표가 들어오는 거리
     shallow_dig_depth_m: float = 0.05        # 1회차: 표층 낙엽·재 얕은 쓸기
     deep_dig_depth_m: float = 0.15           # 2회차 이후: 힘 더 실어 부엽토 깊은 파기

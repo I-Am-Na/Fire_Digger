@@ -3,7 +3,7 @@
 mission_manager:
   ros__parameters:
     use_sim_time: true
-    approach_standoff_m: 0.80      # 굴착 위치: 의심 지점 정면 정지 거리 (0.70 ~ 0.85 m, 갈퀴 리치)
+    approach_standoff_m: 0.70      # 굴착 위치: 의심 지점 정면 정지 거리 (0.70 ~ 0.85 m, 목표 너머 +0.14m 접지 여유 확보)
     view_standoff_m: 1.50          # 굴착 후 촬영 위치: 목표가 수평 전방 카메라 시야(수직 ±33°)에 들어오는 거리
     shallow_dig_depth_m: 0.05      # 1회차: 표층 낙엽·재 얕은 쓸기
     deep_dig_depth_m: 0.15         # 2회차 이후: 힘 더 실어 부엽토 깊은 긁기

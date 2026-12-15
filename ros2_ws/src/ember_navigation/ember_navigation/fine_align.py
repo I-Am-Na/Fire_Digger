@@ -17,16 +17,16 @@ from ember_navigation.polar_histogram import PolarGrid, wrap_angle
 class FineAlignConfig:
     """정밀 접근(Fine-Align) 파라미터."""
 
-    pos_tolerance: float = 0.08                 # 위치 수렴 허용 오차 (m)
-    yaw_tolerance: float = math.radians(5.0)    # 방향 수렴 허용 오차 (rad, ~5 deg)
+    pos_tolerance: float = 0.12                 # 위치 수렴 허용 오차 (m, 험지 RL 저속 구간 고려)
+    yaw_tolerance: float = math.radians(8.0)    # 방향 수렴 허용 오차 (rad, ~8 deg)
     direct_dock_dist: float = 1.0               # 이 거리 이하 + 경로 개방 시 바로 Fine 진입 (m)
     rotate_first_angle: float = math.radians(25.0)  # 이 각도 초과 시 제자리 회전 우선
-    kx: float = 0.8                             # 전후 위치 P게인
-    ky: float = 0.8                             # 좌우 횡이동 P게인
-    kw: float = 1.4                             # 회전 P게인
-    max_vx: float = 0.25                        # 정밀 정렬 최대 전후 속도 (m/s)
-    max_vy: float = 0.20                        # 정밀 정렬 최대 횡이동 속도 (m/s)
-    max_wz: float = 0.50                        # 정밀 정렬 최대 회전 속도 (rad/s)
+    kx: float = 1.2                             # 전후 위치 P게인
+    ky: float = 1.2                             # 좌우 횡이동 P게인
+    kw: float = 1.6                             # 회전 P게인
+    max_vx: float = 0.30                        # 정밀 정렬 최대 전후 속도 (m/s)
+    max_vy: float = 0.22                        # 정밀 정렬 최대 횡이동 속도 (m/s)
+    max_wz: float = 0.55                        # 정밀 정렬 최대 회전 속도 (rad/s)
     obstacle_stop_dist: float = 0.25            # 진행 방향 최소 안전 여유 거리 (m)
     half_length: float = 0.55                   # 로봇 몸체 반길이 (m)
     half_width: float = 0.25                    # 로봇 몸체 반폭 (m)

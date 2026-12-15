@@ -27,7 +27,7 @@ from pxr import Gf, Usd, UsdGeom, UsdPhysics
 # ── 설정 상수 ──
 SPOT_PATH = "/World/Spot"
 DEFAULT_SPAWN_XYZ = (0.0, 0.0, 0.80)  # terrain_meta.json 이 없을 때만 사용
-SPAWN_Z_CLEARANCE_M = 0.10         # terrain_meta spawn_xyz 위 여유 높이 (m)
+SPAWN_Z_CLEARANCE_M = 0.80         # terrain_meta spawn_xyz(지면) 위 여유 높이 (m, create_postfire_world.py 권장 +0.80m)
 
 # 보행 정책: "rl" = 험지 RL(curriculum_phase5_best.pt, 200 Hz 물리) | "flat" = Isaac 기본 SpotFlatTerrainPolicy(평지 전용)
 LOCOMOTION = "rl"
