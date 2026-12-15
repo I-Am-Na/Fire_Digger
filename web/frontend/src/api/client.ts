@@ -1,18 +1,24 @@
 /**
- * FastAPI Backend 1차 MVP REST API 클라이언트 모듈.
- * GET /api/system/status, /api/map, /api/missions, /api/missions/{id}/embers 및
- * POST /api/missions, /api/missions/{id}/stop 엔드포인트와 통신한다.
+ * FastAPI Backend 1·2차 REST API 클라이언트 모듈.
+ * 미션/열원 CRUD, TSP·ㄹ자 경로 계산, 기탐색 좌표 관리 및 알고리즘 전환 API와 통신한다.
  */
 
 import { API_BASE_URL } from "../config";
 import type {
+  CoverageGenerateRequest,
   Ember,
   EmberListResponse,
   MapMeta,
   Mission,
   MissionListResponse,
   MissionStopResponse,
+  PathPlanResponse,
+  Point2D,
   SystemStatus,
+  TspOptimizeRequest,
+  VisionAlgorithm,
+  VisionAlgorithmPendingResponse,
+  VisitedPointsResponse,
   Waypoint,
 } from "../types/api";
 
@@ -88,4 +94,38 @@ export async function getMissionEmbers(missionId: string): Promise<Ember[]> {
     `/api/missions/${encodeURIComponent(missionId)}/embers`
   );
   return res.embers;
+}
+
+export function optimizeTspPath(body: TspOptimizeRequest): Promise<PathPlanResponse> {
+  return requestJson<PathPlanResponse>("/api/path/optimize-tsp", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+export function generateCoveragePath(body: CoverageGenerateRequest): Promise<PathPlanResponse> {
+  return requestJson<PathPlanResponse>("/api/path/generate-coverage", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+export async function getVisitedPoints(): Promise<Point2D[]> {
+  const res = await requestJson<VisitedPointsResponse>("/api/path/visited");
+  return res.points;
+}
+
+export async function clearVisitedPoints(): Promise<void> {
+  await requestJson<VisitedPointsResponse>("/api/path/visited", {
+    method: "DELETE",
+  });
+}
+
+export function setVisionAlgorithm(
+  algorithm: VisionAlgorithm
+): Promise<VisionAlgorithmPendingResponse> {
+  return requestJson<VisionAlgorithmPendingResponse>("/api/vision/algorithm", {
+    method: "POST",
+    body: JSON.stringify({ algorithm }),
+  });
 }

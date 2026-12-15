@@ -67,6 +67,9 @@ class ConnectionManager:
         self.algorithm_ready: bool = True
         self.robot_pose: Optional[dict[str, float]] = None
         self.active_waypoints: list[dict[str, Any]] = []
+        self.visited_points: list[dict[str, float]] = []
+        self._visited_min_step_m: float = 0.5
+        self._visited_max_points: int = 5000
 
     def sync_from_db(self) -> None:
         """서버 재시작 시 DB에 남아있는 RUNNING 미션 정보를 메모리 상태에 복구한다."""
@@ -81,6 +84,20 @@ class ConnectionManager:
             self.active_waypoints = []
             self.fsm_state = "IDLE"
             self.current_waypoint_index = 0
+
+    def record_visited_point(self, x: float, y: float) -> None:
+        """주행 중 로봇 좌표를 일정 간격(0.5m)으로 기탐색 경로에 누적한다."""
+        if self.visited_points:
+            last = self.visited_points[-1]
+            if math.hypot(x - last["x"], y - last["y"]) < self._visited_min_step_m:
+                return
+        self.visited_points.append({"x": round(float(x), 3), "y": round(float(y), 3)})
+        if len(self.visited_points) > self._visited_max_points:
+            self.visited_points = self.visited_points[-self._visited_max_points :]
+
+    def clear_visited_points(self) -> None:
+        """누적된 기탐색 경로 기록을 초기화한다."""
+        self.visited_points.clear()
 
     def get_system_status(self) -> dict[str, Any]:
         """GET /api/system/status 응답용 스냅샷 딕셔너리를 반환한다."""
@@ -247,6 +264,8 @@ class ConnectionManager:
                 logger.warning("Ignoring non-finite robot_pose payload: %s", payload)
                 return
             self.robot_pose = pose
+            if self.fsm_state != "IDLE":
+                self.record_visited_point(pose["x"], pose["y"])
             await self.broadcast_clients("robot_pose", pose, timestamp=timestamp)
             return
 
