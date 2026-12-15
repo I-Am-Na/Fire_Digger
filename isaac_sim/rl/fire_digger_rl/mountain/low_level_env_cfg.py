@@ -35,8 +35,8 @@ from .terrain_mountain_cfg import make_phase1_terrain_cfg, make_phase2_3_terrain
 DEFAULT_WORLD_DIR = Path(__file__).resolve().parents[3] / "postfire_world_refined"
 WORLD_DIR = str(Path(os.environ.get("FIRE_DIGGER_WORLD_DIR") or DEFAULT_WORLD_DIR).expanduser().resolve())
 
-# Spot + 접힌 팔/갈퀴(24.775 kg) 기준 물리 상수
-SPOT_TARGET_BASE_HEIGHT_M = 0.55
+# Spot + 접힌 팔/갈퀴(실측 40.48 kg) 기준 물리 상수
+SPOT_TARGET_BASE_HEIGHT_M = 0.50
 SPOT_SWING_CLEARANCE_M = 0.14
 SPOT_ACTION_SCALE = 0.25
 
@@ -353,6 +353,12 @@ class SpotMountainLowLevelEnvCfg(ManagerBasedRLEnvCfg):
             build()
         self.scene.robot.spawn.usd_path = str(MODEL)
         self.scene.robot.init_state.pos = (0.0, 0.0, SPOT_TARGET_BASE_HEIGHT_M + 0.05)
+        # 40.48 kg(팔/갈퀴 포함) 하중 대응 PD 게인 및 힙 토크 한계 보정
+        self.scene.robot.actuators["spot_hip"].stiffness = 95.0
+        self.scene.robot.actuators["spot_hip"].damping = 2.5
+        self.scene.robot.actuators["spot_hip"].effort_limit = 80.0
+        self.scene.robot.actuators["spot_knee"].stiffness = 95.0
+        self.scene.robot.actuators["spot_knee"].damping = 2.5
 
 
 @configclass
@@ -362,6 +368,8 @@ class SpotMountainPhase1EnvCfg(SpotMountainLowLevelEnvCfg):
     def __post_init__(self):
         super().__post_init__()
         self.scene.terrain.terrain_generator = make_phase1_terrain_cfg()
+        self.scene.terrain.max_init_terrain_level = 1
+        self.events.push_robot = None
         self.observations.policy.local_scan.params["mask_to_zero"] = True
         self.rewards.slope_aligned_orientation.weight = -0.8
         self.rewards.quantile_base_height.weight = -1.2

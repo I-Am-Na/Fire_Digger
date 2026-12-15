@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<!-- Fire_Digger 커리큘럼 강화학습 진행 대시보드: /api/state(파이프라인·live 지표)를 3초마다 읽어 단계·곡선·결과·영상 표시. server.py 가 서빙. -->
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fire_Digger RL 커리큘럼</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --ink:#1b1f24; --mute:#667085; --line:#e4e7ec; --acc:#2f6fdf; --ok:#14875a; --bad:#c2372f; --warn:#b7791f; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#111418; --card:#1a1e24; --ink:#e6e8eb; --mute:#98a2b3; --line:#2b313a; --acc:#6c9cf0; --ok:#3fbf86; --bad:#ef6b62; --warn:#e0a84a; } }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.45 system-ui,-apple-system,"Noto Sans KR",sans-serif; background:var(--bg); color:var(--ink); }
+  header { display:flex; align-items:center; gap:12px; padding:14px 22px; border-bottom:1px solid var(--line); background:var(--card); position:sticky; top:0; z-index:2; }
+  h1 { font-size:17px; margin:0; font-weight:650; }
+  h2 { font-size:14px; margin:0 0 10px; font-weight:650; }
+  main { padding:18px 22px 40px; max-width:1400px; margin:0 auto; display:grid; gap:16px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px 16px; }
+  .row { display:grid; gap:12px; }
+  .phases { grid-template-columns:repeat(4,1fr); }
+  .kpis { grid-template-columns:repeat(6,1fr); }
+  .charts { grid-template-columns:repeat(3,1fr); }
+  @media (max-width:1000px){ .phases,.kpis,.charts{ grid-template-columns:repeat(2,1fr);} }
+  .badge { display:inline-block; padding:2px 9px; border-radius:999px; font-size:12px; font-weight:600; border:1px solid currentColor; }
+  .pending{color:var(--mute)} .running{color:var(--acc)} .passed{color:var(--ok)} .failed,.stopped{color:var(--bad)} .completed{color:var(--ok)}
+  .mute { color:var(--mute); font-size:12px; }
+  .kpi .v { font-size:22px; font-weight:650; font-variant-numeric:tabular-nums; }
+  .kpi .l { color:var(--mute); font-size:12px; }
+  .bar { height:8px; background:var(--line); border-radius:99px; overflow:hidden; margin:8px 0 4px; }
+  .bar > i { display:block; height:100%; background:var(--acc); }
+  svg text { fill:var(--mute); font-size:10px; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th,td { text-align:left; padding:5px 6px; border-bottom:1px solid var(--line); font-variant-numeric:tabular-nums; }
+  th { color:var(--mute); font-weight:600; }
+  .ok { color:var(--ok); font-weight:600; } .no { color:var(--bad); font-weight:600; }
+  video { width:100%; border-radius:8px; background:#000; }
+  a { color:var(--acc); }
+  select { background:var(--card); color:var(--ink); border:1px solid var(--line); border-radius:6px; padding:3px 6px; }
+  .two { grid-template-columns: 1.2fr 1fr; }
+  @media (max-width:1000px){ .two{ grid-template-columns:1fr;} }
+  .hist { display:flex; align-items:flex-end; gap:4px; height:90px; }
+  .hist div { flex:1; background:var(--acc); opacity:.8; border-radius:3px 3px 0 0; min-height:1px; }
+  .histl { display:flex; gap:4px; } .histl span { flex:1; text-align:center; color:var(--mute); font-size:10px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>🔥 Fire_Digger Spot 커리큘럼 강화학습</h1>
+  <span id="status" class="badge pending">대기</span>
+  <span class="mute" id="sub"></span>
+  <span style="flex:1"></span>
+  <label class="mute">세션 <select id="sess"></select></label>
+</header>
+<main>
+  <section class="row phases" id="phases"></section>
+  <section class="card" id="cur"></section>
+  <section class="row kpis" id="kpis"></section>
+  <section class="row charts" id="charts"></section>
+  <section class="row two">
+    <div class="card"><h2>보상 항목별 (에피소드 평균 / s)</h2><table id="rterms"></table></div>
+    <div class="card"><h2>지형 레벨 분포</h2><div id="hist"></div><h2 style="margin-top:14px">종료 원인 비율</h2><table id="terms"></table></div>
+  </section>
+  <section id="results" class="row"></section>
+</main>
+<script>
+const $ = s => document.querySelector(s);
+const _last = {};
+const setHTML = (sel, html) => { if (_last[sel] !== html) { _last[sel] = html; $(sel).innerHTML = html; } };  // 재생 중인 영상이 갱신으로 끊기지 않도록
+const fmt = (v, d=3) => v == null || Number.isNaN(v) ? "-" : (+v).toFixed(d);
+const dur = s => s == null ? "-" : s < 90 ? `${Math.round(s)}초` : s < 5400 ? `${Math.round(s/60)}분` : `${(s/3600).toFixed(1)}시간`;
+const STAGE = { train:"학습 중", eval_best:"평가(best)", eval_last:"평가(last)", video:"영상 녹화" };
+const ST = { pending:"대기", running:"진행 중", passed:"통과", failed:"미달", completed:"완료" };
+let session = null;
+
+function chart(title, xs, ys, opt={}) {
+  const W=420, H=170, P=28;
+  const pts = xs.map((x,i)=>[x, ys[i]]).filter(p=>p[1]!=null);
+  if (!pts.length) return `<div class="card"><h2>${title}</h2><div class="mute">데이터 대기</div></div>`;
+  let lo = Math.min(...pts.map(p=>p[1]), opt.gate ?? Infinity), hi = Math.max(...pts.map(p=>p[1]), opt.gate ?? -Infinity);
+  if (opt.min!=null) lo=Math.min(lo,opt.min); if (opt.max!=null) hi=Math.max(hi,opt.max);
+  if (hi-lo < 1e-9) { hi+=1; lo-=1; }
+  const x0=pts[0][0], x1=Math.max(pts[pts.length-1][0], x0+1);
+  const X=x=>P+(x-x0)/(x1-x0)*(W-P-8), Y=y=>H-18-(y-lo)/(hi-lo)*(H-30);
+  const step = Math.max(1, Math.floor(pts.length/600));
+  const d = pts.filter((_,i)=>i%step===0||i===pts.length-1).map((p,i)=>`${i?'L':'M'}${X(p[0]).toFixed(1)},${Y(p[1]).toFixed(1)}`).join("");
+  const g = opt.gate!=null ? `<line x1="${P}" x2="${W-8}" y1="${Y(opt.gate)}" y2="${Y(opt.gate)}" stroke="var(--ok)" stroke-dasharray="4 3"/><text x="${W-10}" y="${Y(opt.gate)-3}" text-anchor="end">기준 ${opt.gate}</text>` : "";
+  const last = pts[pts.length-1][1];
+  return `<div class="card"><h2>${title} <span class="mute">현재 ${fmt(last, opt.d??3)}</span></h2>
+  <svg viewBox="0 0 ${W} ${H}" width="100%"><line x1="${P}" x2="${P}" y1="6" y2="${H-18}" stroke="var(--line)"/><line x1="${P}" x2="${W-8}" y1="${H-18}" y2="${H-18}" stroke="var(--line)"/>
+  <text x="${P-4}" y="${Y(hi)+4}" text-anchor="end">${fmt(hi,2)}</text><text x="${P-4}" y="${Y(lo)}" text-anchor="end">${fmt(lo,2)}</text>
+  <text x="${P}" y="${H-4}">${x0}</text><text x="${W-8}" y="${H-4}" text-anchor="end">${x1} iter</text>${g}
+  <path d="${d}" fill="none" stroke="var(--acc)" stroke-width="1.6"/></svg></div>`;
+}
+
+function render(s) {
+  const sel = $("#sess"); const opts = s.sessions.map(n=>`<option ${n===s.session?'selected':''}>${n}</option>`).join("");
+  if (sel.innerHTML !== opts) sel.innerHTML = opts;
+  const p = s.pipeline, L = s.live;
+  if (!p) { $("#cur").innerHTML = "<div class='mute'>아직 시작된 세션이 없습니다.</div>"; return; }
+  const stCls = p.status.startsWith("running") ? "running" : p.status.startsWith("completed") ? "completed" : p.status.startsWith("stopped")||p.status.startsWith("error") ? "stopped" : "pending";
+  $("#status").className = `badge ${stCls}`; $("#status").textContent = p.status;
+  $("#sub").textContent = `세션 ${p.session} · 시작 ${new Date(p.started_at*1000).toLocaleString()} · 경과 ${dur(Date.now()/1000 - p.started_at)}`;
+
+  $("#phases").innerHTML = p.phases.map(ph => {
+    const last = ph.attempts[ph.attempts.length-1];
+    const g = Object.entries(ph.gate).filter(([k])=>k!=="train_level").map(([k,v])=>`${k} ${k.includes("err")?"≤":"≥"} ${v}`).join(" · ");
+    return `<div class="card"><div style="display:flex;justify-content:space-between;align-items:center"><h2>Phase ${ph.phase}</h2><span class="badge ${ph.status}">${ST[ph.status]||ph.status}</span></div>
+      <div>${ph.name}</div><div class="mute">기준: ${g}</div><div class="mute">시도 ${ph.attempts.length}회${last? ` · 최근 ${last.judge.pass?"통과":"미달"} (생존 ${fmt(last.eval.overall.survival)})`:""}</div></div>`;
+  }).join("");
+
+  const c = p.current;
+  if (c) {
+    const train = c.stage === "train" && L && L.phase === c.phase;
+    const prog = train ? L.iter / L.max_iter : 0;
+    $("#cur").innerHTML = `<h2>현재: Phase ${c.phase} · 시도 ${c.attempt} · ${STAGE[c.stage]||c.stage}${train && L.status==="warmup" ? " (Critic 예열)" : ""}</h2>
+      ${train ? `<div class="bar"><i style="width:${(prog*100).toFixed(1)}%"></i></div>
+      <div class="mute">iter ${L.iter}/${L.max_iter} · 경과 ${dur(L.elapsed_s)} · 남은 시간(최대) ${dur(L.eta_s)} · 병렬 로봇 ${L.num_envs} · 조기종료 조건 연속 ${L.good_streak}/40 · best iter ${L.best_it ?? "-"}</div>`
+      : `<div class="mute">${dur(Date.now()/1000 - c.since)} 경과</div>`}`;
+  } else $("#cur").innerHTML = `<h2>${p.status}</h2>`;
+
+  if (L && L.latest) {
+    const t = L.latest, e = L.ema || {}, pay = L.payload || {};
+    const slope = L.phase===2 ? ` (~${((e.level+0.5)/10*25).toFixed(1)}°)` : "";
+    const k = [["생존율 (EMA)", fmt(e.survival)], ["속도 추종 오차", fmt(e.vel_err)+" m/s"], ["평균 지형 레벨", fmt(e.level,2)+slope],
+      ["에피소드 보상", fmt(t.reward,1)], ["처리 속도", Math.round(t.fps).toLocaleString()+" step/s"], ["추가 하중", `${fmt(pay.payload_min_kg,1)}~${fmt(pay.payload_max_kg,1)} kg`]];
+    $("#kpis").innerHTML = k.map(([l,v])=>`<div class="card kpi"><div class="l">${l}</div><div class="v">${v}</div></div>`).join("");
+    const h = L.history, g = L.gate || {};
+    $("#charts").innerHTML = chart("에피소드 보상", h.it, h.reward, {d:1}) + chart("생존율", h.it, h.survival, {gate:g.survival, min:0, max:1})
+      + chart("선속도 추종 오차 (m/s)", h.it, h.vel_err, {gate:g.vel_err, min:0}) + chart("평균 지형 레벨", h.it, h.level, {min:0, d:2})
+      + chart("행동 노이즈 std", h.it, h.std) + chart("선택 점수 (생존×추종×레벨)", h.it, h.score, {min:0});
+    $("#rterms").innerHTML = "<tr><th>항목</th><th>값</th></tr>" + Object.entries(L.reward_terms||{}).sort((a,b)=>b[1]-a[1])
+      .map(([n,v])=>`<tr><td>${n}</td><td class="${v>=0?'ok':'no'}">${fmt(v,4)}</td></tr>`).join("");
+    $("#terms").innerHTML = "<tr><th>원인</th><th>비율</th></tr>" + Object.entries(L.terminations||{})
+      .map(([n,v])=>`<tr><td>${n}${["time_out","out_of_bounds"].includes(n)?" (성공)":""}</td><td>${fmt(v,3)}</td></tr>`).join("");
+    const lh = L.level_hist || [];
+    if (lh.length) { const m = Math.max(...lh, 1);
+      $("#hist").innerHTML = `<div class="hist">${lh.map(v=>`<div title="${v}" style="height:${v/m*100}%"></div>`).join("")}</div>
+        <div class="histl">${lh.map((_,i)=>`<span>${i}${L.phase===2?`<br>${((i+.5)*2.5).toFixed(0)}°`:""}</span>`).join("")}</div>`;
+    } else $("#hist").innerHTML = "<div class='mute'>이 단계는 레벨 커리큘럼 없음</div>";
+  }
+
+  const atts = p.phases.flatMap(ph => ph.attempts.map(a => ({ph, a}))).reverse();
+  setHTML("#results", atts.map(({ph,a}) => {
+    const f = x => x ? `/files${x}` : null;
+    const rows = a.judge.checks.map(c=>`<tr><td>${c.name}</td><td>${fmt(c.value)}</td><td>${c.op} ${c.threshold}</td><td class="${c.pass?'ok':'no'}">${c.pass?'PASS':'FAIL'}</td></tr>`).join("");
+    const lv = (a.eval.by_level||[]).map(r=>`<tr><td>${r.level}${r.nominal_slope_deg!=null?` (${r.nominal_slope_deg}°)`:""}</td><td>${fmt(r.survival)}</td><td>${fmt(r.vel_err)}</td></tr>`).join("");
+    return `<div class="card"><div style="display:flex;justify-content:space-between;align-items:center"><h2>Phase ${ph.phase} · 시도 ${a.attempt} — ${ph.name}</h2>
+      <span class="badge ${a.judge.pass?'passed':'failed'}">${a.judge.pass?'PASS':'FAIL'}</span></div>
+      <div class="row two"><div>
+        <table><tr><th>지표</th><th>측정</th><th>기준</th><th>판정</th></tr>${rows}</table>
+        <p class="mute">학습 ${a.train_summary.iterations_done} iter · ${dur(a.train_summary.train_time_s)} · ${a.train_summary.stop_reason} · 평가 체크포인트 ${a.chosen_kind}</p>
+        <p>${a.decision}</p>
+        <p>${a.report?`<a href="${f(a.report)}" target="_blank">보고서(.md)</a>`:""} ${a.curve_png?` · <a href="${f(a.curve_png)}" target="_blank">학습 곡선</a>`:""} ${a.video?` · <a href="${f(a.video)}" download>영상 다운로드</a>`:""}</p>
+        ${lv?`<table><tr><th>레벨</th><th>생존율</th><th>추종 오차</th></tr>${lv}</table>`:""}
+      </div><div>${a.video?`<video src="${f(a.video)}" controls preload="metadata"></video>`:"<div class='mute'>영상 없음</div>"}</div></div></div>`;
+  }).join(""));
+}
+
+async function tick() {
+  try {
+    const r = await fetch(`/api/state${session?`?session=${encodeURIComponent(session)}`:""}`);
+    render(await r.json());
+  } catch (e) { $("#sub").textContent = "서버 연결 끊김 — 재시도 중"; }
+}
+$("#sess").addEventListener("change", e => { session = e.target.value; tick(); });
+tick(); setInterval(tick, 3000);
+</script>
+</body>
+</html>

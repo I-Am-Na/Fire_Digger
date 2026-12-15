@@ -3,6 +3,7 @@
 # prepare_spot.py로 만든 고정 팔 모델과 train_postfire.py, play_postfire.py를 사용한다.
 # monitor는 macOS·Linux의 Python에서 Isaac Lab과 MuJoCo 결과를 읽는다.
 # 기본 맵은 postfire_world_refined이고 FIRE_DIGGER_WORLD_DIR로 다른 맵 폴더를 선택할 수 있다.
+# curriculum: 평지→경사 0~25°→혼합→실제맵 자동 커리큘럼(+2~4 kg 하중), 대시보드 http://127.0.0.1:8770
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 lab="${ISAACLAB_PATH:-$HOME/IsaacLab}"
@@ -91,7 +92,22 @@ case "$mode" in
             --low_ckpt "$ckpt_dir/phase3_low_level_final.pt" \
             --high_ckpt "$ckpt_dir/phase4_high_level_final.pt"
         ;;
-    *) echo "Usage: $0 [smoke|train|evaluate|video|play|tensorboard|monitor|mountain-smoke|mountain-phase1..4|mountain-eval|mountain-export|mountain-pipeline] [options]" >&2; exit 2 ;;
+    # ── 평지 → 경사 0~25° → 혼합 → 실제맵 커리큘럼 (Spot+팔·갈퀴, +2~4 kg 하중, model_8k.pt 시작) ──
+    curriculum)
+        exec python3 "$root/scripts/curriculum_pipeline.py" "$@"
+        ;;
+    curriculum-dashboard)
+        exec python3 "$root/curriculum_dashboard/server.py" "$@"
+        ;;
+    spot-vision-phase1)
+        unset PYTHONPATH ROS_DISTRO AMENT_PREFIX_PATH COLCON_PREFIX_PATH
+        set -- "$root/scripts/train_spot_vision.py" --phase 1 --headless "$@"
+        ;;
+    spot-vision-phase2)
+        unset PYTHONPATH ROS_DISTRO AMENT_PREFIX_PATH COLCON_PREFIX_PATH
+        set -- "$root/scripts/train_spot_vision.py" --phase 2 --headless "$@"
+        ;;
+    *) echo "Usage: $0 [smoke|train|evaluate|video|play|tensorboard|monitor|mountain-smoke|mountain-phase1..4|mountain-eval|mountain-export|mountain-pipeline|spot-vision-phase1|spot-vision-phase2|curriculum|curriculum-dashboard] [options]" >&2; exit 2 ;;
 esac
 world="$(realpath -e -- "${FIRE_DIGGER_WORLD_DIR:-$root/../postfire_world_refined}")"
 export FIRE_DIGGER_WORLD_DIR="$world"

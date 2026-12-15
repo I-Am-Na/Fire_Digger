@@ -59,6 +59,14 @@ def build_parser() -> argparse.ArgumentParser:
         default=str(Path.home() / "fire_digger_rl_logs"),
         help="spot_monitor 연동용 TensorBoard/상태 로그 루트 디렉토리",
     )
+    parser.add_argument("--bc_iters", type=int, default=0, help="Phase 1용 Spot 교사 정책 BC Warm-start 반복 수")
+    parser.add_argument(
+        "--bc_teacher",
+        type=str,
+        default=str(RL_DIR / ".assets" / "spot_policy.pt"),
+        help="BC Warm-start용 TorchScript Spot 교사 정책 경로",
+    )
+    parser.add_argument("--no_video", action="store_true", help="Phase 종료 후 확인용 MP4 자동 녹화 비활성화")
     parser.add_argument("--seed", type=int, default=42)
     AppLauncher.add_app_launcher_args(parser)
     return parser
@@ -131,6 +139,141 @@ class _MonitorLogger:
         if self._status is not None:
             self._status.update("completed" if completed else "stopped")
             self._status = None
+
+
+def _run_bc_warmstart(
+    env,
+    raw_env,
+    policy,
+    delay_q,
+    teacher_path: str,
+    bc_iters: int,
+    num_steps_per_env: int,
+    gamma: float,
+    recon_coef: float,
+    ckpt_dir: Path,
+    phase: int,
+):
+    import math
+    import torch
+    import torch.nn.functional as F
+    from fire_digger_rl.mountain.low_level_env_cfg import SPOT_ACTION_SCALE
+
+    teacher_file = Path(teacher_path)
+    if not teacher_file.is_file():
+        raise FileNotFoundError(f"BC 교사 정책 파일이 없습니다: {teacher_file}")
+
+    device = raw_env.device
+    num_envs = raw_env.num_envs
+    teacher = torch.jit.load(str(teacher_file), map_location=device)
+    teacher.eval()
+
+    scale_t2s = 0.2 / SPOT_ACTION_SCALE  # SpotFlatTerrainPolicy(0.2) -> Mountain(0.25)
+    bc_opt = torch.optim.Adam(policy.parameters(), lr=1e-3)
+
+    obs_dict, _ = env.reset()
+    actor_obs = obs_dict["policy"]
+    priv_obs = obs_dict["critic"]
+    teacher_prev_act = torch.zeros((num_envs, 12), device=device)
+    t0 = time.monotonic()
+
+    print(f"[BC Warm-start] 교사={teacher_file.name}, {bc_iters} iters 시작 (scale={scale_t2s:.2f})", flush=True)
+    for it in range(1, bc_iters + 1):
+        obs_list, priv_list, tgt_list, vel_list, next_prop_list, rew_list, done_list = [], [], [], [], [], [], []
+        ep_rew_accum = 0.0
+        dagger_student_mix = 0.0 if it <= bc_iters // 2 else 0.5
+
+        for _ in range(num_steps_per_env):
+            with torch.no_grad():
+                policy.update_normalizers(actor_obs, priv_obs)
+                true_lin_vel = raw_env.scene["robot"].data.root_lin_vel_b.clone()
+                teacher_obs = torch.cat((true_lin_vel, actor_obs[:, :33], teacher_prev_act), dim=-1)
+                teacher_act = teacher(teacher_obs)
+                target_act = teacher_act * scale_t2s
+                if dagger_student_mix > 0.0:
+                    student_mean, _ = policy.act_inference(actor_obs)
+                    exec_act = (1.0 - dagger_student_mix) * target_act + dagger_student_mix * student_mean
+                else:
+                    exec_act = target_act
+
+            applied = delay_q.push_and_pop(exec_act)
+            next_obs_dict, rewards, terminated, truncated, _ = env.step(applied)
+            dones = terminated | truncated
+            next_actor_obs = next_obs_dict["policy"]
+            next_priv_obs = next_obs_dict["critic"]
+
+            obs_list.append(actor_obs)
+            priv_list.append(priv_obs)
+            tgt_list.append(target_act)
+            vel_list.append(true_lin_vel)
+            next_prop_list.append(next_actor_obs[:, :45])
+            rew_list.append(rewards)
+            done_list.append(dones)
+            ep_rew_accum += float(rewards.mean().item())
+
+            teacher_prev_act = teacher_act.clone()
+            if dones.any():
+                done_ids = torch.nonzero(dones, as_tuple=False).squeeze(-1)
+                delay_q.reset(done_ids)
+                teacher_prev_act[done_ids] = 0.0
+
+            actor_obs, priv_obs = next_actor_obs, next_priv_obs
+
+        with torch.no_grad():
+            ret = policy.evaluate_critic(actor_obs, priv_obs)
+            returns = []
+            for t in reversed(range(num_steps_per_env)):
+                ret = rew_list[t] + gamma * (~done_list[t]).float() * ret
+                returns.append(ret)
+            returns.reverse()
+
+        b_obs = torch.cat(obs_list, dim=0)
+        b_priv = torch.cat(priv_list, dim=0)
+        b_tgt = torch.cat(tgt_list, dim=0)
+        b_vel = torch.cat(vel_list, dim=0)
+        b_next_prop = torch.cat(next_prop_list, dim=0)
+        b_ret = torch.cat(returns, dim=0)
+
+        total = b_obs.shape[0]
+        mb_size = max(1, total // 4)
+        bc_mse_sum = est_mse_sum = 0.0
+        updates = 0
+        for _ in range(3):
+            perm = torch.randperm(total, device=device)
+            for s in range(0, total, mb_size):
+                idx = perm[s : s + mb_size]
+                fused, v_hat, z_prop, _ = policy.encode(b_obs[idx])
+                pred_act = policy.actor(fused)
+                bc_loss = F.mse_loss(pred_act, b_tgt[idx])
+                est_loss, _ = policy.compute_estimator_loss(
+                    v_hat, z_prop, b_vel[idx], b_next_prop[idx], recon_coef=recon_coef
+                )
+                val_pred = policy.critic(
+                    torch.cat((fused, policy.priv_norm.normalize(b_priv[idx])), dim=-1)
+                ).squeeze(-1)
+                val_loss = F.mse_loss(val_pred, b_ret[idx])
+                loss = bc_loss + 0.5 * est_loss + 0.25 * val_loss
+                bc_opt.zero_grad()
+                loss.backward()
+                torch.nn.utils.clip_grad_norm_(policy.parameters(), 1.0)
+                bc_opt.step()
+                bc_mse_sum += float(bc_loss.item())
+                est_mse_sum += float(est_loss.item())
+                updates += 1
+
+        if it == 1 or it % 25 == 0 or it == bc_iters:
+            print(
+                f"[BC Warm-start | iter {it:3d}/{bc_iters}] "
+                f"rew={ep_rew_accum / num_steps_per_env:+.4f} "
+                f"bc_mse={bc_mse_sum / max(1, updates):.4f} "
+                f"est_mse={est_mse_sum / max(1, updates):.4f} ({time.monotonic() - t0:.1f}s)",
+                flush=True,
+            )
+
+    with torch.no_grad():
+        policy.log_std.fill_(math.log(0.4))
+    save_checkpoint(ckpt_dir / f"phase{phase}_bc_warmstart.pt", policy, None, 0, phase, extra={"bc_iters": bc_iters})
+    return actor_obs, priv_obs
 
 
 def save_checkpoint(path: Path, policy, optimizer, iteration: int, phase: int, extra: dict | None = None) -> None:
@@ -216,9 +359,24 @@ def run_low_level_phase(
         device=device,
     )
 
-    obs_dict, _ = env.reset()
-    actor_obs = obs_dict["policy"]
-    priv_obs = obs_dict["critic"]
+    if args.bc_iters > 0 and phase_spec.phase == 1:
+        actor_obs, priv_obs = _run_bc_warmstart(
+            env=env,
+            raw_env=raw_env,
+            policy=policy,
+            delay_q=delay_q,
+            teacher_path=args.bc_teacher,
+            bc_iters=args.bc_iters,
+            num_steps_per_env=phase_spec.num_steps_per_env,
+            gamma=phase_spec.ppo.gamma,
+            recon_coef=phase_spec.ppo.recon_loss_coef,
+            ckpt_dir=ckpt_dir,
+            phase=phase_spec.phase,
+        )
+    else:
+        obs_dict, _ = env.reset()
+        actor_obs = obs_dict["policy"]
+        priv_obs = obs_dict["critic"]
     best_reward = -1e9
     t0 = time.monotonic()
     completed = False
@@ -226,6 +384,9 @@ def run_low_level_phase(
 
     try:
         for it in range(1, max_iters + 1):
+            # Phase 1 정규화 페널티 램프업(500 iter) 이후부터 best_reward를 공정하게 비교
+            if phase_spec.phase == 1 and it == 500:
+                best_reward = -1e9
             iter_t0 = time.monotonic()
             ep_rew_accum = 0.0
             diag_body = diag_thigh = diag_tilt = 0
@@ -492,7 +653,9 @@ def main() -> None:
             run_low_level_phase(args, phase_spec, num_envs, max_iters, ckpt_dir, monitor)
         else:
             run_high_level_phase4(args, phase_spec, num_envs, max_iters, ckpt_dir, monitor)
+        train_ok = True
     except Exception:
+        train_ok = False
         import traceback
 
         traceback.print_exc()
@@ -501,6 +664,25 @@ def main() -> None:
         raise
     finally:
         simulation_app.close()
+
+    if train_ok and not args.smoke and not args.no_video:
+        ckpt_path = ckpt_dir / phase_spec.checkpoint_name
+        if not ckpt_path.is_file():
+            ckpt_path = ckpt_dir / f"phase{args.phase}_last.pt"
+        if ckpt_path.is_file():
+            cmd = [
+                sys.executable,
+                str(RL_DIR / "scripts" / "record_phase_video.py"),
+                "--phase",
+                str(args.phase),
+                "--ckpt",
+                str(ckpt_path),
+                "--headless",
+            ]
+            if args.phase == 4 and args.low_ckpt:
+                cmd.extend(["--low_ckpt", args.low_ckpt])
+            print(f"[train_phase] Phase {args.phase} 확인용 영상 녹화 실행 중...", flush=True)
+            subprocess.run(cmd, check=False)
 
 
 if __name__ == "__main__":

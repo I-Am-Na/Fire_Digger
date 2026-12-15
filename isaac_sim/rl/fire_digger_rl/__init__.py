@@ -9,6 +9,7 @@ except ImportError:  # Isaac Lab/gymnasium 없는 CPU 검증·배포 환경 호�
     gym = None
 
 from . import agents
+from . import curriculum  # noqa: F401  평지→경사→혼합→실제맵 커리큘럼 태스크 등록
 from .mountain import (
     TASK_HIGH_NAV,
     TASK_LEVEL7_EVAL,
@@ -50,6 +51,8 @@ if gym is not None:
         (TASK_LEVEL7_EVAL, f"{__name__}.mountain.low_level_env_cfg:SpotMountainLevel7EvalEnvCfg"),
         (TASK_REAL_POSTFIRE_EVAL, f"{__name__}.mountain.low_level_env_cfg:SpotMountainRealPostFireEvalEnvCfg"),
         (TASK_HIGH_NAV, f"{__name__}.mountain.high_level_nav_cfg:SpotMountainHighLevelEnvCfg"),
+        ("FireDigger-SpotVision-Phase1-v0", f"{__name__}.spot_vision_env_cfg:SpotVisionPhase1EnvCfg"),
+        ("FireDigger-SpotVision-Phase2-v0", f"{__name__}.spot_vision_env_cfg:SpotVisionPhase2EnvCfg"),
     ):
         gym.register(
             id=_tid,
