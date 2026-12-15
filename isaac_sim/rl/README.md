@@ -34,6 +34,42 @@ FIRE_DIGGER_WORLD_DIR=/path/to/other_world ./isaac_sim/rl/run_spot.sh smoke
 
 재개 시 반복 수는 추가 횟수이며 critic 예열을 생략한다. play 명령은 체크포인트 옆 exported/policy.pt를 생성한다. 배포 전 관절 순서와 기본 자세를 확인한다.
 
+## 평지 → 경사 → 혼합 → 실제맵 커리큘럼 (spot_vision 기반, +2~4 kg 하중)
+
+`model_8k.pt`([felipemohr/IsaacLab-Quadruped-Tasks spot_vision](https://github.com/felipemohr/IsaacLab-Quadruped-Tasks/tree/main/models/spot_vision), 235D 관측)를 그대로 이식해 접힌 팔·갈퀴 Spot에 물탱크·호스 대비 **U(2, 4) kg 하중**(+무게중심 ±수 cm)을 더해 단계별로 학습한다. 장애물은 없다.
+
+| Phase | 지형 | 게이트 (평가: 커리큘럼 OFF, 결정적 정책) |
+| :---: | :--- | :--- |
+| 1 | 평지 | 생존 ≥ 0.97, 속도 오차 ≤ 0.15 m/s, 회전 오차 ≤ 0.20 rad/s |
+| 2 | 네 면 경사가 일정한 평면 피라미드 0~25° (레벨 10개, 레벨당 2.5°, 오르막·내리막) | 생존 ≥ 0.92, 상위 2레벨(≥20°) 생존 ≥ 0.85, 오차 ≤ 0.22 |
+| 3 | 경사+잔요철(±3 cm) · 굴곡 언덕(진폭 ≤0.4 m) · 요철(1~6 cm) 혼합 | 생존 ≥ 0.90, 상위 2레벨 생존 ≥ 0.80, 오차 ≤ 0.25 |
+| 4 | 실제 `postfire_world_refined` 지형만 (`terrain_only_collision.usd`) | 생존 ≥ 0.90, 오차 ≤ 0.25 |
+
+```bash
+./run_spot.sh curriculum                       # Phase 1부터 끝까지 자동 진행 (백그라운드 권장)
+./run_spot.sh curriculum --start_phase 3       # checkpoints/curriculum_phase2_best.pt 에서 이어서
+./run_spot.sh curriculum --no_viewer           # 실시간 GUI 뷰어 없이
+./run_spot.sh curriculum-dashboard             # 웹 대시보드만 따로 (http://127.0.0.1:8770)
+./run_spot.sh curriculum-play                  # Phase 5 정책 키보드 조종 (↑↓←→ 이동, Z/X 회전, -/= 속도, L 다시 스폰, C 카메라)
+```
+
+- 단계마다 학습 → best/last 평가 → 게이트 판정 → MP4 녹화 → 보고서 순서. **미달이면 다음 단계로 가지 않고** 같은 단계를 이어서 재학습(최대 3회), 그래도 미달이면 중단.
+- 실시간 보기: 학습은 headless로 최고 속도, 별도 Isaac Sim 창이 20 iter마다 저장되는 `latest_policy.pt`를 다시 불러와 레벨별 로봇을 15초씩 돌아가며 보여준다.
+- 결과: `reports/curriculum/<세션>/phaseN_aM.md`(+학습 곡선 PNG), `videos/curriculum_<세션>_phaseN_aM.mp4`, `checkpoints/curriculum_phaseN_best.pt`, 요약은 `TRAINING_REPORT.md`/`.jsonl`에 추가.
+- 로그: `~/fire_digger_rl_logs/curriculum/<세션>/` (TensorBoard 이벤트, `live.json`, `pipeline_state.json`).
+- PPO는 `scripts/curriculum_train.py` 안의 자체 구현을 쓴다(Isaac Sim 동봉 `tensordict 0.15.7`이 `torch 2.7`과 맞지 않아 rsl_rl import 불가). 구조·하이퍼파라미터는 rsl_rl/spot_vision과 같고, 시간 초과·맵 끝 도달은 실패가 아니라 V(s′)로 부트스트랩한다.
+
+### 보상 정책 점검 결과 (기존 `spot_vision_env_cfg.py` 대비 수정)
+
+| 기존 | 문제 (잘하는 로봇을 감점) | 수정 |
+| :--- | :--- | :--- |
+| `flat_orientation_l2` + `lin_vel_z_l2` | 경사에서 몸을 지면에 맞추면 자세 감점, 수평을 유지하면 몸통 z속도 감점 → 경사 보행은 어느 쪽이든 손해 | HeightScan 최소자승 평면의 **지면 법선 기준** 자세·법선 방향 속도 |
+| `joint_torques` (τ²) | 2~4 kg 하중을 버티기만 해도 상시 감점, 오르막일수록 더 감점 | 원본 spot_vision의 `|τ·q̇|` 일률 (-1e-3) |
+| `joint_deviation_l1` | 경사·보폭에 필요한 다리 자세까지 동일하게 감점 | 이동 명령 중에는 0.5배 |
+| `out_of_bounds` 종료 (실패) | 멀리 잘 걸어 맵 끝에 닿은 로봇을 넘어진 것과 같이 처리 | `time_out=True` (truncation) |
+| 자체 PPO의 시간 초과 처리 | 20 s 생존 종료를 낙상과 같은 종단(가치 0)으로 학습 | truncation 시 γ·V(s′) 부트스트랩 |
+| best 체크포인트 = 평균 보상 최대 | 어려운 지형으로 올라간 정책일수록 보상이 낮아 '나쁜' 것으로 선택됨 | 생존×추종×지형 레벨 점수로 선택 + best/last 모두 평가 |
+
 ## 학습 중간 정책을 영상으로 보기
 
 `--video_every`는 이어 학습한 횟수를 기준으로 체크포인트를 저장한다. 학습을 마치면 시작 정책, 지정한 간격의 중간 정책과 최종 정책을 로봇 한 대로 재생해 MP4를 만든다. 영상은 같은 시드와 19~20° 출발점에서 전진 명령 0.4 m/s로 촬영한다. 기본 8초 동안 추적하며, 먼저 종료되면 자동 리셋 직전 자세를 잠시 보여 준다.
