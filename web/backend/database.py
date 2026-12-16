@@ -8,14 +8,18 @@ from __future__ import annotations
 
 import json
 import math
+import secrets
 import sqlite3
+import time
 from pathlib import Path
 from typing import Any, Optional
+from urllib.parse import urlparse
 
 from config import DB_PATH, SNAPSHOTS_DIR, ensure_directories
 
 SUSPECT_DEDUP_RADIUS_M = 0.5
 SUSPECT_PROMOTE_RADIUS_M = 0.8
+SQLITE_BUSY_TIMEOUT_MS = 5000
 
 SCHEMA_SQL = """
 PRAGMA foreign_keys = ON;
@@ -52,19 +56,25 @@ CREATE INDEX IF NOT EXISTS idx_missions_created_at ON missions(created_at DESC);
 
 
 def get_connection(db_path: Path | None = None) -> sqlite3.Connection:
-    """외래키 제약이 활성화된 SQLite 커넥션을 반환한다."""
+    """외래키 제약 및 busy_timeout이 활성화된 SQLite 커넥션을 반환한다."""
     target = db_path or DB_PATH
-    conn = sqlite3.connect(str(target), check_same_thread=False)
+    conn = sqlite3.connect(
+        str(target),
+        timeout=SQLITE_BUSY_TIMEOUT_MS / 1000.0,
+        check_same_thread=False,
+    )
     conn.row_factory = sqlite3.Row
+    conn.execute(f"PRAGMA busy_timeout = {SQLITE_BUSY_TIMEOUT_MS};")
     conn.execute("PRAGMA foreign_keys = ON;")
     return conn
 
 
 def init_db(db_path: Path | None = None) -> None:
-    """DB 디렉터리 생성 후 missions, embers 테이블·인덱스 초기화 및 stage 컬럼 마이그레이션을 수행한다."""
+    """DB 디렉터리 생성 후 WAL 활성화, 테이블·인덱스 초기화 및 stage 컬럼 마이그레이션을 수행한다."""
     target = db_path or DB_PATH
     ensure_directories(target)
     with get_connection(target) as conn:
+        conn.execute("PRAGMA journal_mode = WAL;")
         conn.executescript(SCHEMA_SQL)
         cols = {row["name"] for row in conn.execute("PRAGMA table_info(embers)").fetchall()}
         if "stage" not in cols:
@@ -276,6 +286,34 @@ def _find_nearby_ember(
     return best_row
 
 
+def _snapshot_filename_from_url(url: str) -> str:
+    """스냅샷 URL(캐시 버스터 쿼리 포함 가능)에서 로컬 파일명만 추출한다."""
+    return Path(urlparse(url).path).name
+
+
+def _write_snapshot_safe(
+    path: Path,
+    data: bytes,
+    created_files: list[Path],
+    overwritten_backups: dict[Path, bytes],
+) -> None:
+    """스냅샷을 원자적으로 기록하며, 롤백 시 원본 복원/신규 삭제가 가능하도록 추적한다."""
+    if path.exists():
+        if path not in overwritten_backups and path not in created_files:
+            overwritten_backups[path] = path.read_bytes()
+    else:
+        if path not in created_files:
+            created_files.append(path)
+
+    tmp_path = path.with_name(f"{path.name}.tmp.{secrets.token_hex(4)}")
+    try:
+        tmp_path.write_bytes(data)
+        tmp_path.replace(path)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
 def create_ember_with_snapshots(
     *,
     mission_id: str,
@@ -293,38 +331,64 @@ def create_ember_with_snapshots(
     before_thermal_bytes: bytes | None = None,
     db_path: Path | None = None,
     snapshots_dir: Path | None = None,
-) -> dict[str, Any]:
-    """embers 행을 삽입(또는 근접 suspect를 confirmed로 승격)하고 JPEG 스냅샷을 저장한다."""
+    return_meta: bool = False,
+) -> dict[str, Any] | tuple[dict[str, Any], bool]:
+    """embers 행을 삽입(또는 근접 suspect를 confirmed로 승격)하고 JPEG 스냅샷을 저장한다.
+
+    return_meta=True이면 (ember_dict, should_broadcast) 튜플을 반환한다.
+    """
     norm_stage = stage if stage in ("suspect", "confirmed") else "confirmed"
     target_snap_dir = snapshots_dir or SNAPSHOTS_DIR
     target_snap_dir.mkdir(parents=True, exist_ok=True)
-    written_files: list[Path] = []
+    created_files: list[Path] = []
+    overwritten_backups: dict[Path, bytes] = {}
+
+    def _finish(record: dict[str, Any], should_broadcast: bool):
+        return (record, should_broadcast) if return_meta else record
 
     conn = get_connection(db_path)
     try:
-        # 1) suspect 중복 저장 방지: 같은 지점 반경 0.5m 이내 이미 기록된 레코드가 있으면 재사용
+        # 1) suspect 중복 저장 방지:
+        #    - 이미 승격 반경(0.8m) 내에 confirmed가 있으면 지연 도착한 suspect로 간주해 고아 생성을 막고 재사용(WS 재송신 안 함)
+        #    - 반경 0.5m 이내 기존 suspect가 있으면 스냅샷/온도/신뢰도만 보강
         if norm_stage == "suspect":
-            existing = _find_nearby_ember(conn, mission_id, x, y, SUSPECT_DEDUP_RADIUS_M)
+            existing_confirmed = _find_nearby_ember(
+                conn, mission_id, x, y, SUSPECT_PROMOTE_RADIUS_M, stage_filter="confirmed"
+            )
+            if existing_confirmed is not None:
+                return _finish(_row_to_ember(existing_confirmed), False)
+
+            existing = _find_nearby_ember(
+                conn, mission_id, x, y, SUSPECT_DEDUP_RADIUS_M, stage_filter="suspect"
+            )
             if existing is not None:
-                if existing["stage"] == "confirmed":
-                    return _row_to_ember(existing)
                 ember_id = int(existing["id"])
-                rgb_url = existing["rgb_url"] or ""
-                thermal_url = existing["thermal_url"] or ""
+                old_rgb_url = existing["rgb_url"] or ""
+                old_thermal_url = existing["thermal_url"] or ""
+                rgb_url = old_rgb_url
+                thermal_url = old_thermal_url
                 if not rgb_url and rgb_bytes:
                     rgb_name = f"{mission_id}_{ember_id}_rgb.jpg"
                     rgb_path = target_snap_dir / rgb_name
-                    rgb_path.write_bytes(rgb_bytes)
-                    written_files.append(rgb_path)
+                    _write_snapshot_safe(rgb_path, rgb_bytes, created_files, overwritten_backups)
                     rgb_url = f"/static/snapshots/{rgb_name}"
                 if not thermal_url and thermal_bytes:
                     thermal_name = f"{mission_id}_{ember_id}_thermal.jpg"
                     thermal_path = target_snap_dir / thermal_name
-                    thermal_path.write_bytes(thermal_bytes)
-                    written_files.append(thermal_path)
+                    _write_snapshot_safe(thermal_path, thermal_bytes, created_files, overwritten_backups)
                     thermal_url = f"/static/snapshots/{thermal_name}"
-                new_temp = max(float(existing["max_temp_c"]), float(max_temp_c))
-                new_conf = max(float(existing["confidence"]), float(confidence))
+                old_temp = float(existing["max_temp_c"])
+                old_conf = float(existing["confidence"])
+                new_temp = max(old_temp, float(max_temp_c))
+                new_conf = max(old_conf, float(confidence))
+                changed = (
+                    rgb_url != old_rgb_url
+                    or thermal_url != old_thermal_url
+                    or new_temp > old_temp
+                    or new_conf > old_conf
+                )
+                if not changed:
+                    return _finish(_row_to_ember(existing), False)
                 conn.execute(
                     """
                     UPDATE embers
@@ -343,7 +407,7 @@ def create_ember_with_snapshots(
                     """,
                     (ember_id,),
                 ).fetchone()
-                return _row_to_ember(updated)
+                return _finish(_row_to_ember(updated), True)
 
         # 2) confirmed 승격(Upsert): 반경 0.8m 이내 기존 suspect가 있으면 동일 ID로 승격
         promote_row: Optional[sqlite3.Row] = None
@@ -352,17 +416,18 @@ def create_ember_with_snapshots(
                 conn, mission_id, x, y, SUSPECT_PROMOTE_RADIUS_M, stage_filter="suspect"
             )
 
+        is_promotion = promote_row is not None
         if promote_row is not None:
             ember_id = int(promote_row["id"])
             before_rgb_url: Optional[str] = promote_row["before_rgb_url"]
             before_thermal_url: Optional[str] = promote_row["before_thermal_url"]
             # 기존 suspect 시점 스냅샷을 굴착 전(before) 이미지로 자동 보존 (명시적 before_*가 없을 때)
             if before_rgb_bytes is None and not before_rgb_url and promote_row["rgb_url"]:
-                prev_rgb_path = target_snap_dir / Path(promote_row["rgb_url"]).name
+                prev_rgb_path = target_snap_dir / _snapshot_filename_from_url(promote_row["rgb_url"])
                 if prev_rgb_path.is_file():
                     before_rgb_bytes = prev_rgb_path.read_bytes()
             if before_thermal_bytes is None and not before_thermal_url and promote_row["thermal_url"]:
-                prev_th_path = target_snap_dir / Path(promote_row["thermal_url"]).name
+                prev_th_path = target_snap_dir / _snapshot_filename_from_url(promote_row["thermal_url"])
                 if prev_th_path.is_file():
                     before_thermal_bytes = prev_th_path.read_bytes()
         else:
@@ -380,34 +445,31 @@ def create_ember_with_snapshots(
             before_rgb_url = None
             before_thermal_url = None
 
+        cache_buster = f"?v={int(time.time() * 1000)}" if is_promotion else ""
         rgb_url = ""
         thermal_url = ""
         if rgb_bytes is not None:
             rgb_name = f"{mission_id}_{ember_id}_rgb.jpg"
             rgb_path = target_snap_dir / rgb_name
-            rgb_path.write_bytes(rgb_bytes)
-            written_files.append(rgb_path)
-            rgb_url = f"/static/snapshots/{rgb_name}"
+            _write_snapshot_safe(rgb_path, rgb_bytes, created_files, overwritten_backups)
+            rgb_url = f"/static/snapshots/{rgb_name}{cache_buster}"
 
         if thermal_bytes is not None:
             thermal_name = f"{mission_id}_{ember_id}_thermal.jpg"
             thermal_path = target_snap_dir / thermal_name
-            thermal_path.write_bytes(thermal_bytes)
-            written_files.append(thermal_path)
-            thermal_url = f"/static/snapshots/{thermal_name}"
+            _write_snapshot_safe(thermal_path, thermal_bytes, created_files, overwritten_backups)
+            thermal_url = f"/static/snapshots/{thermal_name}{cache_buster}"
 
         if before_rgb_bytes is not None:
             before_rgb_name = f"{mission_id}_{ember_id}_before_rgb.jpg"
             before_rgb_path = target_snap_dir / before_rgb_name
-            before_rgb_path.write_bytes(before_rgb_bytes)
-            written_files.append(before_rgb_path)
+            _write_snapshot_safe(before_rgb_path, before_rgb_bytes, created_files, overwritten_backups)
             before_rgb_url = f"/static/snapshots/{before_rgb_name}"
 
         if before_thermal_bytes is not None:
             before_thermal_name = f"{mission_id}_{ember_id}_before_thermal.jpg"
             before_thermal_path = target_snap_dir / before_thermal_name
-            before_thermal_path.write_bytes(before_thermal_bytes)
-            written_files.append(before_thermal_path)
+            _write_snapshot_safe(before_thermal_path, before_thermal_bytes, created_files, overwritten_backups)
             before_thermal_url = f"/static/snapshots/{before_thermal_name}"
 
         conn.execute(
@@ -425,7 +487,7 @@ def create_ember_with_snapshots(
         )
         conn.commit()
 
-        return {
+        record = {
             "id": ember_id,
             "mission_id": mission_id,
             "stage": norm_stage,
@@ -441,10 +503,16 @@ def create_ember_with_snapshots(
             "before_thermal_url": before_thermal_url,
             "detected_at": detected_at,
         }
+        return _finish(record, True)
     except Exception:
         conn.rollback()
-        for path in written_files:
+        for path in created_files:
             path.unlink(missing_ok=True)
+        for path, orig_bytes in overwritten_backups.items():
+            try:
+                path.write_bytes(orig_bytes)
+            except OSError:
+                pass
         raise
     finally:
         conn.close()
