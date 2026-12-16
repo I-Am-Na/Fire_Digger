@@ -6,6 +6,7 @@
 import { API_BASE_URL } from "../config";
 import type {
   CoverageGenerateRequest,
+  DatabaseResetResponse,
   Ember,
   EmberListResponse,
   MapMeta,
@@ -127,5 +128,11 @@ export function setVisionAlgorithm(
   return requestJson<VisionAlgorithmPendingResponse>("/api/vision/algorithm", {
     method: "POST",
     body: JSON.stringify({ algorithm }),
+  });
+}
+
+export function resetDatabase(): Promise<DatabaseResetResponse> {
+  return requestJson<DatabaseResetResponse>("/api/missions", {
+    method: "DELETE",
   });
 }

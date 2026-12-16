@@ -17,6 +17,7 @@ import {
   getSystemStatus,
   getVisitedPoints,
   optimizeTspPath,
+  resetDatabase,
   setVisionAlgorithm,
   stopMission,
 } from "./api/client";
@@ -468,6 +469,19 @@ export default function App() {
           appendLog("info", "기탐색 구역 기록이 초기화되었습니다.");
           break;
         }
+        case "db_reset": {
+          historyReqSeqRef.current += 1;
+          setMissions([]);
+          setLiveEmbers([]);
+          setViewingMission(null);
+          setViewingEmbers([]);
+          setSelectedEmber(null);
+          appendLog(
+            "warn",
+            `DB가 초기화되었습니다 (미션 ${msg.payload.deleted_missions}건, 열원 ${msg.payload.deleted_embers}건, 스냅샷 ${msg.payload.deleted_snapshots}장 삭제).`
+          );
+          break;
+        }
         default:
           break;
       }
@@ -693,6 +707,36 @@ export default function App() {
     setViewingEmbers([]);
   };
 
+  // DB 전체 초기화 (DELETE /api/missions)
+  const handleResetDatabase = async () => {
+    if (activeMissionIdRef.current !== null) {
+      setErrorBanner("미션 진행 중에는 DB를 초기화할 수 없습니다.");
+      return;
+    }
+    const confirmed = window.confirm(
+      "저장된 모든 미션 이력, 열원 기록, 스냅샷 이미지를 삭제하시겠습니까?\n이 작업은 되돌릴 수 없습니다."
+    );
+    if (!confirmed) return;
+
+    setIsBusy(true);
+    setErrorBanner(null);
+    try {
+      await resetDatabase();
+      historyReqSeqRef.current += 1;
+      setMissions([]);
+      setLiveEmbers([]);
+      setViewingMission(null);
+      setViewingEmbers([]);
+      setSelectedEmber(null);
+    } catch (err) {
+      const msg = err instanceof ApiError ? err.detail : "DB 초기화에 실패했습니다.";
+      setErrorBanner(msg);
+      appendLog("error", `DB 초기화 실패: ${msg}`);
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
   const isHistoryMode = viewingMission !== null && viewingMission.id !== activeMissionId;
   const displayedWaypoints = isHistoryMode ? viewingMission.waypoints : liveWaypoints;
   const displayedEmbers = isHistoryMode ? viewingEmbers : liveEmbers;
@@ -822,8 +866,10 @@ export default function App() {
                   missions={missions}
                   selectedMissionId={displayedMissionId}
                   activeMissionId={activeMissionId}
+                  isBusy={isBusy}
                   onSelectMission={(m) => void handleSelectMission(m)}
                   onRefresh={() => void refreshMissions()}
+                  onResetDatabase={() => void handleResetDatabase()}
                 />
               )}
               {activeTab === "events" && (

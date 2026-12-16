@@ -153,6 +153,47 @@ def delete_mission(mission_id: str, db_path: Path | None = None) -> None:
         conn.commit()
 
 
+def reset_database(
+    db_path: Path | None = None,
+    snapshots_dir: Path | None = None,
+) -> dict[str, int]:
+    """모든 missions·embers 레코드와 로컬 스냅샷 이미지를 초기화하고 삭제 건수를 반환한다."""
+    target_snap_dir = snapshots_dir or SNAPSHOTS_DIR
+    with get_connection(db_path) as conn:
+        embers_count = int(conn.execute("SELECT COUNT(*) FROM embers").fetchone()[0])
+        missions_count = int(conn.execute("SELECT COUNT(*) FROM missions").fetchone()[0])
+        conn.execute("DELETE FROM embers")
+        conn.execute("DELETE FROM missions")
+        has_seq = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sqlite_sequence'"
+        ).fetchone()
+        if has_seq:
+            conn.execute("DELETE FROM sqlite_sequence WHERE name = 'embers'")
+        conn.commit()
+
+    deleted_snapshots = 0
+    if target_snap_dir.is_dir():
+        for snap in target_snap_dir.iterdir():
+            if snap.is_file() and snap.suffix.lower() in (".jpg", ".jpeg", ".png"):
+                try:
+                    snap.unlink()
+                    deleted_snapshots += 1
+                except OSError as exc:
+                    logger.warning("Failed to remove snapshot %s during DB reset: %s", snap, exc)
+
+    logger.info(
+        "Database reset completed: deleted_missions=%d deleted_embers=%d deleted_snapshots=%d",
+        missions_count,
+        embers_count,
+        deleted_snapshots,
+    )
+    return {
+        "deleted_missions": missions_count,
+        "deleted_embers": embers_count,
+        "deleted_snapshots": deleted_snapshots,
+    }
+
+
 def get_mission(mission_id: str, db_path: Path | None = None) -> Optional[dict[str, Any]]:
     """단일 미션을 조회한다."""
     with get_connection(db_path) as conn:

@@ -57,6 +57,7 @@ from map_assets import ensure_placeholder_map
 from path_planner import generate_boustrophedon_coverage, optimize_tsp
 from schemas import (
     CoverageGenerateRequest,
+    DatabaseResetResponse,
     EmberListResponse,
     EmberResponse,
     EmberStage,
@@ -411,6 +412,21 @@ def create_app(
         """최신순(created_at DESC) 미션 목록과 열원 탐지 개수를 반환한다."""
         missions = database.list_missions(limit=limit, offset=offset, db_path=target_db)
         return {"missions": missions}
+
+    @app.delete("/api/missions", response_model=DatabaseResetResponse)
+    async def reset_missions_db() -> dict:
+        """진행 중 미션이 없을 때 DB(missions·embers)와 로컬 스냅샷 이미지를 전체 초기화한다."""
+        running = database.get_running_mission(target_db)
+        if running is not None or manager.active_mission_id is not None:
+            active_id = running["id"] if running is not None else manager.active_mission_id
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Cannot reset DB while mission '{active_id}' is RUNNING",
+            )
+        summary = database.reset_database(db_path=target_db, snapshots_dir=target_snapshots)
+        await manager.broadcast_clients("db_reset", summary)
+        logger.info("DB reset requested via DELETE /api/missions: %s", summary)
+        return summary
 
     @app.get("/api/missions/{mission_id}/embers", response_model=EmberListResponse)
     async def get_mission_embers(mission_id: str) -> dict:

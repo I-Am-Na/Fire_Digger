@@ -222,31 +222,24 @@ export function TopViewMap({
       ctx.restore();
     }
 
-    // 2. 웨이포인트 경로 선분
+    // 2. 웨이포인트 경로 선분 (웨이포인트 1 → 2 → ... 순서대로만 연결)
     if (waypoints.length > 0) {
-      ctx.save();
-      ctx.beginPath();
-      if (!isHistoryMode && robotPose && isRunning) {
-        const startPx = worldToImagePx(robotPose.x, robotPose.y, mapMeta);
-        ctx.moveTo(startPx.px, startPx.py);
-        waypoints.forEach((wp) => {
-          const { px, py } = worldToImagePx(wp.x, wp.y, mapMeta);
-          ctx.lineTo(px, py);
-        });
-      } else {
+      if (waypoints.length > 1) {
+        ctx.save();
+        ctx.beginPath();
         waypoints.forEach((wp, idx) => {
           const { px, py } = worldToImagePx(wp.x, wp.y, mapMeta);
           if (idx === 0) ctx.moveTo(px, py);
           else ctx.lineTo(px, py);
         });
+        ctx.strokeStyle = isHistoryMode
+          ? "rgba(251, 191, 36, 0.8)"
+          : "rgba(56, 189, 248, 0.9)";
+        ctx.lineWidth = 3.5;
+        ctx.setLineDash([10, 6]);
+        ctx.stroke();
+        ctx.restore();
       }
-      ctx.strokeStyle = isHistoryMode
-        ? "rgba(251, 191, 36, 0.8)"
-        : "rgba(56, 189, 248, 0.9)";
-      ctx.lineWidth = 3.5;
-      ctx.setLineDash([10, 6]);
-      ctx.stroke();
-      ctx.restore();
 
       // 웨이포인트 번호 마커
       waypoints.forEach((wp, idx) => {
