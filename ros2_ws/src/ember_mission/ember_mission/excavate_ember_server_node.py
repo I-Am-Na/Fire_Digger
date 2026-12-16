@@ -64,6 +64,8 @@ class ExcavateEmberServerNode(Node):
         )
         # 실제 시간으로 이 시간 동안 /clock 이 늘지 않으면 시뮬레이터 정지로 보고 굴착 중단 (0 이하면 감지 끔)
         self._clock_stall_sec = float(dp("clock_stall_sec", 3.0).value)
+        # 실제 시간으로 이 시간 동안 /excavate/arm_status 가 끊기면 팔 브리지 이상으로 중단 (0 이하면 감지 끔)
+        self._arm_status_timeout_sec = float(dp("arm_status_timeout_sec", 3.0).value)
 
         # 최신 센서 상태
         self._has_odom = False
@@ -74,6 +76,7 @@ class ExcavateEmberServerNode(Node):
         self._back_clear_dist_m: Optional[float] = None
         self._arm_state = "STOWED"
         self._arm_max_error_rad = 0.0
+        self._arm_status_rx_mono: Optional[float] = None
 
         reliable_qos = QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE)
 
@@ -136,6 +139,12 @@ class ExcavateEmberServerNode(Node):
         with self._lock:
             self._arm_state = str(data.get("state", self._arm_state))
             self._arm_max_error_rad = float(data.get("max_joint_error_rad", 0.0))
+            self._arm_status_rx_mono = time.monotonic()
+
+    def _arm_status_age_sec(self) -> Optional[float]:
+        with self._lock:
+            rx = self._arm_status_rx_mono
+        return None if rx is None else max(0.0, time.monotonic() - rx)
 
     def _snapshot(self) -> RobotSnapshot:
         with self._lock:
@@ -187,6 +196,33 @@ class ExcavateEmberServerNode(Node):
         result = ExcavateEmber.Result()
 
         try:
+            with self._lock:
+                has_odom = self._has_odom
+            if not has_odom:
+                self._publish_cmd_vel(0.0)
+                goal_handle.abort()
+                result.success = False
+                result.error_code = "TIMEOUT"
+                result.message = "NO_ODOM: /odom not received yet"
+                result.elapsed_sec = float(self._sim_now() - t_start)
+                result.dragged_distance_m = 0.0
+                self.get_logger().warn(f"[excavate_ember_server] Early abort: {result.message}")
+                return result
+
+            if self._arm_status_timeout_sec > 0.0:
+                arm_age = self._arm_status_age_sec()
+                if arm_age is None or arm_age > self._arm_status_timeout_sec:
+                    self._publish_cmd_vel(0.0)
+                    goal_handle.abort()
+                    result.success = False
+                    result.error_code = "TIMEOUT"
+                    age_str = "never received" if arm_age is None else f"stale for {arm_age:.1f}s"
+                    result.message = f"ARM_STATUS_TIMEOUT: /excavate/arm_status {age_str}"
+                    result.elapsed_sec = float(self._sim_now() - t_start)
+                    result.dragged_distance_m = 0.0
+                    self.get_logger().warn(f"[excavate_ember_server] Early abort: {result.message}")
+                    return result
+
             snap = self._snapshot()
             if snap.back_clear_dist_m is None and self.cfg.allow_missing_back_depth:
                 self.get_logger().warn("[excavate_ember_server] /spot/back/depth not received; proceeding (allow_missing_back_depth=true)")
@@ -241,6 +277,23 @@ class ExcavateEmberServerNode(Node):
                     result.elapsed_sec = float(now_sim - t_start)
                     result.dragged_distance_m = float(fsm.dragged_distance_m)
                     return result
+
+                if self._arm_status_timeout_sec > 0.0:
+                    arm_age = self._arm_status_age_sec()
+                    if arm_age is None or arm_age > self._arm_status_timeout_sec:
+                        self._publish_cmd_vel(0.0)
+                        if last_arm_cmd is not None:
+                            self._publish_arm_cmd({"cmd": "RETRACT"})
+                        age_str = "never received" if arm_age is None else f"stale for {arm_age:.1f}s"
+                        msg = f"RETRACT_TIMEOUT: /excavate/arm_status {age_str} (phase={fsm.phase})"
+                        self.get_logger().error(f"[excavate_ember_server] {msg}")
+                        goal_handle.abort()
+                        result.success = False
+                        result.error_code = "TIMEOUT"
+                        result.message = msg
+                        result.elapsed_sec = float(now_sim - t_start)
+                        result.dragged_distance_m = float(fsm.dragged_distance_m)
+                        return result
                 dt = sim_step_dt(prev_sim, now_sim)
                 prev_sim = now_sim
                 snap = self._snapshot()
@@ -265,9 +318,12 @@ class ExcavateEmberServerNode(Node):
                     self._publish_arm_cmd({"cmd": "HOLD"})
                     self.get_logger().info("[excavate_ember_server] Phase DIGGING -> arm HOLD (dragging backward)")
                     last_arm_cmd = "HOLD"
-                elif out.arm_cmd == "RETRACT" and last_arm_cmd != "RETRACT":
+                elif out.arm_cmd == "RETRACT" and (last_arm_cmd != "RETRACT" or out.retract_retry):
                     self._publish_arm_cmd({"cmd": "RETRACT"})
-                    self.get_logger().info("[excavate_ember_server] Phase RETRACTING -> arm RETRACT")
+                    if out.retract_retry:
+                        self.get_logger().warn("[excavate_ember_server] Phase RETRACTING -> retrying arm RETRACT")
+                    else:
+                        self.get_logger().info("[excavate_ember_server] Phase RETRACTING -> arm RETRACT")
                     last_arm_cmd = "RETRACT"
 
                 if out.trigger_expose:

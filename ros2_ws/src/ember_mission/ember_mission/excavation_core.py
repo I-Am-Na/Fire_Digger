@@ -63,6 +63,7 @@ class StepOutput:
     cmd_vel_x: float
     cmd_vel_wz: float = 0.0
     arm_cmd: Optional[str] = None       # "POSITION" | "HOLD" | "RETRACT" | None
+    retract_retry: bool = False         # RETRACTING 중간 재전송 트리거
     trigger_expose: bool = False
     done: bool = False
     success: bool = False
@@ -196,6 +197,7 @@ class ExcavationFSM:
         self.retract_hold_accum_sec = 0.0
         self.retract_elapsed_sec = 0.0
         self.retract_cmd_sent = False
+        self.retract_retry_sent = False
 
         self._pending_fail_code = ""
         self._pending_fail_msg = ""
@@ -223,6 +225,7 @@ class ExcavationFSM:
         self.retract_hold_accum_sec = 0.0
         self.retract_elapsed_sec = 0.0
         self.retract_cmd_sent = False
+        self.retract_retry_sent = False
         self._pending_fail_code = ""
         self._pending_fail_msg = ""
 
@@ -279,6 +282,7 @@ class ExcavationFSM:
         self.retract_hold_accum_sec = 0.0
         self.retract_elapsed_sec = 0.0
         self.retract_cmd_sent = False
+        self.retract_retry_sent = False
         if fail_code and not self._pending_fail_code:
             self._pending_fail_code = fail_code
             self._pending_fail_msg = fail_msg
@@ -397,16 +401,19 @@ class ExcavationFSM:
 
             # 본체 완전 정지(0.3s) 확인 후 팔 복귀 명령 발행
             arm_cmd = None
+            retract_retry = False
             if self.retract_hold_accum_sec >= self.cfg.retract_stop_hold_sec:
                 arm_cmd = "RETRACT"
                 self.retract_cmd_sent = True
+                if (
+                    not self.retract_retry_sent
+                    and snap.arm_state != "STOWED"
+                    and self.retract_elapsed_sec >= self.cfg.retract_timeout_sec * 0.5
+                ):
+                    self.retract_retry_sent = True
+                    retract_retry = True
 
-            # TODO(예외처리, 후속 작업): retract_timeout_sec 초과 시 팔 STOWED 를 확인하지 못했는데도
-            #   _pending_fail_code 가 없으면 success=True 로 끝난다 (주 원인: /excavate/arm_status 수신 끊김).
-            #   후보안: RETRACT 1회 재시도 → 실패 시 success=False(TIMEOUT, "RETRACT_TIMEOUT: ...") + 미션 FAILED 정지.
-            if (self.retract_cmd_sent and snap.arm_state == "STOWED") or (
-                self.retract_elapsed_sec >= self.cfg.retract_timeout_sec
-            ):
+            if self.retract_cmd_sent and snap.arm_state == "STOWED":
                 self.phase = "IDLE"
                 ok = self._pending_fail_code == ""
                 msg = (
@@ -426,12 +433,37 @@ class ExcavationFSM:
                     dragged_distance_m=self.dragged_distance_m,
                 )
 
+            if self.retract_elapsed_sec >= self.cfg.retract_timeout_sec:
+                self.phase = "IDLE"
+                retract_msg = (
+                    f"RETRACT_TIMEOUT: Arm did not confirm STOWED within "
+                    f"{self.cfg.retract_timeout_sec:.1f}s (state={snap.arm_state})"
+                )
+                err_code = self._pending_fail_code or "TIMEOUT"
+                msg = (
+                    f"{self._pending_fail_msg}; {retract_msg}"
+                    if self._pending_fail_msg
+                    else retract_msg
+                )
+                return StepOutput(
+                    phase="RETRACTING",
+                    progress=1.0,
+                    cmd_vel_x=0.0,
+                    arm_cmd="RETRACT",
+                    done=True,
+                    success=False,
+                    error_code=err_code,
+                    message=msg,
+                    dragged_distance_m=self.dragged_distance_m,
+                )
+
             prog = 0.85 + 0.14 * min(1.0, self.retract_elapsed_sec / max(1.0, self.cfg.retract_timeout_sec * 0.5))
             return StepOutput(
                 phase="RETRACTING",
                 progress=prog,
                 cmd_vel_x=0.0,
                 arm_cmd=arm_cmd,
+                retract_retry=retract_retry,
                 dragged_distance_m=self.dragged_distance_m,
             )
 

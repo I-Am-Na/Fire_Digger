@@ -35,10 +35,12 @@ from .sim_clock import ClockStallMonitor
 from .mission_core import (
     MissionConfig,
     build_mission_state_payload,
+    classify_verify_error,
     compute_approach_pose,
     compute_view_pose,
     decide_after_excavation,
     dig_depth_for_attempt,
+    is_critical_excavation_failure,
     parse_ember_detected,
     parse_mission_command,
 )
@@ -66,6 +68,8 @@ class MissionManagerNode(Node):
             max_excavation_attempts=max(1, int(dp("max_excavation_attempts", 3).value)),
             excavate_timeout_sec=float(dp("excavate_timeout_sec", 15.0).value),
             verify_timeout_sec=float(dp("verify_timeout_sec", 5.0).value),
+            verify_retry_wait_sec=float(dp("verify_retry_wait_sec", 0.6).value),
+            verify_max_retries=max(0, int(dp("verify_max_retries", 2).value)),
             excavate_cancel_wait_sec=float(dp("excavate_cancel_wait_sec", 10.0).value),
             clock_stall_sec=float(dp("clock_stall_sec", 3.0).value),
             use_navigate_to_pose=bool(dp("use_navigate_to_pose", True).value),
@@ -79,6 +83,7 @@ class MissionManagerNode(Node):
         self._worker_thread: Optional[threading.Thread] = None
         self._mission_active = False   # START 수락 ~ IDLE 발행까지 True (lock 보호). _state 는 워커가 늦게 바꾸므로 판정에 쓰지 않음
         self._pending_suspect: Optional[dict[str, Any]] = None
+        self._excavate_critical_failure: bool = False
         self._follow_goal_handle = None
         self._approach_send_future = None
         self._approach_goal_handle = None
@@ -309,6 +314,7 @@ class MissionManagerNode(Node):
         return self._wait_future(fut, self.cfg.verify_timeout_sec)
 
     def _call_excavate(self, suspect_pt: Point, dig_depth_m: float) -> Optional[ExcavateEmber.Result]:
+        self._excavate_critical_failure = False
         if not self._excavate_client.wait_for_server(timeout_sec=3.0):
             self.get_logger().error("[mission_manager] /excavate_ember action server unavailable")
             return None
@@ -331,10 +337,13 @@ class MissionManagerNode(Node):
             gh.cancel_goal_async()
             done = self._wait_future_uninterruptible(res_fut, self.cfg.excavate_cancel_wait_sec)
             if done is None:
+                self._excavate_critical_failure = True
                 self.get_logger().error(
                     f"[mission_manager] /excavate_ember did not finish RETRACTING within "
                     f"{self.cfg.excavate_cancel_wait_sec:.1f}s after cancel")
             else:
+                if is_critical_excavation_failure(done.result.error_code, done.result.message):
+                    self._excavate_critical_failure = True
                 self.get_logger().info(
                     f"[mission_manager] Excavation canceled: {done.result.error_code} {done.result.message}")
             return None
@@ -397,11 +406,59 @@ class MissionManagerNode(Node):
                 if self._approach_send_future is send_fut and send_fut.done():
                     self._approach_send_future = None
 
-    def _run_excavate_and_verify(self, suspect: dict[str, Any], total_wps: int) -> None:
+    def _sleep_interruptible(self, sec: float) -> bool:
+        """실제 시간으로 sec초 대기. STOP 요청 시 즉시 False 반환."""
+        deadline = time.monotonic() + max(0.0, sec)
+        while rclpy.ok() and time.monotonic() < deadline:
+            if self._stop_requested:
+                return False
+            time.sleep(0.05)
+        return rclpy.ok() and not self._stop_requested
+
+    def _capture_verify_with_retry(
+        self,
+        suspect: dict[str, Any],
+        suspect_pt: Point,
+        view_pose: tuple[float, float, float],
+        attempt: int,
+    ) -> Optional[CaptureVerify.Response]:
+        """/vision/capture_verify 호출 + 에러 코드(VERIFY_ERROR_CODES)별 재시도."""
+        realigned = False
+        max_retries = self.cfg.verify_max_retries
+        after = self._call_capture_verify("AFTER_EXCAVATE", suspect_pt)
+        for retry in range(1, max_retries + 1):
+            if after is None or after.success or self._stop_requested:
+                return after
+            action = classify_verify_error(after.message)
+            if action == "RETRY_WAIT":
+                self.get_logger().info(
+                    f"[mission_manager] Verify #{attempt} transient error ({after.message}) "
+                    f"→ waiting {self.cfg.verify_retry_wait_sec:.1f}s (retry {retry}/{max_retries})"
+                )
+                if not self._sleep_interruptible(self.cfg.verify_retry_wait_sec):
+                    return after
+            elif action == "RETRY_REALIGN" and not realigned:
+                realigned = True
+                self.get_logger().info(
+                    f"[mission_manager] Verify #{attempt} FOV error ({after.message}) "
+                    f"→ re-aligning view pose (retry {retry}/{max_retries})"
+                )
+                if self._run_approach(suspect, target_pose=view_pose) is None or self._stop_requested:
+                    return after
+            else:
+                return after
+            after = self._call_capture_verify("AFTER_EXCAVATE", suspect_pt)
+        return after
+
+    def _run_excavate_and_verify(self, suspect: dict[str, Any], total_wps: int) -> bool:
         """지중 잔불: 접근 → [굴착 → 관측 포즈 후퇴 → 굴착 후 촬영·재검증] 반복 (노출 확인 또는 최대 횟수까지).
 
         굴착 전 촬영은 하지 않는다: 굴착 위치(0.65 m)에서는 목표가 수평 전방 카메라 시야 아래로 벗어난다.
         재검증 확정 시 /vision/capture_verify 서버가 굴착 후 스냅샷으로 /ember/detected(confirmed)를 발행한다.
+
+        Returns:
+            True: 정상 완료 또는 복구 가능한 실패(순찰 재개 가능).
+            False: 팔 미복귀(RETRACT_TIMEOUT)·시뮬 정지(SIM_CLOCK_STALLED) 등 치명적 실패(미션 FAILED 중단).
         """
         suspect_xyz = (float(suspect["x"]), float(suspect["y"]), float(suspect["z"]))
         suspect_pt = Point(x=suspect_xyz[0], y=suspect_xyz[1], z=suspect_xyz[2])
@@ -412,7 +469,7 @@ class MissionManagerNode(Node):
         dig_pose = self._run_approach(suspect)
         if dig_pose is None or self._stop_requested:
             self.get_logger().warn("[mission_manager] Approach to suspect failed; resuming patrol")
-            return
+            return True
         view_pose = compute_view_pose(dig_pose, suspect_xyz, self.cfg.view_standoff_m)
 
         for attempt in range(1, max_attempts + 1):
@@ -421,31 +478,42 @@ class MissionManagerNode(Node):
                 self._publish_state(self._mission_id, "APPROACH", None, self._wp_index, total_wps)
                 if self._run_approach(suspect, target_pose=dig_pose) is None or self._stop_requested:
                     self.get_logger().warn(f"[mission_manager] Re-approach for excavation #{attempt} failed")
-                    return
+                    return True
 
             # 3. EXCAVATE: 1회차 얕은 쓸기, 이후 깊은 긁기
             depth = dig_depth_for_attempt(attempt, self.cfg.shallow_dig_depth_m, self.cfg.deep_dig_depth_m)
             self._publish_state(self._mission_id, "EXCAVATE", None, self._wp_index, total_wps)
             res = self._call_excavate(suspect_pt, depth)
             if res is None or not res.success or self._stop_requested:
-                self.get_logger().warn(
-                    f"[mission_manager] Excavation #{attempt} failed: "
-                    f"{getattr(res, 'error_code', '')} {getattr(res, 'message', 'timeout')}"
+                err_code = getattr(res, "error_code", "")
+                err_msg = getattr(res, "message", "timeout")
+                critical = (
+                    self._excavate_critical_failure
+                    or (res is not None and is_critical_excavation_failure(err_code, err_msg))
                 )
-                return
+                if critical and not self._stop_requested:
+                    self.get_logger().error(
+                        f"[mission_manager] Critical excavation #{attempt} failure "
+                        f"({err_code} {err_msg}) → aborting mission as FAILED"
+                    )
+                    return False
+                self.get_logger().warn(
+                    f"[mission_manager] Excavation #{attempt} failed: {err_code} {err_msg}"
+                )
+                return True
 
             # 4. VERIFY: 관측 포즈로 후퇴(견인으로 지나온 라인) → 굴착 후 촬영·재검증
             self._publish_state(self._mission_id, "VERIFY", None, self._wp_index, total_wps)
             if self._run_approach(suspect, target_pose=view_pose) is None or self._stop_requested:
                 self.get_logger().warn(f"[mission_manager] Move to view pose after excavation #{attempt} failed")
-                return
-            after = self._call_capture_verify("AFTER_EXCAVATE", suspect_pt)
+                return True
+            after = self._capture_verify_with_retry(suspect, suspect_pt, view_pose, attempt)
             if after is None or not after.success or self._stop_requested:
                 self.get_logger().warn(
                     f"[mission_manager] Capture after excavation #{attempt} failed: "
                     f"{getattr(after, 'message', 'timeout')}"
                 )
-                return
+                return True
 
             decision, reason_msg = decide_after_excavation(bool(after.verified), attempt, max_attempts)
             self.get_logger().info(
@@ -453,7 +521,8 @@ class MissionManagerNode(Node):
                 f"→ {decision}: {reason_msg}"
             )
             if decision != "RETRY":
-                return
+                return True
+        return True
 
     def _run_mission_loop(self) -> None:
         total_wps = len(self._waypoints)
@@ -474,7 +543,9 @@ class MissionManagerNode(Node):
                         suspect = self._pending_suspect
                         self._pending_suspect = None
                     if suspect is not None:
-                        self._run_excavate_and_verify(suspect, total_wps)
+                        if not self._run_excavate_and_verify(suspect, total_wps) and not self._stop_requested:
+                            end_reason = "FAILED"
+                            break
                     continue
                 if outcome == "COMPLETED":
                     end_reason = "COMPLETED"

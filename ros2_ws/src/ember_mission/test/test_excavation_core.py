@@ -197,3 +197,48 @@ def test_reach_range_covers_approach_acceptance_band():
                 bx, by, _ = map_point_to_base_link(target, -d, side, 0.0, dyaw)
                 assert cfg.reach_min_m <= bx <= cfg.reach_max_m + 1e-9, (d, side, dyaw, bx)
                 assert abs(by) <= cfg.lateral_max_m, (d, side, dyaw, by)
+
+
+def test_retract_timeout_retries_once_and_fails_if_not_stowed():
+    """RETRACTING 중 STOWED를 못 받으면 중간에 1회 재전송 후 타임아웃 시 success=False(RETRACT_TIMEOUT)로 실패."""
+    cfg = ExcavationConfig(retract_stop_hold_sec=0.30, retract_timeout_sec=2.0)
+    fsm = ExcavationFSM(cfg)
+    assert fsm.start((0.65, 0.0, 0.0), 0.05, 0.50, 15.0, _snap()) is None
+    fsm.step(0.05, _snap(arm_state="PLANTED"))
+    # 목표 견인 거리 도달 → RETRACTING 진입
+    out = fsm.step(0.05, _snap(x=-0.51, lin_vel_x=-0.15, arm_state="PLANTED"))
+    assert out.phase == "RETRACTING"
+
+    retries = 0
+    for _ in range(50):
+        out = fsm.step(0.05, _snap(x=-0.51, lin_vel_x=0.0, arm_state="RETRACTING"))
+        if out.retract_retry:
+            retries += 1
+        if out.done:
+            break
+
+    assert retries == 1
+    assert out.done is True
+    assert out.success is False
+    assert out.error_code == "TIMEOUT"
+    assert "RETRACT_TIMEOUT" in out.message
+
+
+def test_retract_timeout_after_obstruction_preserves_code_and_marks_retract_timeout():
+    """OBSTRUCTION 이후 RETRACTING도 타임아웃되면 원래 error_code를 유지하되 message에 RETRACT_TIMEOUT을 기록."""
+    cfg = ExcavationConfig(retract_stop_hold_sec=0.20, retract_timeout_sec=1.0)
+    fsm = ExcavationFSM(cfg)
+    assert fsm.start((0.65, 0.0, 0.0), 0.05, 0.50, 15.0, _snap()) is None
+    fsm.step(0.05, _snap(arm_state="PLANTED"))
+    out = fsm.step(0.05, _snap(x=-0.05, lin_vel_x=-0.15, arm_state="OBSTRUCTED"))
+    assert out.phase == "RETRACTING"
+
+    for _ in range(30):
+        out = fsm.step(0.05, _snap(x=-0.05, lin_vel_x=0.0, arm_state="OBSTRUCTED"))
+        if out.done:
+            break
+
+    assert out.done is True
+    assert out.success is False
+    assert out.error_code == "OBSTRUCTION"
+    assert "RETRACT_TIMEOUT" in out.message
