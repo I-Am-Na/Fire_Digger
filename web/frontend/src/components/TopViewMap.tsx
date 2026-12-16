@@ -340,8 +340,11 @@ export function TopViewMap({
       ctx.restore();
     });
 
-    // 3-2. 2차 의심 열원 임시 마커 (Suspect)
-    if (!isHistoryMode && suspectPoint) {
+    // 3-2. 2차 의심 열원 임시 마커 (Suspect) — DB에 이미 근접 기록된 마커가 있으면 중복 덧그리기 생략
+    const hasRecordedSuspectNearby =
+      suspectPoint !== null &&
+      embers.some((e) => Math.hypot(e.x - suspectPoint.x, e.y - suspectPoint.y) <= 0.8);
+    if (!isHistoryMode && suspectPoint && !hasRecordedSuspectNearby) {
       const { px, py } = worldToImagePx(suspectPoint.x, suspectPoint.y, mapMeta);
       ctx.save();
       ctx.beginPath();

@@ -76,6 +76,7 @@ def _create_node_class():
             self._loop: asyncio.AbstractEventLoop | None = None
             self._ws_buffer = OutboundWsBuffer()
             self._ws_wakeup: asyncio.Event | None = None
+            self._upload_queue: asyncio.Queue[dict[str, Any]] | None = None
             self._loop_ready = threading.Event()
 
             reliable = QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE)
@@ -147,6 +148,23 @@ def _create_node_class():
                 return
             self._enqueue_ws('algorithm_changed', payload)
 
+        def _enqueue_upload(self, spec: dict[str, Any]) -> None:
+            loop = self._loop
+            queue = self._upload_queue
+            if loop is None or queue is None or self._stop_event.is_set():
+                return
+
+            def _put() -> None:
+                try:
+                    queue.put_nowait(spec)
+                except asyncio.QueueFull:
+                    self.get_logger().error('열원 업로드 큐가 가득 차 요청을 폐기합니다.')
+
+            try:
+                loop.call_soon_threadsafe(_put)
+            except RuntimeError:
+                pass
+
         def _on_ember_detected(self, msg: String) -> None:
             kind, data = classify_ember_detected(msg.data)
             if kind == 'ignore' or data is None:
@@ -156,24 +174,10 @@ def _create_node_class():
                 self._enqueue_ws('suspect_detected', data)
                 suspect_spec = build_suspect_upload_spec(msg.data)
                 if suspect_spec is not None:
-                    loop = self._loop
-                    if loop is not None and not self._stop_event.is_set():
-                        try:
-                            loop.call_soon_threadsafe(
-                                lambda spec=suspect_spec: asyncio.create_task(self._upload_ember_task(spec))
-                            )
-                        except RuntimeError:
-                            pass
+                    self._enqueue_upload(suspect_spec)
                 return
             if kind == 'confirmed':
-                loop = self._loop
-                if loop is not None and not self._stop_event.is_set():
-                    try:
-                        loop.call_soon_threadsafe(
-                            lambda spec=data: asyncio.create_task(self._upload_ember_task(spec))
-                        )
-                    except RuntimeError:
-                        pass
+                self._enqueue_upload(data)
 
         # ------------------------------------------------------------------
         # Background asyncio I/O loop (WebSocket + REST Upload)
@@ -184,9 +188,10 @@ def _create_node_class():
             asyncio.set_event_loop(loop)
             self._loop = loop
             self._ws_wakeup = asyncio.Event()
+            self._upload_queue = asyncio.Queue(maxsize=200)
             self._loop_ready.set()
             try:
-                loop.run_until_complete(self._ws_lifecycle())
+                loop.run_until_complete(self._run_io_tasks())
             finally:
                 pending = asyncio.all_tasks(loop)
                 for task in pending:
@@ -194,6 +199,26 @@ def _create_node_class():
                 if pending:
                     loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
                 loop.close()
+
+        async def _run_io_tasks(self) -> None:
+            upload_task = asyncio.create_task(self._upload_worker())
+            try:
+                await self._ws_lifecycle()
+            finally:
+                upload_task.cancel()
+                await asyncio.gather(upload_task, return_exceptions=True)
+
+        async def _upload_worker(self) -> None:
+            assert self._upload_queue is not None
+            while not self._stop_event.is_set():
+                try:
+                    spec = await self._upload_queue.get()
+                except asyncio.CancelledError:
+                    break
+                try:
+                    await self._upload_ember_task(spec)
+                finally:
+                    self._upload_queue.task_done()
 
         async def _ws_lifecycle(self) -> None:
             import websockets

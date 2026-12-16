@@ -375,3 +375,125 @@ def test_suspect_ember_persisted_and_promoted_to_confirmed(tmp_path: Path):
     db_mod.init_db(legacy_db)
     migrated = db_mod.list_embers_by_mission("m_old", db_path=legacy_db)
     assert len(migrated) == 1 and migrated[0]["stage"] == "confirmed"
+
+
+def test_promotion_cache_buster_rollback_and_late_suspect_dedup(tmp_path: Path):
+    """승격 캐시 버스터, 롤백 시 원본 보존, 지연 suspect 고아/중복 WS 방지, SQLite WAL을 검증한다."""
+    import sqlite3
+    import database as db_mod
+
+    with _make_client(tmp_path) as client:
+        # 1) SQLite WAL 및 busy_timeout 검증
+        with db_mod.get_connection(client.app.state.db_path) as conn:
+            journal_mode = conn.execute("PRAGMA journal_mode;").fetchone()[0]
+            busy_timeout = conn.execute("PRAGMA busy_timeout;").fetchone()[0]
+            assert str(journal_mode).lower() == "wal"
+            assert int(busy_timeout) >= 5000
+
+        with client.websocket_connect("/ws/client") as cli_ws, client.websocket_connect("/ws/ros") as ros_ws:
+            assert cli_ws.receive_json()["payload"]["ros_connected"] is True
+            m_res = client.post("/api/missions", json={"waypoints": [{"x": 1.0, "y": 1.0, "yaw": None}]})
+            mission_id = m_res.json()["id"]
+            _ = ros_ws.receive_json()
+
+            # 2) suspect 저장 → 승격 시 rgb_url/thermal_url에 ?v= 캐시 버스터가 붙어 이전 URL과 구분됨
+            s_res = client.post(
+                "/api/embers",
+                data={
+                    "mission_id": mission_id,
+                    "stage": "suspect",
+                    "x": 3.0,
+                    "y": 4.0,
+                    "z": 0.1,
+                    "max_temp_c": 65.0,
+                },
+                files={
+                    "rgb_file": ("s_rgb.jpg", b"SUSPECT_RGB_ORIG", "image/jpeg"),
+                    "thermal_file": ("s_th.jpg", b"SUSPECT_TH_ORIG", "image/jpeg"),
+                },
+            )
+            assert s_res.status_code == 201
+            s_body = s_res.json()
+            assert cli_ws.receive_json()["type"] == "ember_recorded"
+
+            # 3) 승격 트랜잭션 실패 시 기존 suspect 원본 스냅샷이 삭제되지 않고 복원되는지 검증
+            db_path = client.app.state.db_path
+            snap_dir = client.app.state.snapshots_dir
+            orig_rgb_path = snap_dir / f"{mission_id}_{s_body['id']}_rgb.jpg"
+            orig_th_path = snap_dir / f"{mission_id}_{s_body['id']}_thermal.jpg"
+            assert orig_rgb_path.read_bytes() == b"SUSPECT_RGB_ORIG"
+
+            # 잘못된 algorithm CHECK 제약 위반을 유도해 UPDATE 단계에서 DB 롤백 발생
+            try:
+                db_mod.create_ember_with_snapshots(
+                    mission_id=mission_id,
+                    stage="confirmed",
+                    x=3.1,
+                    y=4.0,
+                    z=0.1,
+                    max_temp_c=310.0,
+                    confidence=0.95,
+                    algorithm="invalid_algo_for_rollback",
+                    detected_at="2026-12-16T00:00:00.000Z",
+                    rgb_bytes=b"CORRUPT_AFTER_RGB",
+                    thermal_bytes=b"CORRUPT_AFTER_TH",
+                    db_path=db_path,
+                    snapshots_dir=snap_dir,
+                )
+                assert False, "Expected sqlite3.IntegrityError"
+            except sqlite3.IntegrityError:
+                pass
+
+            # 롤백 후 원본 파일이 보존되고 before_* 잔여 파일은 정리되어야 함
+            assert orig_rgb_path.is_file() and orig_rgb_path.read_bytes() == b"SUSPECT_RGB_ORIG"
+            assert orig_th_path.is_file() and orig_th_path.read_bytes() == b"SUSPECT_TH_ORIG"
+            assert not (snap_dir / f"{mission_id}_{s_body['id']}_before_rgb.jpg").exists()
+
+            # 4) 정상 승격 시 ?v= 캐시 버스터 및 BEFORE/AFTER 내용 분리 확인
+            c_res = client.post(
+                "/api/embers",
+                data={
+                    "mission_id": mission_id,
+                    "stage": "confirmed",
+                    "x": 3.1,
+                    "y": 4.0,
+                    "z": 0.1,
+                    "max_temp_c": 310.0,
+                },
+                files={
+                    "rgb_file": ("c_rgb.jpg", b"AFTER_RGB_NEW", "image/jpeg"),
+                    "thermal_file": ("c_th.jpg", b"AFTER_TH_NEW", "image/jpeg"),
+                },
+            )
+            assert c_res.status_code == 201
+            c_body = c_res.json()
+            assert c_body["id"] == s_body["id"]
+            assert "?v=" in c_body["rgb_url"] and c_body["rgb_url"] != s_body["rgb_url"]
+            assert "?v=" in c_body["thermal_url"] and c_body["thermal_url"] != s_body["thermal_url"]
+            assert client.get(c_body["rgb_url"]).content == b"AFTER_RGB_NEW"
+            assert client.get(c_body["before_rgb_url"]).content == b"SUSPECT_RGB_ORIG"
+            assert cli_ws.receive_json()["type"] == "ember_confirmed"
+
+            # 5) confirmed 이후 0.65m 떨어진 지연 suspect 도착 → 고아 미생성 + 중복 WS 미발행
+            late_s = client.post(
+                "/api/embers",
+                data={
+                    "mission_id": mission_id,
+                    "stage": "suspect",
+                    "x": 3.75,
+                    "y": 4.0,
+                    "z": 0.1,
+                    "max_temp_c": 70.0,
+                },
+            )
+            assert late_s.status_code == 201
+            assert late_s.json()["id"] == c_body["id"]
+            assert late_s.json()["stage"] == "confirmed"
+
+            # 중복 WS가 큐에 쌓이지 않았는지 다음 이벤트(visited_cleared)로 확인
+            client.delete("/api/path/visited")
+            next_evt = cli_ws.receive_json()
+            assert next_evt["type"] == "visited_cleared"
+
+            listed = client.get(f"/api/missions/{mission_id}/embers").json()["embers"]
+            assert len(listed) == 1

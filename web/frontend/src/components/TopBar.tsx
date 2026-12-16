@@ -90,11 +90,13 @@ export function TopBar({
                 <button
                   key={item}
                   type="button"
-                  disabled={algoSwitchDisabled || active}
+                  disabled={algoSwitchDisabled || (active && algorithmReady)}
                   onClick={() => onChangeAlgorithm(item)}
                   className={`px-2 py-0.5 text-[11px] font-semibold uppercase transition ${
                     active
-                      ? "bg-sky-600 text-white"
+                      ? algorithmReady
+                        ? "bg-sky-600 text-white"
+                        : "bg-rose-600/80 text-white hover:bg-rose-500"
                       : "text-slate-400 hover:bg-slate-800 hover:text-slate-200 disabled:cursor-not-allowed disabled:opacity-50"
                   }`}
                 >

@@ -50,17 +50,56 @@ interface EventLogItem {
 const MAX_TRAIL_POINTS = 250;
 const MAX_VISITED_POINTS = 5000;
 const MAX_EVENT_LOGS = 40;
+const ALGO_SWITCH_TIMEOUT_MS = 15000;
 
-/** 동일 미션의 조회 결과와 WS로 선행 수신된 열원을 ID 기준으로 중복 없이 병합한다. */
+function emberStageRank(ember: Ember): number {
+  return (ember.stage ?? "confirmed") === "confirmed" ? 2 : 1;
+}
+
+/** 두 동일 ID 열원 중 더 최신/상위 상태(confirmed 우선)를 선택한다. */
+function pickPreferredEmber(fetched: Ember, existing: Ember): Ember {
+  const fetchedRank = emberStageRank(fetched);
+  const existingRank = emberStageRank(existing);
+  if (fetchedRank !== existingRank) {
+    return fetchedRank > existingRank ? fetched : existing;
+  }
+  // 동일 stage에서는 기본적으로 DB 조회(fetched)를 신뢰하되,
+  // 조회 직후 WS로 도착한 더 최신 레코드(스냅샷 보강·더 높은 온도·최신 시각)만 유지한다.
+  if (existing.detected_at > fetched.detected_at) {
+    return existing;
+  }
+  if (
+    (!fetched.rgb_url && Boolean(existing.rgb_url)) ||
+    (!fetched.thermal_url && Boolean(existing.thermal_url))
+  ) {
+    return existing;
+  }
+  if (existing.max_temp_c > fetched.max_temp_c) {
+    return existing;
+  }
+  return fetched;
+}
+
+/** 동일 미션의 DB 조회 결과와 WS 선행 수신 열원을 ID 기준으로 상태 역전 없이 병합한다. */
 function mergeMissionEmbers(missionId: string, fetched: Ember[], existing: Ember[]): Ember[] {
   const byId = new Map<number, Ember>();
   for (const e of fetched) {
     if (e.mission_id === missionId) byId.set(e.id, e);
   }
   for (const e of existing) {
-    if (e.mission_id === missionId) byId.set(e.id, e);
+    if (e.mission_id !== missionId) continue;
+    const dbItem = byId.get(e.id);
+    byId.set(e.id, dbItem ? pickPreferredEmber(dbItem, e) : e);
   }
   return Array.from(byId.values()).sort((a, b) => b.id - a.id);
+}
+
+/** 열원 배열에 동일 ID가 있으면 갱신하고, 없으면 최신 항목으로 추가한다. */
+function upsertEmber(prev: Ember[], ember: Ember): Ember[] {
+  if (prev.some((e) => e.id === ember.id)) {
+    return prev.map((e) => (e.id === ember.id ? ember : e));
+  }
+  return [ember, ...prev];
 }
 
 export default function App() {
@@ -101,8 +140,24 @@ export default function App() {
   const logSeqRef = useRef(1);
   const activeMissionIdRef = useRef<string | null>(null);
   activeMissionIdRef.current = activeMissionId;
+  const viewingMissionIdRef = useRef<string | null>(null);
+  viewingMissionIdRef.current = viewingMission?.id ?? null;
   const fsmStateRef = useRef<MissionState>("IDLE");
   fsmStateRef.current = fsmState;
+  const algoSwitchTimerRef = useRef<number | null>(null);
+
+  const clearAlgoSwitchTimer = useCallback(() => {
+    if (algoSwitchTimerRef.current !== null) {
+      window.clearTimeout(algoSwitchTimerRef.current);
+      algoSwitchTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      clearAlgoSwitchTimer();
+    };
+  }, [clearAlgoSwitchTimer]);
 
   // REST 응답 ↔ WS 실시간 이벤트 간 역전 방지용 세대 카운터
   const wsMissionSeqRef = useRef(0);
@@ -151,7 +206,14 @@ export default function App() {
         setLiveWaypoints(status.active_waypoints);
         setTotalWaypoints(status.active_waypoints.length);
       }
-      setLiveEmbers((prev) => mergeMissionEmbers(missionId, fetchedEmbers, prev));
+      setLiveEmbers((prev) => {
+        const merged = mergeMissionEmbers(missionId, fetchedEmbers, prev);
+        setSelectedEmber((sel) => {
+          if (!sel || sel.mission_id !== missionId) return sel;
+          return merged.find((e) => e.id === sel.id) ?? sel;
+        });
+        return merged;
+      });
     } catch {
       // 일시적 조회 실패는 다음 이벤트나 수동 새로고침에서 복구
     }
@@ -188,10 +250,18 @@ export default function App() {
       if (wsAlgoSeqRef.current === startAlgoSeq) {
         setAlgorithm(status.algorithm);
         setAlgorithmReady(status.algorithm_ready);
+        if (status.algorithm_ready) {
+          clearAlgoSwitchTimer();
+          setIsSwitchingAlgorithm(false);
+        }
       }
 
       if (wsRosSeqRef.current === startRosSeq) {
         setRosConnected(status.ros_connected);
+        if (!status.ros_connected) {
+          clearAlgoSwitchTimer();
+          setIsSwitchingAlgorithm(false);
+        }
       }
       if (wsPoseSeqRef.current === startPoseSeq) {
         setRobotPose(status.robot_pose);
@@ -216,7 +286,14 @@ export default function App() {
             fetchSeq === emberFetchSeqRef.current &&
             activeMissionIdRef.current === targetMissionId
           ) {
-            setLiveEmbers((prev) => mergeMissionEmbers(targetMissionId, activeEmbers, prev));
+            setLiveEmbers((prev) => {
+              const merged = mergeMissionEmbers(targetMissionId, activeEmbers, prev);
+              setSelectedEmber((sel) => {
+                if (!sel || sel.mission_id !== targetMissionId) return sel;
+                return merged.find((e) => e.id === sel.id) ?? sel;
+              });
+              return merged;
+            });
             appendLog(
               "info",
               `진행 중 미션(${targetMissionId}) 상태를 복구했습니다 (열원 ${activeEmbers.length}건).`
@@ -238,7 +315,7 @@ export default function App() {
       setErrorBanner(msg);
       appendLog("error", msg);
     }
-  }, [appendLog]);
+  }, [appendLog, clearAlgoSwitchTimer]);
 
   useEffect(() => {
     void bootstrapState();
@@ -251,6 +328,10 @@ export default function App() {
         case "ros_status": {
           wsRosSeqRef.current += 1;
           setRosConnected(msg.payload.ros_connected);
+          if (!msg.payload.ros_connected) {
+            clearAlgoSwitchTimer();
+            setIsSwitchingAlgorithm(false);
+          }
           appendLog(
             msg.payload.ros_connected ? "success" : "warn",
             msg.payload.ros_connected
@@ -317,13 +398,14 @@ export default function App() {
         }
         case "ember_confirmed": {
           const ember = msg.payload;
-          setSuspectPoint(null);
-          setLiveEmbers((prev) => {
-            if (prev.some((e) => e.id === ember.id)) {
-              return prev.map((e) => (e.id === ember.id ? ember : e));
-            }
-            return [ember, ...prev];
-          });
+          if (ember.mission_id === activeMissionIdRef.current) {
+            setSuspectPoint(null);
+            setLiveEmbers((prev) => upsertEmber(prev, ember));
+          }
+          if (ember.mission_id === viewingMissionIdRef.current) {
+            setViewingEmbers((prev) => upsertEmber(prev, ember));
+          }
+          setSelectedEmber((prev) => (prev && prev.id === ember.id ? ember : prev));
           appendLog(
             "warn",
             `확정 열원 #${ember.id} 탐지 (${ember.max_temp_c.toFixed(1)}°C @ ${ember.x.toFixed(1)}, ${ember.y.toFixed(1)}m)`
@@ -333,12 +415,13 @@ export default function App() {
         }
         case "ember_recorded": {
           const ember = msg.payload;
-          setLiveEmbers((prev) => {
-            if (prev.some((e) => e.id === ember.id)) {
-              return prev.map((e) => (e.id === ember.id ? ember : e));
-            }
-            return [ember, ...prev];
-          });
+          if (ember.mission_id === activeMissionIdRef.current) {
+            setLiveEmbers((prev) => upsertEmber(prev, ember));
+          }
+          if (ember.mission_id === viewingMissionIdRef.current) {
+            setViewingEmbers((prev) => upsertEmber(prev, ember));
+          }
+          setSelectedEmber((prev) => (prev && prev.id === ember.id ? ember : prev));
           appendLog(
             "warn",
             `의심 열원 #${ember.id} DB 기록 (${ember.max_temp_c.toFixed(1)}°C @ ${ember.x.toFixed(1)}, ${ember.y.toFixed(1)}m) — 재확인 대상`
@@ -356,6 +439,7 @@ export default function App() {
         }
         case "algorithm_changed": {
           wsAlgoSeqRef.current += 1;
+          clearAlgoSwitchTimer();
           const { algorithm: nextAlgo, ready, message } = msg.payload;
           setAlgorithm(nextAlgo);
           setAlgorithmReady(ready);
@@ -388,7 +472,7 @@ export default function App() {
           break;
       }
     },
-    [appendLog, refreshMissions, syncActiveMissionData]
+    [appendLog, clearAlgoSwitchTimer, refreshMissions, syncActiveMissionData]
   );
 
   const wsState = useControlWebSocket({
@@ -496,11 +580,21 @@ export default function App() {
   // 2차: 탐지 알고리즘 동적 전환 (POST /api/vision/algorithm)
   const handleChangeAlgorithm = async (nextAlgo: VisionAlgorithm) => {
     setErrorBanner(null);
+    clearAlgoSwitchTimer();
     setIsSwitchingAlgorithm(true);
     try {
       await setVisionAlgorithm(nextAlgo);
       appendLog("info", `탐지 알고리즘 전환 요청 전송: ${nextAlgo.toUpperCase()}...`);
+      algoSwitchTimerRef.current = window.setTimeout(() => {
+        algoSwitchTimerRef.current = null;
+        setIsSwitchingAlgorithm(false);
+        setAlgorithmReady(false);
+        const msg = `탐지 알고리즘(${nextAlgo.toUpperCase()}) 전환 응답이 시간 내에 도착하지 않았습니다. 다시 시도할 수 있습니다.`;
+        setErrorBanner(msg);
+        appendLog("warn", msg);
+      }, ALGO_SWITCH_TIMEOUT_MS);
     } catch (err) {
+      clearAlgoSwitchTimer();
       setIsSwitchingAlgorithm(false);
       const msg = err instanceof ApiError ? err.detail : "탐지 알고리즘 전환 요청에 실패했습니다.";
       setErrorBanner(msg);
