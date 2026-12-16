@@ -38,6 +38,7 @@ def client(tmp_path: Path):
     app = create_app(
         db_path=db_path,
         snapshots_dir=snapshots_dir,
+        maps_dir=tmp_path / "maps",
         heartbeat_timeout_sec=10.0,
         heartbeat_check_interval_sec=0.5,
     )

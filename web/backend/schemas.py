@@ -138,3 +138,9 @@ class VisionAlgorithmPendingResponse(BaseModel):
 
 class VisitedPointsResponse(BaseModel):
     points: list[Point2D]
+
+
+class DatabaseResetResponse(BaseModel):
+    deleted_missions: int
+    deleted_embers: int
+    deleted_snapshots: int

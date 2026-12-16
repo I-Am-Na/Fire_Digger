@@ -111,6 +111,12 @@ export interface VisitedPointsResponse {
   points: Point2D[];
 }
 
+export interface DatabaseResetResponse {
+  deleted_missions: number;
+  deleted_embers: number;
+  deleted_snapshots: number;
+}
+
 export interface VisionAlgorithmPendingResponse {
   algorithm: VisionAlgorithm;
   status: "PENDING";
@@ -148,4 +154,5 @@ export type ClientWsMessage =
       payload: { algorithm: VisionAlgorithm; ready: boolean; message: string };
     }
   | { type: "map_updated"; timestamp: string; payload: MapMeta }
-  | { type: "visited_cleared"; timestamp: string; payload: { cleared: boolean } };
+  | { type: "visited_cleared"; timestamp: string; payload: { cleared: boolean } }
+  | { type: "db_reset"; timestamp: string; payload: DatabaseResetResponse };

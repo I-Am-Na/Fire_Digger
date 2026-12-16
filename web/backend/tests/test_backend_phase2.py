@@ -497,3 +497,70 @@ def test_promotion_cache_buster_rollback_and_late_suspect_dedup(tmp_path: Path):
 
             listed = client.get(f"/api/missions/{mission_id}/embers").json()["embers"]
             assert len(listed) == 1
+
+
+def test_reset_missions_database_guards_and_cleanup(tmp_path: Path):
+    """DELETE /api/missions가 RUNNING 중 409 차단하고, IDLE 시 DB·스냅샷·시퀀스를 초기화하는지 검증."""
+    with _make_client(tmp_path) as client:
+        with client.websocket_connect("/ws/client") as cli_ws, client.websocket_connect("/ws/ros") as ros_ws:
+            assert cli_ws.receive_json()["payload"]["ros_connected"] is True
+            m_res = client.post("/api/missions", json={"waypoints": [{"x": 1.0, "y": 2.0, "yaw": None}]})
+            mission_id = m_res.json()["id"]
+            _ = ros_ws.receive_json()
+
+            e_res = client.post(
+                "/api/embers",
+                data={"mission_id": mission_id, "x": 1.0, "y": 2.0, "z": 0.1, "max_temp_c": 260.0},
+                files={
+                    "rgb_file": ("r.jpg", b"RGB_DATA", "image/jpeg"),
+                    "thermal_file": ("t.jpg", b"TH_DATA", "image/jpeg"),
+                },
+            )
+            assert e_res.status_code == 201
+            assert cli_ws.receive_json()["type"] == "ember_confirmed"
+
+            # RUNNING 중에는 409 Conflict로 차단
+            blocked = client.delete("/api/missions")
+            assert blocked.status_code == 409
+
+            # 미션 종료 후 DELETE /api/missions → DB·스냅샷 초기화 + WS db_reset
+            ros_ws.send_json(
+                {
+                    "type": "mission_state",
+                    "timestamp": "2026-12-16T06:00:00.000Z",
+                    "payload": {
+                        "mission_id": mission_id,
+                        "state": "IDLE",
+                        "reason": "COMPLETED",
+                        "current_waypoint_index": 1,
+                        "total_waypoints": 1,
+                    },
+                }
+            )
+            assert cli_ws.receive_json()["type"] == "mission_state"
+
+            reset_res = client.delete("/api/missions")
+            assert reset_res.status_code == 200
+            assert reset_res.json() == {
+                "deleted_missions": 1,
+                "deleted_embers": 1,
+                "deleted_snapshots": 2,
+            }
+            ws_evt = cli_ws.receive_json()
+            assert ws_evt["type"] == "db_reset"
+            assert ws_evt["payload"]["deleted_missions"] == 1
+            assert client.get("/api/missions").json()["missions"] == []
+            assert list(client.app.state.snapshots_dir.glob("*.jpg")) == []
+
+            # 시퀀스 초기화 확인: 새 미션의 첫 열원 ID가 1부터 다시 시작
+            m2 = client.post("/api/missions", json={"waypoints": [{"x": 2.0, "y": 2.0, "yaw": None}]}).json()
+            _ = ros_ws.receive_json()
+            e2 = client.post(
+                "/api/embers",
+                data={"mission_id": m2["id"], "x": 2.0, "y": 2.0, "z": 0.1, "max_temp_c": 270.0},
+                files={
+                    "rgb_file": ("r2.jpg", b"RGB2", "image/jpeg"),
+                    "thermal_file": ("t2.jpg", b"TH2", "image/jpeg"),
+                },
+            ).json()
+            assert e2["id"] == 1
