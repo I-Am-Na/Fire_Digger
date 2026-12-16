@@ -2,6 +2,7 @@
 역할: ExcavateEmber Action 요청을 받아 ExcavationFSM을 20Hz로 구동하며,
       /cmd_vel(후진 견인)과 /excavate/arm_command(팔 접지·고정·복귀·토양제거)를 발행한다.
 연동: ember_interfaces/action/ExcavateEmber, /odom, /spot/back/depth, /cmd_vel, /excavate/arm_{command,status}.
+시간: FSM dt·경과시간은 sim time(/clock) 기준. /clock 이 실제 시간 clock_stall_sec 동안 멈추면 RETRACT 후 TIMEOUT 실패.
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ from std_msgs.msg import String
 from ember_interfaces.action import ExcavateEmber
 
 from .excavation_core import ExcavationConfig, ExcavationFSM, RobotSnapshot, quat_to_rpy
+from .sim_clock import ClockStallMonitor, sim_step_dt
 
 
 class ExcavateEmberServerNode(Node):
@@ -45,8 +47,8 @@ class ExcavateEmberServerNode(Node):
             default_drag_distance_m=float(dp("default_drag_distance_m", 0.50).value),
             default_timeout_sec=float(dp("default_timeout_sec", 15.0).value),
             drag_speed_mps=float(dp("drag_speed_mps", 0.15).value),
-            reach_min_m=float(dp("reach_min_m", 0.65).value),
-            reach_max_m=float(dp("reach_max_m", 0.95).value),
+            reach_min_m=float(dp("reach_min_m", 0.52).value),
+            reach_max_m=float(dp("reach_max_m", 0.77).value),
             lateral_max_m=float(dp("lateral_max_m", 0.35).value),
             back_clear_margin_m=float(dp("back_clear_margin_m", 0.30).value),
             back_stop_dist_m=float(dp("back_stop_dist_m", 0.35).value),
@@ -60,6 +62,8 @@ class ExcavateEmberServerNode(Node):
             heading_hold_kp=float(dp("heading_hold_kp", 0.8).value),
             heading_hold_max_wz=float(dp("heading_hold_max_wz", 0.30).value),
         )
+        # 실제 시간으로 이 시간 동안 /clock 이 늘지 않으면 시뮬레이터 정지로 보고 굴착 중단 (0 이하면 감지 끔)
+        self._clock_stall_sec = float(dp("clock_stall_sec", 3.0).value)
 
         # 최신 센서 상태
         self._has_odom = False
@@ -124,6 +128,10 @@ class ExcavateEmberServerNode(Node):
         try:
             data = json.loads(msg.data)
         except json.JSONDecodeError:
+            self.get_logger().warn(
+                f"[excavate_ember_server] Invalid /excavate/arm_status JSON: {msg.data[:120]}",
+                throttle_duration_sec=5.0,
+            )
             return
         with self._lock:
             self._arm_state = str(data.get("state", self._arm_state))
@@ -164,6 +172,10 @@ class ExcavateEmberServerNode(Node):
             self._active_goal = True
         return GoalResponse.ACCEPT
 
+    def _sim_now(self) -> float:
+        """노드 시계(use_sim_time=true 이면 /clock) 현재 시각 [s]."""
+        return self.get_clock().now().nanoseconds * 1e-9
+
     def _cancel_cb(self, _goal_handle) -> CancelResponse:
         self.get_logger().info("[excavate_ember_server] Cancel requested")
         return CancelResponse.ACCEPT
@@ -171,7 +183,7 @@ class ExcavateEmberServerNode(Node):
     def _execute_cb(self, goal_handle) -> ExcavateEmber.Result:
         goal = goal_handle.request
         fsm = ExcavationFSM(self.cfg)
-        t_start = time.monotonic()
+        t_start = self._sim_now()
         result = ExcavateEmber.Result()
 
         try:
@@ -180,6 +192,12 @@ class ExcavateEmberServerNode(Node):
                 self.get_logger().warn("[excavate_ember_server] /spot/back/depth not received; proceeding (allow_missing_back_depth=true)")
 
             target_xyz = (float(goal.target_point.x), float(goal.target_point.y), float(goal.target_point.z))
+            self.get_logger().info(
+                f"[excavate_ember_server] Goal accepted: mission={goal.mission_id} "
+                f"target=({target_xyz[0]:.2f}, {target_xyz[1]:.2f}, {target_xyz[2]:.2f}) "
+                f"robot=({snap.x:.2f}, {snap.y:.2f}) depth={float(goal.dig_depth_m):.2f}m "
+                f"drag={float(goal.drag_distance_m):.2f}m"
+            )
             early = fsm.start(
                 target_map_xyz=target_xyz,
                 dig_depth_m=float(goal.dig_depth_m),
@@ -193,14 +211,38 @@ class ExcavateEmberServerNode(Node):
                 result.success = False
                 result.error_code = early.error_code
                 result.message = early.message
-                result.elapsed_sec = float(time.monotonic() - t_start)
+                result.elapsed_sec = float(self._sim_now() - t_start)
                 result.dragged_distance_m = 0.0
+                self.get_logger().warn(
+                    f"[excavate_ember_server] Early abort: code={early.error_code} msg={early.message}"
+                )
                 return result
 
-            dt = 0.05  # 20 Hz
+            period = 0.05  # 20 Hz (루프 주기는 실제 시간, FSM 시간은 sim time)
             last_arm_cmd = None
+            prev_sim = t_start
+            stall = ClockStallMonitor(self._clock_stall_sec)
+            stall.reset(t_start)
             while rclpy.ok():
                 loop_t0 = time.monotonic()
+                now_sim = self._sim_now()
+                if stall.update(now_sim):
+                    # 시뮬레이터 일시정지·종료: 더 진행할 수 없으므로 정지 + 팔 복귀 명령 후 실패
+                    self._publish_cmd_vel(0.0)
+                    if last_arm_cmd is not None and last_arm_cmd != "RETRACT":
+                        self._publish_arm_cmd({"cmd": "RETRACT"})
+                    msg = (f"SIM_CLOCK_STALLED: /clock not advancing for "
+                           f"{stall.stalled_for_sec():.1f}s (phase={fsm.phase})")
+                    self.get_logger().error(f"[excavate_ember_server] {msg}")
+                    goal_handle.abort()
+                    result.success = False
+                    result.error_code = "TIMEOUT"
+                    result.message = msg
+                    result.elapsed_sec = float(now_sim - t_start)
+                    result.dragged_distance_m = float(fsm.dragged_distance_m)
+                    return result
+                dt = sim_step_dt(prev_sim, now_sim)
+                prev_sim = now_sim
                 snap = self._snapshot()
                 out = fsm.step(dt, snap, cancel_requested=goal_handle.is_cancel_requested)
 
@@ -214,12 +256,18 @@ class ExcavateEmberServerNode(Node):
                         "target_base_xyz": list(fsm.target_base_xyz),
                         "dig_depth_m": fsm.dig_depth_m,
                     })
+                    self.get_logger().info(
+                        f"[excavate_ember_server] Phase POSITIONING -> arm POSITION "
+                        f"target_base={[round(v, 3) for v in fsm.target_base_xyz]} depth={fsm.dig_depth_m:.2f}m"
+                    )
                     last_arm_cmd = "POSITION"
                 elif out.arm_cmd == "HOLD" and last_arm_cmd != "HOLD":
                     self._publish_arm_cmd({"cmd": "HOLD"})
+                    self.get_logger().info("[excavate_ember_server] Phase DIGGING -> arm HOLD (dragging backward)")
                     last_arm_cmd = "HOLD"
                 elif out.arm_cmd == "RETRACT" and last_arm_cmd != "RETRACT":
                     self._publish_arm_cmd({"cmd": "RETRACT"})
+                    self.get_logger().info("[excavate_ember_server] Phase RETRACTING -> arm RETRACT")
                     last_arm_cmd = "RETRACT"
 
                 if out.trigger_expose:
@@ -228,6 +276,9 @@ class ExcavateEmberServerNode(Node):
                         "target_map_xyz": list(target_xyz),
                         "dig_depth_m": fsm.dig_depth_m,
                     })
+                    self.get_logger().info(
+                        f"[excavate_ember_server] Triggered EXPOSE at ({target_xyz[0]:.2f}, {target_xyz[1]:.2f}, {target_xyz[2]:.2f})"
+                    )
 
                 # Feedback 발행
                 fb = ExcavateEmber.Feedback()
@@ -240,8 +291,14 @@ class ExcavateEmberServerNode(Node):
                     result.success = bool(out.success)
                     result.error_code = str(out.error_code)
                     result.message = str(out.message)
-                    result.elapsed_sec = float(time.monotonic() - t_start)
+                    result.elapsed_sec = float(self._sim_now() - t_start)
                     result.dragged_distance_m = float(out.dragged_distance_m)
+                    log_fn = self.get_logger().info if out.success else self.get_logger().warn
+                    log_fn(
+                        f"[excavate_ember_server] Finished: success={result.success} "
+                        f"code={result.error_code or 'NONE'} dragged={result.dragged_distance_m:.2f}m "
+                        f"elapsed={result.elapsed_sec:.2f}s msg={result.message}"
+                    )
                     if out.error_code == "CANCELED":
                         goal_handle.canceled()
                     elif out.success:
@@ -250,7 +307,7 @@ class ExcavateEmberServerNode(Node):
                         goal_handle.abort()
                     return result
 
-                sleep_s = dt - (time.monotonic() - loop_t0)
+                sleep_s = period - (time.monotonic() - loop_t0)
                 if sleep_s > 0.0:
                     time.sleep(sleep_s)
 
@@ -260,7 +317,7 @@ class ExcavateEmberServerNode(Node):
             result.success = False
             result.error_code = "CANCELED"
             result.message = "Node shutdown during excavation"
-            result.elapsed_sec = float(time.monotonic() - t_start)
+            result.elapsed_sec = float(self._sim_now() - t_start)
             result.dragged_distance_m = float(fsm.dragged_distance_m)
             return result
         finally:

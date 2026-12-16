@@ -150,7 +150,7 @@ ros2 launch ember_vision vision.launch.py snapshot_http:=true snapshot_url_base:
 | 출력 | `/hotspot/suspects` | String(JSON), 2 Hz | 누적 의심 지점 (id, state, map 좌표, 최대 dT) |
 | 출력 | `/hotspot/suspect_poses` | PoseArray | 같은 내용 |
 | 출력 | `/hotspot/markers`, `/inspection/markers` | MarkerArray | 노랑 의심 / 주황 확인 중 / 빨강 잔불 / 초록 해제 |
-| 출력 | `/hotspot/debug_image`, `/inspection/compare_image` | Image bgr8 | web_video_server 로 보기. 오른쪽 위 온도 띠 포함. YOLO 모드의 debug_image 는 RGB 사진에 열을 색으로 칠하고 연기 박스(하늘색)와 열원 박스를 함께 표시 |
+| 출력 | `/hotspot/debug_image`, `/inspection/compare_image` | Image bgr8 | web_video_server 로 보기. 오른쪽 위 온도 띠 포함. YOLO 모드의 debug_image 는 RGB 사진에 열을 색으로 칠하고 연기 박스(하늘색)와 열원 박스를 함께 표시. 연기 모델은 기둥 아래쪽(학습 라벨 약 0.5 m)만 잡으므로 화면의 연기 박스만 위로 이어진 연기 기둥 꼭대기까지 늘려 그린다 (`image_utils.smoke_plume_box`, `/hotspot/detections` 의 bbox·위치 계산은 모델 박스 그대로) |
 | 출력 | `/inspection/result` | String(JSON) | `status: inspecting` / `status: error` 또는 `verdict: confirmed / cleared / inconclusive` + 근거 |
 | 입력 | `/inspection/command` | String | `"before 3"`, `"after 3"` |
 | 입력 | `/inspection/target_id` + 서비스 `/inspection_node/capture_before`, `/capture_after` | Int32 / Trigger | 서비스 방식 |
@@ -187,6 +187,7 @@ ros2 launch ember_vision vision.launch.py snapshot_http:=true snapshot_url_base:
 - `color_mode` (`spec`): `/camera/thermal_fake` 색을 INTERFACE_SPEC 2.2 강도표에 맞춤. `linear` 는 `color_min_c`~`color_max_c` 선형.
 - `label_min_dt_k` (3.0): 열화상 영상에서 주변보다 이만큼 뜨거운 곳에 온도를 글자로 표시.
 - `max_frame_age_s` (2.0), `allow_frame_max` (false): 굴착 전후 측정을 거부하는 조건 (INTERFACE_SPEC §4).
+- `confirmed_merge_radius_m` (0.8, `vision_spec_adapter_node`): 이미 보고한 `confirmed` 의 이 수평 거리 안에서 나온 `suspect` 는 `/ember/detected` 로 보내지 않음. 백엔드가 같은 반경에서 그런 `suspect` 를 확정 열원에 흡수하기 때문(웹·브리지 #33). 0 이면 끔.
 
 ### 열 확산 (`thermal_sim_node` 의 `heat_spread.*`, 기본 꺼짐)
 

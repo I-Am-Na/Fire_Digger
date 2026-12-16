@@ -431,14 +431,24 @@ class DepthAvoidNavNode(Node):
         log = self.get_logger().info if outcome == 'succeeded' else self.get_logger().warn
         log(f'follow_waypoints {outcome}' + (f': {msg}' if msg else ''))
 
+    def _cancel_waypoint_run(self) -> None:
+        """/follow_waypoints 취소: 즉시 정지 명령 1회 발행 후 canceled 로 종료.
+
+        planner.clear_goal() 이 상태를 IDLE 로 바꿔 다음 틱에 '상태 전이 정지'가 나가지 않으므로 여기서 직접 정지시킨다.
+        """
+        self.planner.clear_goal('canceled')
+        self.limiter.reset()
+        self.cmd_pub.publish(Twist())
+        self._finish_run('canceled')
+        self._publish_state(IDLE)
+
     def _advance_waypoints(self) -> None:
         """제어 루프마다 호출: 취소 확인, ARRIVED/FAILED 시 다음 웨이포인트로 진행."""
         run = self._run
         if run is None:
             return
         if run.goal_handle.is_cancel_requested:
-            self.planner.clear_goal('canceled')
-            self._finish_run('canceled')
+            self._cancel_waypoint_run()
             return
         state = self.planner.state
         if state == FAILED:
@@ -607,6 +617,9 @@ class DepthAvoidNavNode(Node):
                 self._finish_pose_run('canceled', 'canceled by client')
                 self._publish_state(IDLE)
                 return
+            if self._run is not None and self._run.goal_handle.is_cancel_requested:
+                self._cancel_waypoint_run()
+                return
 
             stale = self._stale_sensors(now)
             if stale:
@@ -620,8 +633,12 @@ class DepthAvoidNavNode(Node):
                         self.get_logger().warn(f'sensor timeout: {", ".join(stale)} → stop')
                 self._sensor_ok = False
                 self.limiter.reset()
-                self.cmd_pub.publish(Twist())
-                active = self.planner.state in ACTIVE_STATES or self._pose_run is not None
+                active = (self.planner.state in ACTIVE_STATES or self._pose_run is not None
+                          or self._run is not None)
+                # 실행 중 Goal 이 있을 때만 안전 정지 발행. 대기(IDLE) 중에는 발행하지 않는다:
+                # 굴착 서버가 /cmd_vel 을 쥐고 후진 견인 중일 수 있음 (INTERFACE_SPEC 1.2 단일 발행자 규약)
+                if active:
+                    self.cmd_pub.publish(Twist())
                 self._publish_state(SENSOR_TIMEOUT_STATE if active else self.planner.state)
                 return
             if not self._sensor_ok:

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import builtins
+from datetime import datetime
 import importlib
 import json
 import math
@@ -15,6 +16,15 @@ import os
 import sys
 import time
 from pathlib import Path
+
+_builtin_print = builtins.print
+
+
+def print(*args, **kwargs):  # noqa: A001
+    """PC B/C ROS 로그와 시간축 대조를 위해 모듈 내 모든 출력에 타임스탬프를 붙인다."""
+    ts = datetime.now().strftime("%H:%M:%S.%f")[:-3]
+    kwargs.setdefault("flush", True)
+    _builtin_print(f"[{ts}]", *args, **kwargs)
 
 import numpy as np
 import omni.kit.app
@@ -748,7 +758,8 @@ class SpotArmExcavateBridge:
         self._command_received = True
         try:
             data = json.loads(msg.data)
-        except json.JSONDecodeError:
+        except json.JSONDecodeError as exc:
+            print(f"[arm_bridge] 잘못된 /excavate/arm_command JSON 무시 ({exc}): {str(msg.data)[:120]}")
             return
         cmd = str(data.get("cmd", "")).upper()
         if cmd == "POSITION":

@@ -15,9 +15,19 @@ Phase 5, 굴착 브리지, 기본 주행 순으로 활성 Spot을 찾아 /odom·
 
 
 import builtins
+from datetime import datetime
 import os
 import math
 import time
+
+_builtin_print = builtins.print
+
+
+def print(*args, **kwargs):  # noqa: A001
+    """PC B/C ROS 로그와 시간축 대조를 위해 모듈 내 모든 출력에 타임스탬프를 붙인다."""
+    ts = datetime.now().strftime("%H:%M:%S.%f")[:-3]
+    kwargs.setdefault("flush", True)
+    _builtin_print(f"[{ts}]", *args, **kwargs)
 
 import omni.graph.core as og
 import omni.kit.app

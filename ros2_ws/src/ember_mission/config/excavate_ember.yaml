@@ -7,8 +7,9 @@ excavate_ember_server:
     default_drag_distance_m: 0.50
     default_timeout_sec: 15.0
     drag_speed_mps: 0.15           # 후진 속도 크기 (발행 시 음수)
-    reach_min_m: 0.65
-    reach_max_m: 0.95
+    # 리치 = 접근 인정 범위: standoff 0.65 ± fine_pos_tolerance 0.18, V2-low 낙엽 더미 정착 거리(0.81~0.83 m) 포함
+    reach_min_m: 0.52
+    reach_max_m: 0.90
     lateral_max_m: 0.35
     back_clear_margin_m: 0.30
     back_stop_dist_m: 0.35
@@ -21,3 +22,4 @@ excavate_ember_server:
     allow_missing_back_depth: true # 평지 단독 테스트 시 /spot/back/depth 미수신 허용 (통합 시 false 권장)
     heading_hold_kp: 0.8           # 후진 견인 중 마찰 편향 억제용 yaw 유지 게인
     heading_hold_max_wz: 0.30      # 후진 중 최대 보정 각속도 (rad/s)
+    clock_stall_sec: 3.0           # FSM 시간은 sim time 기준. 실제 시간으로 이만큼 /clock 정지 시 RETRACT 후 TIMEOUT 실패 (0 이하면 끔)

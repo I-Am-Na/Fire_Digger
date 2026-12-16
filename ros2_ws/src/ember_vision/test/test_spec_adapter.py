@@ -293,7 +293,7 @@ def test_capture_verify_rejects_stale_frame_and_frame_max():
         measurement_method='projected',
     )
     assert (ok_stale, ver_stale, pay_stale) == (False, False, None)
-    assert 'Stale' in msg_stale
+    assert msg_stale.startswith('SAME_FRAME: ')
 
     # 새 프레임(105.0) 도착 시 정상 확정 허용
     ok_new, ver_new, _, pay_new = core.handle_capture_verify(
@@ -352,3 +352,49 @@ def test_buried_suspect_reported_again_as_confirmed_after_excavation():
     assert core.collect_new_suspects({'suspects': [_thermal_item(1, 2.0, 80.0, 60.0)]}) == []
     hot = core.collect_new_suspects({'suspects': [_thermal_item(1, 2.0, 300.0, 280.0)]})
     assert hot[0]['stage'] == 'confirmed'
+
+
+def _patrol(**kw):
+    core = SpecAdapterCore(**kw)
+    core.on_mission_state({'mission_id': 'm_1', 'state': 'PATROL'})
+    return core
+
+
+def _report(core, item):
+    fresh = core.collect_new_suspects({'suspects': [item]})
+    for f in fresh:
+        core.mark_reported(f)
+    return [(f['id'], f['stage']) for f in fresh]
+
+
+def test_suspect_next_to_a_reported_confirmed_is_not_reported():
+    """백엔드(#33)는 confirmed 0.8 m 안에 온 suspect 를 그 열원에 흡수해 기록·방송하지 않는다.
+    보내면 미션은 이미 확정된 자리 옆을 다시 파러 가므로 같은 기준으로 보내지 않는다."""
+    core = _patrol()
+    assert _report(core, _thermal_item(1, 2.0, 290.0, 270.0)) == [(1, 'confirmed')]
+    near = _thermal_item(2, 2.7, 75.0, 55.0)
+    assert _report(core, near) == []
+    assert core.is_duplicate({**near, 'x': 2.7, 'y': 0.0, 'z': 0.0, 'stage': 'suspect'})
+    assert _report(core, _thermal_item(3, 2.9, 75.0, 55.0)) == [(3, 'suspect')]
+
+
+def test_confirmed_next_to_a_reported_suspect_is_still_reported():
+    """반대로 suspect 옆의 confirmed 는 보내야 백엔드가 그 suspect 를 승격한다."""
+    core = _patrol()
+    assert _report(core, _thermal_item(1, 2.0, 75.0, 55.0)) == [(1, 'suspect')]
+    assert _report(core, _thermal_item(2, 2.6, 290.0, 270.0)) == [(2, 'confirmed')]
+
+
+def test_duplicates_use_horizontal_distance_like_the_db():
+    """DB 는 x, y 만으로 같은 지점을 찾는다. 높이만 다른 지점은 같은 지점이다."""
+    core = _patrol()
+    _report(core, _thermal_item(1, 2.0, 75.0, 55.0))
+    item = _thermal_item(2, 2.3, 75.0, 55.0)
+    item['position'][2] = 0.45                       # 3D 0.54 m, 수평 0.3 m
+    assert _report(core, item) == []
+
+
+def test_confirmed_absorb_radius_can_be_turned_off():
+    core = _patrol(confirmed_merge_radius_m=0.0)
+    _report(core, _thermal_item(1, 2.0, 290.0, 270.0))
+    assert _report(core, _thermal_item(2, 2.7, 75.0, 55.0)) == [(2, 'suspect')]
