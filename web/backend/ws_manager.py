@@ -162,7 +162,10 @@ class ConnectionManager:
                 pass
 
         if not was_connected:
+            logger.info("ROS bridge (/ws/ros) connected")
             await self.broadcast_clients("ros_status", {"ros_connected": True})
+        else:
+            logger.info("ROS bridge (/ws/ros) connection replaced")
 
     async def disconnect_ros(self, websocket: WebSocket) -> None:
         """현재 활성 /ws/ros 소켓 연결 해제 시 상태를 false로 전환하고 브로드캐스트한다."""
@@ -173,15 +176,19 @@ class ConnectionManager:
         self.ros_connected = False
         if was_connected:
             await self.broadcast_clients("ros_status", {"ros_connected": False})
+            logger.warning("ROS bridge (/ws/ros) disconnected")
 
     async def connect_client(self, websocket: WebSocket) -> None:
         """/ws/client 프론트엔드 소켓을 등록한다."""
         await websocket.accept()
         self._clients.add(websocket)
+        logger.info("Client (/ws/client) connected (total=%d)", len(self._clients))
 
     def disconnect_client(self, websocket: WebSocket) -> None:
         """/ws/client 프론트엔드 소켓을 목록에서 제거한다."""
-        self._clients.discard(websocket)
+        if websocket in self._clients:
+            self._clients.discard(websocket)
+            logger.info("Client (/ws/client) disconnected (total=%d)", len(self._clients))
 
     async def send_to_ros(self, event_type: str, payload: dict[str, Any]) -> bool:
         """Backend → PC B (/ws/ros)로 표준 Envelope 이벤트를 전송한다."""
@@ -222,6 +229,11 @@ class ConnectionManager:
         results = await asyncio.gather(*(_send_one(c) for c in clients))
         dead_clients = [dead for dead in results if dead is not None]
         if dead_clients:
+            logger.warning(
+                "Closing %d unresponsive /ws/client connection(s) during '%s' broadcast",
+                len(dead_clients),
+                event_type,
+            )
             for dead in dead_clients:
                 self._clients.discard(dead)
 
@@ -295,6 +307,7 @@ class ConnectionManager:
                         ended_at=utc_now_iso(),
                         db_path=self.db_path,
                     )
+                    logger.info("Mission ended: id=%s status=%s", target_mission_id, reason)
                 self.active_mission_id = None
                 self.active_waypoints = []
                 self.current_waypoint_index = 0

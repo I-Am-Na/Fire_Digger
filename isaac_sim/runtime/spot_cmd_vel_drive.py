@@ -5,9 +5,19 @@
 순서: launch_isaac.sh 로 띄운 Isaac 에서 spot_goto.py → (setup_sensor_graph.py · spot_avoid_sensors.py) → 이 스크립트 → Play. 끄기: builtins._fire_digger_cmd_vel_drive.cleanup()
 """
 import builtins
+from datetime import datetime
 import math
 import time
 import types
+
+_builtin_print = builtins.print
+
+
+def print(*args, **kwargs):  # noqa: A001
+    """PC B/C ROS 로그와 시간축 대조를 위해 모듈 내 모든 출력에 타임스탬프를 붙인다."""
+    ts = datetime.now().strftime("%H:%M:%S.%f")[:-3]
+    kwargs.setdefault("flush", True)
+    _builtin_print(f"[{ts}]", *args, **kwargs)
 
 import carb
 import numpy as np

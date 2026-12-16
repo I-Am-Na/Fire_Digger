@@ -37,7 +37,8 @@ export function useControlWebSocket({
 
       try {
         ws = new WebSocket(WS_CLIENT_URL);
-      } catch {
+      } catch (err) {
+        console.warn("[ws/client] WebSocket 생성 실패, 2초 후 재시도:", err);
         setWsState("disconnected");
         reconnectTimer = window.setTimeout(connect, 2000);
         return;
@@ -58,17 +59,21 @@ export function useControlWebSocket({
           if (parsed && typeof parsed.type === "string") {
             onMessageRef.current(parsed);
           }
-        } catch {
-          // 잘못된 JSON 프레임은 무시
+        } catch (err) {
+          console.warn("[ws/client] 잘못된 JSON 프레임 무시:", err, event.data);
         }
       };
 
-      ws.onerror = () => {
+      ws.onerror = (event) => {
+        console.warn("[ws/client] WebSocket 오류 발생:", event);
         ws?.close();
       };
 
-      ws.onclose = () => {
+      ws.onclose = (event) => {
         if (!active) return;
+        console.warn(
+          `[ws/client] 연결 종료 (code=${event.code}, reason=${event.reason || "none"}) — 2초 후 재연결`
+        );
         setWsState("disconnected");
         reconnectTimer = window.setTimeout(connect, 2000);
       };
