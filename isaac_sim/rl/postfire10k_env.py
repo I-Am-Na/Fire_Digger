@@ -1,6 +1,6 @@
 """NVIDIA ROUGH_TERRAINS_CFG 6종에서 장착 Spot의 야간 보행 조건을 설정한다.
 vision_rough의 보상 13항, 하중과 235개 관측을 유지하고 명령별 진행을 측정한다.
-환경별 최근 판정과 지형 레벨은 postfire10k_worker가 모델과 함께 저장한다.
+공통 스폰과 승급 이력 저장을 제공하며 V3는 배치·명령·승급 조건을 별도로 지정한다.
 """
 import math
 
@@ -57,11 +57,11 @@ def start_pose(columns, draw):
     return offset, heading, routes
 
 
-def commands(routes, sign):
+def commands(routes, sign, sequences=ROUTES):
     values = dict(hold=(0, 0, 0), go=(.4, 0, 0), slow=(.15, 0, 0), back=(-.3, 0, 0),
                   drag=(-.15, 0, 0), left=(.35, 0, .4), right=(.35, 0, -.4),
                   spin=(0, 0, .4), reverse_spin=(0, 0, -.4), side=(0, .15, 0))
-    bank = sign.new_tensor([[values[k] for k in row] for row in ROUTES])
+    bank = sign.new_tensor([[values[k] for k in row] for row in sequences])
     plan = bank[routes]
     plan[:, :, 1:] *= sign[:, None, None]
     return plan
@@ -81,23 +81,34 @@ def verdict(total, failed, levels):
     return (good & ~bad).long() - bad.long()
 
 
-def promote(history, levels, outcome):
+def promote(history, levels, outcome, wins=4, losses=3):
     updated = torch.cat((history[:, 1:], outcome[:, None]), dim=1)
     full = (updated != 2).all(dim=1)
-    delta = ((updated == 1).sum(1) >= 4).long() - ((updated == -1).sum(1) >= 3).long()
+    delta = ((updated == 1).sum(1) >= wins).long() - ((updated == -1).sum(1) >= losses).long()
     delta *= full
     return (levels + delta).clamp(0, 9), updated.masked_fill(delta[:, None] != 0, 2)
 
 
 class Progress:
+    layout = staticmethod(layout)
+    window = 5
+    promote = staticmethod(promote)
+
+    def plan(self, ids, draw):
+        offset, heading, routes = start_pose(self.columns[ids], draw)
+        self.routes[ids] = commands(routes, torch.where(draw[3] > .5, 1., -1.))
+        return offset, heading
+
     def __init__(self, n, device):
-        self.columns, self.field = layout(n, device)
+        self.columns, self.field = self.layout(n, device)
+        self.adaptive = ~self.field
         self.levels = torch.zeros_like(self.columns)
-        self.history = self.columns.new_full((n, 5), 2)
+        self.history = self.columns.new_full((n, self.window), 2)
         self.moves = self.columns.new_zeros(2)
         self.total = torch.zeros(n, 9, device=device)
         self.routes = torch.zeros(n, 6, 3, device=device)
         self.frames = torch.zeros(n, dtype=torch.long, device=device)
+        self.position = self.total.new_zeros(n, 2)
         self.feet = self.total.new_tensor(FEET)
         x, y, _ = self.feet.unbind(1)
         self.fit = torch.linalg.pinv(torch.stack((y, -x, torch.ones_like(x)), dim=1)).T
@@ -118,17 +129,20 @@ class Progress:
     def sample_levels(self, n):
         return torch.randint(10, (n,), device=self.levels.device)
 
+    def judge(self, ids, failed, levels, active):
+        return verdict(self.total[ids], failed, levels)
+
     def end(self, ids, failed, completed):
         active = (self.frames[ids] > 0) & (failed | completed)
         levels = self.levels[ids]
-        outcome = verdict(self.total[ids], failed, levels)
+        outcome = self.judge(ids, failed, levels, active)
         self.counts[ids] += torch.stack((active, active & ~failed, active & (outcome > 0)), dim=1).long()
-        use = active & ~self.field[ids]
-        new, hist = promote(self.history[ids], levels, outcome)
+        use = active & self.adaptive[ids]
+        new, hist = self.promote(self.history[ids], levels, outcome)
         self.moves += torch.stack(((use & (new > levels)).sum(), (use & (new < levels)).sum()))
         self.levels[ids] = torch.where(use, new, levels)
         self.history[ids] = torch.where(use[:, None], hist, self.history[ids])
-        # 지형별 레벨이 뜻하는 물리량이 다르므로 탐색군은 0~9행을 균등 추첨한다.
+        # 탐색군은 승급 이력과 별도로 현재 허용된 난이도에서 추첨한다.
         draw = self.sample_levels(len(ids))
         self.levels[ids] = torch.where(self.field[ids] & active, draw, self.levels[ids])
         self.total[ids] = 0.
@@ -136,10 +150,14 @@ class Progress:
 
 
 def curriculum(env, env_ids):
+    return update_terrain(env, env_ids, Progress)
+
+
+def update_terrain(env, env_ids, progress_type):
     terrain = env.scene.terrain
     first = not hasattr(env, "pf")
     if first:
-        env.pf = Progress(env.num_envs, env.device)
+        env.pf = progress_type(env.num_envs, env.device)
         if not torch.equal(terrain.terrain_types, env.pf.columns):
             raise ValueError("NVIDIA 지형 열 배정 확인 필요")
         env.pf.levels.copy_(terrain.terrain_levels)
@@ -161,9 +179,9 @@ def spawn(env, env_ids):
     n = len(ids)
     center = env.scene.env_origins[ids, :2]
     draw = torch.rand(4, n, device=env.device)
-    offset, heading, routes = start_pose(p.columns[ids], draw)
-    p.routes[ids] = commands(routes, torch.where(draw[3] > .5, 1., -1.))
+    offset, heading = p.plan(ids, draw)
     xy = center + offset + .12 * (torch.rand_like(center)-.5)
+    p.position[ids] = xy
     roll, pitch = torch.zeros_like(heading), torch.zeros_like(heading)
     for i in range(4):
         q = quat_from_euler_xyz(roll, pitch, heading)
@@ -217,7 +235,7 @@ def configure(args):
 
     class SequenceCommand(mdp.UniformVelocityCommand):
         def _resample_command(self, env_ids):
-            self.vel_command_b[env_ids] = 0.
+            self.vel_command_b[env_ids] = self._env.pf.routes[env_ids, 0]
 
         def _update_command(self):
             p = self._env.pf
@@ -241,5 +259,5 @@ def configure(args):
     cfg.terminations.terrain_out_of_bounds.func = outside
     cfg.terminations.terrain_out_of_bounds.params = {}
     cfg.terminations.terrain_out_of_bounds.time_out = False
-    cfg.rewards.rew_lin_vel_xy.func = record_tracking
+    cfg.rewards["rew_lin_vel_xy"].func = record_tracking
     return cfg

@@ -1,0 +1,930 @@
+{
+  "targets": [
+    {
+      "path": "/World/TestHotObjects/Cube",
+      "name": "Cube",
+      "xyz": [
+        2.0,
+        0.0,
+        0.15
+      ],
+      "temp_c": 380.0
+    },
+    {
+      "path": "/World/TestHotObjects/Sphere",
+      "name": "Sphere",
+      "xyz": [
+        -2.0,
+        2.5,
+        0.15
+      ],
+      "temp_c": 300.0
+    },
+    {
+      "path": "/World/TestHotObjects/Cylinder",
+      "name": "Cylinder",
+      "xyz": [
+        0.5,
+        -3.0,
+        0.15
+      ],
+      "temp_c": 250.0
+    },
+    {
+      "path": "/World/TestHotObjects/Cone",
+      "name": "Cone",
+      "xyz": [
+        -3.0,
+        -2.0,
+        0.15
+      ],
+      "temp_c": 340.0
+    },
+    {
+      "path": "/World/TestHotObjects/Capsule",
+      "name": "Capsule",
+      "xyz": [
+        3.5,
+        3.0,
+        0.22499999999999998
+      ],
+      "temp_c": 220.0
+    }
+  ],
+  "views": [
+    [
+      "front_3m",
+      180,
+      3.0,
+      0.5
+    ],
+    [
+      "left_3m",
+      90,
+      3.0,
+      0.5
+    ],
+    [
+      "back_3m",
+      0,
+      3.0,
+      0.5
+    ],
+    [
+      "right_3m",
+      270,
+      3.0,
+      0.5
+    ],
+    [
+      "near_1.5m",
+      180,
+      1.5,
+      0.5
+    ],
+    [
+      "far_6m",
+      225,
+      6.0,
+      0.5
+    ],
+    [
+      "high_2m",
+      135,
+      3.0,
+      2.0
+    ]
+  ],
+  "rows": [
+    {
+      "target": "Cube",
+      "view": "front_3m",
+      "cam_xy": [
+        -1.0,
+        0.0
+      ],
+      "status": "PASS",
+      "n_det": 2,
+      "px": 1518,
+      "xy_err_m": 0.148,
+      "temp_c": 380.0,
+      "temp_err_c": 0.0,
+      "depth_m": 2.872,
+      "xyz_m": [
+        1.852,
+        0.004,
+        0.163
+      ],
+      "reason": ""
+    },
+    {
+      "target": "Cube",
+      "view": "left_3m",
+      "cam_xy": [
+        2.0,
+        3.0
+      ],
+      "status": "PASS",
+      "n_det": 2,
+      "px": 1518,
+      "xy_err_m": 0.148,
+      "temp_c": 380.0,
+      "temp_err_c": 0.0,
+      "depth_m": 2.872,
+      "xyz_m": [
+        2.004,
+        0.148,
+        0.163
+      ],
+      "reason": ""
+    },
+    {
+      "target": "Cube",
+      "view": "back_3m",
+      "cam_xy": [
+        5.0,
+        0.0
+      ],
+      "status": "PASS",
+      "n_det": 4,
+      "px": 1518,
+      "xy_err_m": 0.148,
+      "temp_c": 380.0,
+      "temp_err_c": 0.0,
+      "depth_m": 2.872,
+      "xyz_m": [
+        2.148,
+        -0.004,
+        0.163
+      ],
+      "reason": ""
+    },
+    {
+      "target": "Cube",
+      "view": "right_3m",
+      "cam_xy": [
+        2.0,
+        -3.0
+      ],
+      "status": "PASS",
+      "n_det": 3,
+      "px": 1518,
+      "xy_err_m": 0.148,
+      "temp_c": 380.0,
+      "temp_err_c": 0.0,
+      "depth_m": 2.872,
+      "xyz_m": [
+        1.996,
+        -0.148,
+        0.163
+      ],
+      "reason": ""
+    },
+    {
+      "target": "Cube",
+      "view": "near_1.5m",
+      "cam_xy": [
+        0.5,
+        0.0
+      ],
+      "status": "PASS",
+      "n_det": 1,
+      "px": 6738,
+      "xy_err_m": 0.143,
+      "temp_c": 380.0,
+      "temp_err_c": 0.0,
+      "depth_m": 1.396,
+      "xyz_m": [
+        1.857,
+        0.002,
+        0.173
+      ],
+      "reason": ""
+    },
+    {
+      "target": "Cube",
+      "view": "far_6m",
+      "cam_xy": [
+        -2.24,
+        -4.24
+      ],
+      "status": "PASS",
+      "n_det": 3,
+      "px": 488,
+      "xy_err_m": 0.108,
+      "temp_c": 380.0,
+      "temp_err_c": 0.0,
+      "depth_m": 5.902,
+      "xyz_m": [
+        1.918,
+        -0.071,
+        0.161
+      ],
+      "reason": ""
+    },
+    {
+      "target": "Cube",
+      "view": "high_2m",
+      "cam_xy": [
+        -0.12,
+        2.12
+      ],
+      "status": "PASS",
+      "n_det": 2,
+      "px": 1684,
+      "xy_err_m": 0.077,
+      "temp_c": 380.0,
+      "temp_err_c": 0.0,
+      "depth_m": 3.432,
+      "xyz_m": [
+        1.949,
+        0.058,
+        0.202
+      ],
+      "reason": ""
+    },
+    {
+      "target": "Sphere",
+      "view": "front_3m",
+      "cam_xy": [
+        -5.0,
+        2.5
+      ],
+      "status": "PASS",
+      "n_det": 3,
+      "px": 1000,
+      "xy_err_m": 0.104,
+      "temp_c": 297.7,
+      "temp_err_c": 2.3,
+      "depth_m": 2.915,
+      "xyz_m": [
+        -2.104,
+        2.504,
+        0.165
+      ],
+      "reason": ""
+    },
+    {
+      "target": "Sphere",
+      "view": "left_3m",
+      "cam_xy": [
+        -2.0,
+        5.5
+      ],
+      "status": "PASS",
+      "n_det": 4,
+      "px": 1026,
+      "xy_err_m": 0.101,
+      "temp_c": 297.7,
+      "temp_err_c": 2.3,
+      "depth_m": 2.918,
+      "xyz_m": [
+        -1.996,
+        2.601,
+        0.166
+      ],
+      "reason": ""
+    },
+    {
+      "target": "Sphere",
+      "view": "back_3m",
+      "cam_xy": [
+        1.0,
+        2.5
+      ],
+      "status": "PASS",
+      "n_det": 1,
+      "px": 1000,
+      "xy_err_m": 0.104,
+      "temp_c": 297.7,
+      "temp_err_c": 2.3,
+      "depth_m": 2.915,
+      "xyz_m": [
+        -1.896,
+        2.496,
+        0.165
+      ],
+      "reason": ""
+    },
+    {
+      "target": "Sphere",
+      "view": "right_3m",
+      "cam_xy": [
+        -2.0,
+        -0.5
+      ],
+      "status": "PASS",
+      "n_det": 1,
+      "px": 1026,
+      "xy_err_m": 0.101,
+      "temp_c": 297.7,
+      "temp_err_c": 2.3,
+      "depth_m": 2.918,
+      "xyz_m": [
+        -2.004,
+        2.399,
+        0.166
+      ],
+      "reason": ""
+    },
+    {
+      "target": "Sphere",
+      "view": "near_1.5m",
+      "cam_xy": [
+        -3.5,
+        2.5
+      ],
+      "status": "PASS",
+      "n_det": 3,
+      "px": 3880,
+      "xy_err_m": 0.105,
+      "temp_c": 297.7,
+      "temp_err_c": 2.3,
+      "depth_m": 1.432,
+      "xyz_m": [
+        -2.105,
+        2.502,
+        0.176
+      ],
+      "reason": ""
+    },
+    {
+      "target": "Sphere",
+      "view": "far_6m",
+      "cam_xy": [
+        -6.24,
+        -1.74
+      ],
+      "status": "PASS",
+      "n_det": 3,
+      "px": 256,
+      "xy_err_m": 0.102,
+      "temp_c": 297.7,
+      "temp_err_c": 2.3,
+      "depth_m": 5.908,
+      "xyz_m": [
+        -2.077,
+        2.434,
+        0.164
+      ],
+      "reason": ""
+    },
+    {
+      "target": "Sphere",
+      "view": "high_2m",
+      "cam_xy": [
+        -4.12,
+        4.62
+      ],
+      "status": "PASS",
+      "n_det": 5,
+      "px": 732,
+      "xy_err_m": 0.086,
+      "temp_c": 297.7,
+      "temp_err_c": 2.3,
+      "depth_m": 3.42,
+      "xyz_m": [
+        -2.058,
+        2.564,
+        0.208
+      ],
+      "reason": ""
+    },
+    {
+      "target": "Cylinder",
+      "view": "front_3m",
+      "cam_xy": [
+        -2.5,
+        -3.0
+      ],
+      "status": "PASS",
+      "n_det": 2,
+      "px": 926,
+      "xy_err_m": 0.08,
+      "temp_c": 247.4,
+      "temp_err_c": 2.6,
+      "depth_m": 2.94,
+      "xyz_m": [
+        0.42,
+        -2.996,
+        0.16
+      ],
+      "reason": ""
+    },
+    {
+      "target": "Cylinder",
+      "view": "left_3m",
+      "cam_xy": [
+        0.5,
+        0.0
+      ],
+      "status": "PASS",
+      "n_det": 1,
+      "px": 922,
+      "xy_err_m": 0.08,
+      "temp_c": 247.4,
+      "temp_err_c": 2.6,
+      "depth_m": 2.94,
+      "xyz_m": [
+        0.504,
+        -2.921,
+        0.161
+      ],
+      "reason": ""
+    },
+    {
+      "target": "Cylinder",
+      "view": "back_3m",
+      "cam_xy": [
+        3.5,
+        -3.0
+      ],
+      "status": "PASS",
+      "n_det": 2,
+      "px": 926,
+      "xy_err_m": 0.08,
+      "temp_c": 247.4,
+      "temp_err_c": 2.6,
+      "depth_m": 2.94,
+      "xyz_m": [
+        0.58,
+        -3.004,
+        0.16
+      ],
+      "reason": ""
+    },
+    {
+      "target": "Cylinder",
+      "view": "right_3m",
+      "cam_xy": [
+        0.5,
+        -6.0
+      ],
+      "status": "PASS",
+      "n_det": 5,
+      "px": 922,
+      "xy_err_m": 0.08,
+      "temp_c": 247.4,
+      "temp_err_c": 2.6,
+      "depth_m": 2.94,
+      "xyz_m": [
+        0.496,
+        -3.079,
+        0.161
+      ],
+      "reason": ""
+    },
+    {
+      "target": "Cylinder",
+      "view": "near_1.5m",
+      "cam_xy": [
+        -1.0,
+        -3.0
+      ],
+      "status": "PASS",
+      "n_det": 1,
+      "px": 3598,
+      "xy_err_m": 0.075,
+      "temp_c": 247.4,
+      "temp_err_c": 2.6,
+      "depth_m": 1.464,
+      "xyz_m": [
+        0.425,
+        -2.998,
+        0.165
+      ],
+      "reason": ""
+    },
+    {
+      "target": "Cylinder",
+      "view": "far_6m",
+      "cam_xy": [
+        -3.74,
+        -7.24
+      ],
+      "status": "PASS",
+      "n_det": 5,
+      "px": 224,
+      "xy_err_m": 0.083,
+      "temp_c": 247.4,
+      "temp_err_c": 2.6,
+      "depth_m": 5.927,
+      "xyz_m": [
+        0.436,
+        -3.053,
+        0.157
+      ],
+      "reason": ""
+    },
+    {
+      "target": "Cylinder",
+      "view": "high_2m",
+      "cam_xy": [
+        -1.62,
+        -0.88
+      ],
+      "status": "PASS",
+      "n_det": 1,
+      "px": 700,
+      "xy_err_m": 0.059,
+      "temp_c": 247.4,
+      "temp_err_c": 2.6,
+      "depth_m": 3.452,
+      "xyz_m": [
+        0.461,
+        -2.956,
+        0.192
+      ],
+      "reason": ""
+    },
+    {
+      "target": "Cone",
+      "view": "front_3m",
+      "cam_xy": [
+        -6.0,
+        -2.0
+      ],
+      "status": "PASS",
+      "n_det": 4,
+      "px": 716,
+      "xy_err_m": 0.078,
+      "temp_c": 338.9,
+      "temp_err_c": 1.1,
+      "depth_m": 2.949,
+      "xyz_m": [
+        -3.077,
+        -1.996,
+        0.102
+      ],
+      "reason": ""
+    },
+    {
+      "target": "Cone",
+      "view": "left_3m",
+      "cam_xy": [
+        -3.0,
+        1.0
+      ],
+      "status": "PASS",
+      "n_det": 2,
+      "px": 732,
+      "xy_err_m": 0.076,
+      "temp_c": 338.9,
+      "temp_err_c": 1.1,
+      "depth_m": 2.951,
+      "xyz_m": [
+        -2.996,
+        -1.924,
+        0.102
+      ],
+      "reason": ""
+    },
+    {
+      "target": "Cone",
+      "view": "back_3m",
+      "cam_xy": [
+        0.0,
+        -2.0
+      ],
+      "status": "PASS",
+      "n_det": 1,
+      "px": 716,
+      "xy_err_m": 0.078,
+      "temp_c": 338.9,
+      "temp_err_c": 1.1,
+      "depth_m": 2.949,
+      "xyz_m": [
+        -2.923,
+        -2.004,
+        0.102
+      ],
+      "reason": ""
+    },
+    {
+      "target": "Cone",
+      "view": "right_3m",
+      "cam_xy": [
+        -3.0,
+        -5.0
+      ],
+      "status": "PASS",
+      "n_det": 3,
+      "px": 732,
+      "xy_err_m": 0.076,
+      "temp_c": 338.9,
+      "temp_err_c": 1.1,
+      "depth_m": 2.951,
+      "xyz_m": [
+        -3.004,
+        -2.076,
+        0.102
+      ],
+      "reason": ""
+    },
+    {
+      "target": "Cone",
+      "view": "near_1.5m",
+      "cam_xy": [
+        -4.5,
+        -2.0
+      ],
+      "status": "PASS",
+      "n_det": 4,
+      "px": 2992,
+      "xy_err_m": 0.079,
+      "temp_c": 338.9,
+      "temp_err_c": 1.1,
+      "depth_m": 1.475,
+      "xyz_m": [
+        -3.079,
+        -1.998,
+        0.101
+      ],
+      "reason": ""
+    },
+    {
+      "target": "Cone",
+      "view": "far_6m",
+      "cam_xy": [
+        -7.24,
+        -6.24
+      ],
+      "status": "PASS",
+      "n_det": 5,
+      "px": 178,
+      "xy_err_m": 0.077,
+      "temp_c": 338.9,
+      "temp_err_c": 1.1,
+      "depth_m": 5.936,
+      "xyz_m": [
+        -3.06,
+        -2.049,
+        0.104
+      ],
+      "reason": ""
+    },
+    {
+      "target": "Cone",
+      "view": "high_2m",
+      "cam_xy": [
+        -5.12,
+        0.12
+      ],
+      "status": "PASS",
+      "n_det": 2,
+      "px": 613,
+      "xy_err_m": 0.074,
+      "temp_c": 338.9,
+      "temp_err_c": 1.1,
+      "depth_m": 3.482,
+      "xyz_m": [
+        -3.048,
+        -1.944,
+        0.111
+      ],
+      "reason": ""
+    },
+    {
+      "target": "Capsule",
+      "view": "front_3m",
+      "cam_xy": [
+        0.5,
+        3.0
+      ],
+      "status": "PASS",
+      "n_det": 1,
+      "px": 900,
+      "xy_err_m": 0.057,
+      "temp_c": 220.0,
+      "temp_err_c": 0.0,
+      "depth_m": 2.954,
+      "xyz_m": [
+        3.443,
+        3.004,
+        0.235
+      ],
+      "reason": ""
+    },
+    {
+      "target": "Capsule",
+      "view": "left_3m",
+      "cam_xy": [
+        3.5,
+        6.0
+      ],
+      "status": "PASS",
+      "n_det": 4,
+      "px": 912,
+      "xy_err_m": 0.057,
+      "temp_c": 220.0,
+      "temp_err_c": 0.0,
+      "depth_m": 2.954,
+      "xyz_m": [
+        3.504,
+        3.057,
+        0.235
+      ],
+      "reason": ""
+    },
+    {
+      "target": "Capsule",
+      "view": "back_3m",
+      "cam_xy": [
+        6.5,
+        3.0
+      ],
+      "status": "PASS",
+      "n_det": 4,
+      "px": 900,
+      "xy_err_m": 0.057,
+      "temp_c": 220.0,
+      "temp_err_c": 0.0,
+      "depth_m": 2.954,
+      "xyz_m": [
+        3.557,
+        2.996,
+        0.235
+      ],
+      "reason": ""
+    },
+    {
+      "target": "Capsule",
+      "view": "right_3m",
+      "cam_xy": [
+        3.5,
+        0.0
+      ],
+      "status": "PASS",
+      "n_det": 1,
+      "px": 912,
+      "xy_err_m": 0.057,
+      "temp_c": 220.0,
+      "temp_err_c": 0.0,
+      "depth_m": 2.954,
+      "xyz_m": [
+        3.496,
+        2.943,
+        0.235
+      ],
+      "reason": ""
+    },
+    {
+      "target": "Capsule",
+      "view": "near_1.5m",
+      "cam_xy": [
+        2.0,
+        3.0
+      ],
+      "status": "PASS",
+      "n_det": 1,
+      "px": 3464,
+      "xy_err_m": 0.058,
+      "temp_c": 220.0,
+      "temp_err_c": 0.0,
+      "depth_m": 1.463,
+      "xyz_m": [
+        3.442,
+        3.002,
+        0.244
+      ],
+      "reason": ""
+    },
+    {
+      "target": "Capsule",
+      "view": "far_6m",
+      "cam_xy": [
+        -0.74,
+        -1.24
+      ],
+      "status": "PASS",
+      "n_det": 2,
+      "px": 244,
+      "xy_err_m": 0.057,
+      "temp_c": 220.0,
+      "temp_err_c": 0.0,
+      "depth_m": 5.949,
+      "xyz_m": [
+        3.455,
+        2.966,
+        0.236
+      ],
+      "reason": ""
+    },
+    {
+      "target": "Capsule",
+      "view": "high_2m",
+      "cam_xy": [
+        1.38,
+        5.12
+      ],
+      "status": "PASS",
+      "n_det": 2,
+      "px": 620,
+      "xy_err_m": 0.053,
+      "temp_c": 220.0,
+      "temp_err_c": 0.0,
+      "depth_m": 3.418,
+      "xyz_m": [
+        3.466,
+        3.04,
+        0.268
+      ],
+      "reason": ""
+    }
+  ],
+  "overviews": [
+    {
+      "target": "ALL",
+      "view": "overview_top",
+      "n_det": 0,
+      "status": "FAIL",
+      "found": "0/5",
+      "detail": [
+        {
+          "target": "Cube",
+          "found": false,
+          "xy_err_m": null,
+          "temp_c": null,
+          "px": 0
+        },
+        {
+          "target": "Sphere",
+          "found": false,
+          "xy_err_m": null,
+          "temp_c": null,
+          "px": 0
+        },
+        {
+          "target": "Cylinder",
+          "found": false,
+          "xy_err_m": null,
+          "temp_c": null,
+          "px": 0
+        },
+        {
+          "target": "Cone",
+          "found": false,
+          "xy_err_m": null,
+          "temp_c": null,
+          "px": 0
+        },
+        {
+          "target": "Capsule",
+          "found": false,
+          "xy_err_m": null,
+          "temp_c": null,
+          "px": 0
+        }
+      ],
+      "reason": "못 찾음: Cube, Sphere, Cylinder, Cone, Capsule"
+    },
+    {
+      "target": "ALL",
+      "view": "overview_oblique",
+      "n_det": 4,
+      "status": "FAIL",
+      "found": "4/5",
+      "detail": [
+        {
+          "target": "Cube",
+          "found": true,
+          "xy_err_m": 0.071,
+          "temp_c": 380.0,
+          "px": 108
+        },
+        {
+          "target": "Sphere",
+          "found": true,
+          "xy_err_m": 0.084,
+          "temp_c": 297.7,
+          "px": 56
+        },
+        {
+          "target": "Cylinder",
+          "found": true,
+          "xy_err_m": 0.054,
+          "temp_c": 247.4,
+          "px": 73
+        },
+        {
+          "target": "Cone",
+          "found": true,
+          "xy_err_m": 0.07,
+          "temp_c": 338.9,
+          "px": 84
+        },
+        {
+          "target": "Capsule",
+          "found": false,
+          "xy_err_m": 3.409,
+          "temp_c": 380.0,
+          "px": 108
+        }
+      ],
+      "reason": "못 찾음: Capsule"
+    }
+  ],
+  "pass": 35,
+  "total": 37,
+  "all_pass": false
+}

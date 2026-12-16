@@ -1,4 +1,4 @@
-"""NVIDIA 지형 Spot Vision 10,000회 야간 작업을 순차 실행하고 실패 시 저장점에서 재개한다.
+"""NVIDIA 지형 Spot Vision 야간 학습과 V3 전이 학습을 순차 실행하고 실패 시 저장점에서 재개한다.
 하나의 잠금 아래 학습·2116·Smooth를 분리하고 GPU 온도와 사용량을 기록한다.
 postfire10k_worker의 저장본을 검증하고 postfire10k_report로 아침 결과를 만든다.
 """
@@ -17,7 +17,7 @@ import threading
 import time
 
 from postfire10k_report import CASES, report, score
-from postfire10k_worker import SMOOTH, VERSION, digest, inputs
+from postfire10k_worker import LABEL, LR, SMOKE, SMOOTH, SMOOTH_INTERVAL, TARGET, V3, VERSION, digest, inputs
 from rough_validation import WORLD, WORKER, summarize
 from spot_run_status import process_token
 from vision_floor_plan import FILES, check, read, save
@@ -25,12 +25,11 @@ from vision_floor_plan import FILES, check, read, save
 RL = Path(__file__).resolve().parent
 LAB = Path(os.environ.get("ISAACLAB_PATH", Path.home()/"IsaacLab"))
 ROOT = Path.home()/"fire_digger_rl_logs/rsl_rl/spot_vision_rough"
-JOB = ROOT/"nvidia_10000_v1"
+JOB = ROOT/("nvidia_traverse_v3" if V3 else "nvidia_10000_v2")
 KST = timezone(timedelta(hours=9))
-TARGET = 10000
 BLOCK = 500
 INTERVAL = 100
-EVAL_EVERY = {"mixed": 500, "smooth": 1000}
+EVAL_EVERY = {"mixed": 500, "smooth": SMOOTH_INTERVAL}
 
 
 def now():
@@ -50,7 +49,7 @@ def event(job, phase, **details):
 
 
 def status(job):
-    print("훈련 지형 NVIDIA ROUGH_TERRAINS_CFG · 10×20")
+    print(f"훈련 지형 {LABEL} · 목표 {TARGET:,}회")
     print(f"결과 폴더 {job}")
     if not (job/"status.json").exists():
         print("아직 시작되지 않았습니다.")
@@ -72,11 +71,14 @@ def manifest():
              "vision_rough.py", "vision_smooth.py", "vision150_terrain.py", "train_vision_rough.py",
              "train_blind_rough_flat.py", "spot_vision_flat.py", "vision_floor_worker.py",
              "mixed_terrain/evaluate.py", "mixed_terrain/night_worker.py", "mixed_terrain/night.py")]
+    if V3:
+        files += [RL/"postfire_v3_env.py", LAB/"source/isaaclab/isaaclab/terrains/sub_terrain_cfg.py"]
     terrain = LAB/"source/isaaclab/isaaclab/terrains"
     files += [terrain/name for name in ("config/rough.py", "terrain_importer.py", "terrain_generator.py",
               "height_field/hf_terrains.py", "trimesh/mesh_terrains.py")]
     files += [CASES, *(SMOOTH/name for name in FILES), WORLD/"tile_colliders.usd", WORLD/"spawn_poses.json"]
-    return dict(version=VERSION, terrain="ROUGH_TERRAINS_CFG", target=TARGET, num_envs=256, seed=42, lr=2e-5, interval=INTERVAL,
+    return dict(version=VERSION, terrain=LABEL if V3 else "ROUGH_TERRAINS_CFG", target=TARGET,
+                num_envs=256, seed=42, lr=LR, interval=INTERVAL,
                 validation=EVAL_EVERY, hashes={**inputs(), **{str(p):digest(p) for p in files}})
 
 
@@ -247,10 +249,10 @@ def execute(job, mode):
                 try:
                     fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except BlockingIOError:
-                    raise RuntimeError("다른 Spot 10×20 학습·평가 실행 중") from None
+                    raise RuntimeError("다른 Spot 험지 학습·평가 실행 중") from None
                 if mode == "smoke":
-                    invoke(job, "train", 0, 2, guard.fileno())
-                    checkpoint(job, 2)
+                    invoke(job, "train", 0, SMOKE, guard.fileno())
+                    checkpoint(job, SMOKE)
                     event(job, "점검 완료")
                 else:
                     event(job, "야간 작업 시작")

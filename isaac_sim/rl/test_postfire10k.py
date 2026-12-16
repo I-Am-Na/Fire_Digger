@@ -54,6 +54,28 @@ class NightTests(unittest.TestCase):
             self.assertEqual(field.sum().item(), n//4)
             self.assertEqual(len(np.unique(kinds[field.numpy()])), 6)
 
+    def test_configure_rewards(self):
+        import sys
+        import vision_rough
+        ns = SimpleNamespace
+        mdp = ns(UniformVelocityCommand=object)
+        envs = ns(mdp=mdp)
+        modules = {"isaaclab": ns(envs=envs), "isaaclab.envs": envs, "isaaclab.envs.mdp": mdp}
+        gen = ns(num_rows=10, num_cols=20, size=(8.,8.), curriculum=True,
+                 sub_terrains={k:ns(proportion=v) for k,v in zip(terrain.NAMES,terrain.PROPORTIONS)})
+        reward_terms = vision_rough.rewards(ns(**{k:object() for k in (
+            "track_lin_vel_xy_exp", "track_ang_vel_z_exp", "feet_air_time", "joint_deviation_l1",
+            "undesired_contacts", "feet_slide", "lin_vel_z_l2", "ang_vel_xy_l2", "action_rate_l2",
+            "joint_acc_l2", "flat_orientation_l2")}), ns, lambda *a, **kw: ns(**kw))
+        cfg = ns(scene=ns(terrain=ns(terrain_generator=gen)), curriculum=ns(terrain_levels=ns()),
+                 events=ns(reset_base=ns(), reset_robot_joints=ns(params={})),
+                 commands=ns(base_velocity=ns(ranges=ns())), terminations=ns(terrain_out_of_bounds=ns()),
+                 rewards=reward_terms)
+        with patch.dict(sys.modules, modules), patch.object(vision_rough, "configure", return_value=cfg):
+            result = terrain.configure(ns())
+        self.assertEqual(len(result.rewards), 13)
+        self.assertIs(result.rewards["rew_lin_vel_xy"].func, terrain.record_tracking)
+
     def test_slope_routes(self):
         # 이상적인 추종에서 회전 방향·사선·출발 위치 오차를 포함해 8 m 타일 이내인지 확인한다.
         columns, sector, diagonal, choice, sign = torch.cartesian_prod(
@@ -193,7 +215,7 @@ class NightTests(unittest.TestCase):
         self.assertEqual(meta["target"], 10000)
         self.assertEqual(meta["terrain"], "ROUGH_TERRAINS_CFG")
         self.assertEqual(meta["version"], "nvidia-rough-10k-1")
-        self.assertEqual(job.JOB.name, "nvidia_10000_v1")
+        self.assertEqual(job.JOB.name, "nvidia_10000_v2")
 
     def test_fixed_climb(self):
         height = np.broadcast_to(np.arange(801)*.025*.25, (801,801))

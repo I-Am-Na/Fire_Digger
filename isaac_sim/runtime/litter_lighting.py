@@ -1,11 +1,51 @@
 """낙엽 장면의 연기 탐지 비교를 위해 하늘·지면·탄화 목재의 색과 조명을 조정한다.
 V2-low는 capture_smoke_dataset의 pilot 조명과 탄화 토양색을 기준으로 지면 명암을 줄인다.
-세션 레이어의 시각 속성만 변경하며 원본 USD, Flow, 충돌과 온도 라벨을 유지한다.
+기본은 세션 보정이며 직접 열기용 장면에는 시각 속성만 별도 USD 레이어로 저장한다.
 """
+from pathlib import Path
+import tempfile
+
 import numpy as np
 from pxr import Gf, Sdf, Usd, UsdGeom, UsdLux, Vt
 
 ROOT = "/World/PostFireWorld"
+LOOK = "Smooth_Lighting.usdc"
+# capture_smoke_dataset.py의 pilot_near_orbit 촬영값. 앱 없이 USD를 편집할 때 사용한다.
+PILOT_SUN = (1200., (-42., 25., 0.), 260., (.55, .65, .78))
+
+
+def save_tree_lighting(scene):
+    """원본 색에서 다시 계산한다. 나무와 다른 하위 레이어는 그대로 둔다."""
+    scene = Path(scene).resolve()
+    target = scene.with_name(LOOK)
+    stage = Usd.Stage.Open(str(scene))
+    layer = stage.GetRootLayer()
+    if layer.dirty:
+        raise RuntimeError("저장되지 않은 장면 변경이 있습니다.")
+    if "./" + LOOK in layer.subLayerPaths:
+        stage.MuteLayer(str(target))
+    darken_background(stage, capture_sun=PILOT_SUN)
+    with tempfile.TemporaryDirectory(dir=scene.parent) as folder:
+        temp = Path(folder) / LOOK
+        if not stage.GetSessionLayer().Export(str(temp)):
+            raise RuntimeError("조명 레이어 저장 실패")
+        temp.replace(target)
+    if "./" + LOOK not in layer.subLayerPaths:
+        layer.subLayerPaths.insert(0, "./" + LOOK)
+        if not layer.Save():
+            raise RuntimeError("나무 장면 조명 레이어 연결 실패")
+
+
+def apply_lighting(stage, scene, *, enabled, capture_sun):
+    """기본 조명은 한 번만 적용하고 비교 모드는 원본 지형에서 시작한다."""
+    target = str(Path(scene).resolve().with_name(LOOK))
+    if any(layer.realPath == target for layer in stage.GetUsedLayers()):
+        if enabled and capture_sun == PILOT_SUN:
+            print("[Smooth] 저장된 지형 색상과 촬영 조명 사용")
+            return
+        stage.MuteLayer(target)
+    if enabled:
+        darken_background(stage, capture_sun=capture_sun)
 
 
 def darken_background(stage, *, capture_sun=None):

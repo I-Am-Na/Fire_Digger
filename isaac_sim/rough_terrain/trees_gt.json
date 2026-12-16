@@ -1,0 +1,107 @@
+{
+  "frame": "map",
+  "unit": "m",
+  "seed": 1211,
+  "preset": "traverse",
+  "label": "tree",
+  "asset": "procedural",
+  "collision": "trunk",
+  "trees": [
+    {
+      "id": "Tree_00",
+      "x": 6.543,
+      "y": 3.104,
+      "z": 1.305,
+      "type": "pine",
+      "height_m": 8.79
+    },
+    {
+      "id": "Tree_01",
+      "x": -7.345,
+      "y": -8.029,
+      "z": 0.009,
+      "type": "pine",
+      "height_m": 6.48
+    },
+    {
+      "id": "Tree_02",
+      "x": 3.025,
+      "y": -7.471,
+      "z": -0.848,
+      "type": "pine",
+      "height_m": 8.89
+    },
+    {
+      "id": "Tree_03",
+      "x": -2.484,
+      "y": 0.736,
+      "z": 0.476,
+      "type": "snag",
+      "height_m": 5.48
+    },
+    {
+      "id": "Tree_04",
+      "x": 3.452,
+      "y": -1.999,
+      "z": 0.367,
+      "type": "snag",
+      "height_m": 3.31
+    },
+    {
+      "id": "Tree_05",
+      "x": -0.487,
+      "y": 8.221,
+      "z": 1.576,
+      "type": "pine",
+      "height_m": 7.12
+    },
+    {
+      "id": "Tree_06",
+      "x": -3.236,
+      "y": -6.407,
+      "z": -0.117,
+      "type": "snag",
+      "height_m": 5.19
+    },
+    {
+      "id": "Tree_07",
+      "x": -6.077,
+      "y": -2.808,
+      "z": -0.035,
+      "type": "pine",
+      "height_m": 7.84
+    },
+    {
+      "id": "Tree_08",
+      "x": -6.197,
+      "y": 3.179,
+      "z": 0.056,
+      "type": "snag",
+      "height_m": 3.86
+    },
+    {
+      "id": "Tree_09",
+      "x": 6.913,
+      "y": -5.774,
+      "z": -0.234,
+      "type": "snag",
+      "height_m": 5.34
+    },
+    {
+      "id": "Tree_10",
+      "x": 4.188,
+      "y": 8.267,
+      "z": 2.304,
+      "type": "pine",
+      "height_m": 8.76
+    },
+    {
+      "id": "Tree_11",
+      "x": 7.784,
+      "y": -1.843,
+      "z": 0.505,
+      "type": "snag",
+      "height_m": 3.08
+    }
+  ]
+}

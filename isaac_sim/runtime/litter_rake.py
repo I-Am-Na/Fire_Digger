@@ -1,6 +1,7 @@
-"""Smooth 낙엽을 더미당 500장으로 줄이고 열화상 설정의 기준 온도 라벨을 추가한다.
+"""Smooth 낙엽을 탄 나무 맵은 더미당 250장, 나머지는 500장으로 줄이고 기준 온도 라벨을 추가한다.
 굴착 브리지의 HOLD 중 이동한 갈퀴 네 끝의 궤적만 잎과 시각용 둔덕에 반영한다.
-보행 충돌 메시와 원본 USD를 보존하고, 덮개가 걷힌 잔불의 클래스를 세션에서 전환한다.
+보행 충돌 메시와 원본 USD를 보존하고, 덮개가 걷히면 카메라에 노출 잔불 전용 프림을 표시한다.
+Stop 시 브리지 연결 당시의 잎 배치와 둔덕, 매립 잔불의 표시 상태를 세션에서 복원한다.
 """
 import json
 
@@ -39,7 +40,9 @@ def write_points(mesh, xyz):
 
 def thin_leaves(stage):
     """각 더미를 각도·거리별로 나눠 원래 잎과 UV를 한 쌍씩 선택한다."""
-    count = 500
+    sectors = 25
+    baseline = 500
+    count = baseline // 2 if stage.GetPrimAtPath(ROOT + "/Trees") else baseline
     with Usd.EditContext(stage, stage.GetSessionLayer()):
         for pile in stage.GetPrimAtPath(ROOT + "/Litter").GetChildren():
             mesh = UsdGeom.Mesh(pile.GetChild("Leaves"))
@@ -61,16 +64,24 @@ def thin_leaves(stage):
             # 같은 장면을 다시 열어도 같은 잎을 남긴다. 각 구간 안에서만 무작위 선택한다.
             rng = np.random.default_rng(116)
             chosen = []
-            for sector in np.array_split(angle.argsort(), 25):
+            # 기존 500장과 같은 크기를 유지하고, 탄 나무 맵은 각도 구간마다
+            # 홀수·짝수 거리 띠를 번갈아 남겨 더미 중앙에도 잎을 배치한다.
+            sample_count = baseline if len(faces) >= baseline else count
+            bands = sample_count // sectors
+            for sector in np.array_split(angle.argsort(), sectors):
                 ordered = sector[radius[sector].argsort()]
-                chosen.extend(rng.choice(group) for group in np.array_split(ordered, count // 25))
-            # 원래 사각형 총면적을 유지하고 각 잎의 중심, 방향, 텍스처를 보존한다.
+                chosen.extend(rng.choice(group) for group in np.array_split(ordered, bands))
+
             def area(quads):
                 return np.linalg.norm(np.cross(quads[:, 1] - quads[:, 0],
                                                quads[:, 3] - quads[:, 0]), axis=1).sum()
 
+            scale = np.sqrt(area(leaves) / area(leaves[chosen])) if sample_count == baseline else 1.
+            if count < sample_count:
+                grid = np.asarray(chosen).reshape(sectors, bands)
+                sector_idx, band_idx = np.indices(grid.shape)
+                chosen = grid[(sector_idx + band_idx) % 2 == 1]
             selected = leaves[chosen]
-            scale = np.sqrt(area(leaves) / area(selected))
             pivot = centers[chosen, None, :]
             points = pivot + (selected - pivot) * scale
             st = Vt.Vec2fArray.FromNumpy(atlas[chosen].reshape(-1, 2))
@@ -87,12 +98,23 @@ class Pile:
         self.ground = ground
         self.ember = stage.GetPrimAtPath(entry["prim_path"])
         self.cover = entry["cover_cm"] / 100.
-        self.exposed = False
+        # 카메라가 기존 프림의 매립 라벨을 계속 사용할 수 있어 센서 초기화 전에
+        # 같은 위치·재질의 노출용 프림을 준비한다. 노출 시에는 보이는 프림만 교체한다.
+        self.exposed = list(self.ember.GetAttribute("semantics:labels:class").Get()) == ["exposed_ember"]
+        exposed_path = self.ember.GetPath().GetParentPath().AppendChild(self.ember.GetName() + "_Exposed")
+        self.exposed_prim = UsdGeom.Xform.Define(stage, exposed_path).GetPrim()
+        self.exposed_prim.GetReferences().AddInternalReference(self.ember.GetPath())
+        self.exposed_prim.GetAttribute("semantics:labels:class").Set(["exposed_ember"])
+        self.buried_visibility = UsdGeom.Imageable(self.ember).CreateVisibilityAttr()
+        self.exposed_visibility = UsdGeom.Imageable(self.exposed_prim).CreateVisibilityAttr()
+        self.buried_visibility.Set(UsdGeom.Tokens.invisible if self.exposed else UsdGeom.Tokens.inherited)
+        self.exposed_visibility.Set(UsdGeom.Tokens.inherited if self.exposed else UsdGeom.Tokens.invisible)
         self.height = spec["height_m"]
         self.fluff = spec["fluff_m"]
         path = ROOT + "/Litter/" + entry["pile"]
         self.leaves = UsdGeom.Mesh.Get(stage, path + "/Leaves")
         self.quads = np.array(self.leaves.GetPointsAttr().Get()).reshape(-1, 4, 3)
+        self.initial_quads = self.quads.copy()
         base = UsdGeom.Mesh.Get(stage, path + "/Base")
         self.vertices = np.array(base.GetPointsAttr().Get())
         self.center = self.vertices[0, :2].copy()
@@ -107,6 +129,22 @@ class Pile:
             UsdShade.MaterialBindingAPI.Apply(self.skin.GetPrim()).Bind(material)
         write_points(self.skin, self.vertices)
         base.MakeInvisible()
+
+    def reset(self):
+        """낙엽 수와 UV는 유지하고 굴착으로 바뀐 좌표와 노출 상태만 복원한다."""
+        self.quads[:] = self.initial_quads
+        self.depth.fill(0.)
+        write_points(self.leaves, self.quads)
+        write_points(self.skin, self.vertices)
+        self._set_exposed(False)
+
+    def _set_exposed(self, exposed):
+        label = self.ember.GetAttribute("semantics:labels:class")
+        with Sdf.ChangeBlock():
+            label.Set(["exposed_ember" if exposed else "buried_ember_zone"])
+            self.buried_visibility.Set(UsdGeom.Tokens.invisible if exposed else UsdGeom.Tokens.inherited)
+            self.exposed_visibility.Set(UsdGeom.Tokens.inherited if exposed else UsdGeom.Tokens.invisible)
+        self.exposed = exposed
 
     def mound(self, xy):
         r2 = np.sum((xy - self.center)**2, axis=-1) / self.radius**2
@@ -152,9 +190,9 @@ class Pile:
         if not self.exposed and self.depth[0] >= self.cover:
             remaining = np.linalg.norm(self.quads[:, :, :2].mean(axis=1) - self.center, axis=1)
             if remaining.min() > .065:
-                self.ember.GetAttribute("semantics:labels:class").Set(["exposed_ember"])
-                self.exposed = True
-                print(f"[litter] {self.ember.GetName()} 잔불 노출", flush=True)
+                self._set_exposed(True)
+                print(f"[litter] {self.ember.GetName()} 잔불 노출 · {self.exposed_prim.GetName()} 표시 · "
+                      f"USD class={self.exposed_prim.GetAttribute('semantics:labels:class').Get()[0]}", flush=True)
 
 
 class LitterRake:
@@ -170,6 +208,14 @@ class LitterRake:
 
     def reset_path(self):
         self.previous = None
+
+    def reset(self):
+        """Timeline Stop 전용. 견인 종료나 Pause에서는 굴착 결과를 유지한다."""
+        self.reset_path()
+        with Usd.EditContext(self.stage, self.stage.GetSessionLayer()):
+            for pile in self.piles:
+                pile.reset()
+        print(f"[litter] Stop 초기화 완료 · 낙엽 더미 {len(self.piles)}개 · 매립 잔불 복원", flush=True)
 
     def update(self, tips):
         end = np.asarray(tips, dtype=float)

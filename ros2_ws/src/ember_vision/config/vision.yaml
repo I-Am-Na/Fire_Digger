@@ -26,8 +26,8 @@ thermal_sim_node:
     camera_frame_convention: optical
     heat_spread:                # 열원 거리에 따른 열 확산. 열원 위치는 launch 인자 ground_truth_file,
       enabled: false            # 없으면 화면에 보이는 hot 라벨의 3D 중심
-      length_m: 1.0             # dT(r) = peak_dT * exp(-r / length_m)
-      max_radius_m: 5.0         # 이보다 먼 곳은 영향 없음
+      length_m: 0.25             # dT(r) = peak_dT * exp(-r / length_m)
+      max_radius_m: 1.0         # 이보다 먼 곳은 영향 없음
       time_constant_s: 0.0      # 0: 이미 다 퍼진 상태. 60 이면 켠 뒤 약 1분에 걸쳐 서서히 퍼진다
       absorption: ["grass:1.0", "tree:0.8", "rock:0.5", "sky:0.0"]   # "라벨:흡수 계수", 없는 라벨은 1.0
     color_mode: spec            # spec: INTERFACE_SPEC 2.2 강도표 | linear: 아래 두 값 사이 선형

@@ -1,0 +1,93 @@
+{
+  "frame": "map",
+  "unit": "m",
+  "seed": 1211,
+  "preset": "traverse",
+  "label": "exposed_ember",
+  "temp_range_c": [
+    220,
+    380
+  ],
+  "embers": [
+    {
+      "id": "Ember_00",
+      "prim_path": "/World/RoughWorld/Embers/Ember_00",
+      "x": 9.01,
+      "y": 3.753,
+      "z": 1.53,
+      "radius_m": 0.075,
+      "thickness_m": 0.047,
+      "temp_c": 362
+    },
+    {
+      "id": "Ember_01",
+      "prim_path": "/World/RoughWorld/Embers/Ember_01",
+      "x": -9.011,
+      "y": -8.549,
+      "z": -0.013,
+      "radius_m": 0.075,
+      "thickness_m": 0.034,
+      "temp_c": 349
+    },
+    {
+      "id": "Ember_02",
+      "prim_path": "/World/RoughWorld/Embers/Ember_02",
+      "x": -5.305,
+      "y": 1.822,
+      "z": 0.159,
+      "radius_m": 0.075,
+      "thickness_m": 0.038,
+      "temp_c": 358
+    },
+    {
+      "id": "Ember_03",
+      "prim_path": "/World/RoughWorld/Embers/Ember_03",
+      "x": -4.575,
+      "y": -3.635,
+      "z": 0.038,
+      "radius_m": 0.075,
+      "thickness_m": 0.043,
+      "temp_c": 290
+    },
+    {
+      "id": "Ember_04",
+      "prim_path": "/World/RoughWorld/Embers/Ember_04",
+      "x": 0.17,
+      "y": 2.854,
+      "z": 0.876,
+      "radius_m": 0.075,
+      "thickness_m": 0.035,
+      "temp_c": 278
+    },
+    {
+      "id": "Ember_05",
+      "prim_path": "/World/RoughWorld/Embers/Ember_05",
+      "x": -8.308,
+      "y": 2.628,
+      "z": -0.032,
+      "radius_m": 0.075,
+      "thickness_m": 0.049,
+      "temp_c": 350
+    },
+    {
+      "id": "Ember_06",
+      "prim_path": "/World/RoughWorld/Embers/Ember_06",
+      "x": 8.712,
+      "y": -4.955,
+      "z": 0.019,
+      "radius_m": 0.075,
+      "thickness_m": 0.042,
+      "temp_c": 266
+    },
+    {
+      "id": "Ember_07",
+      "prim_path": "/World/RoughWorld/Embers/Ember_07",
+      "x": 8.591,
+      "y": 6.513,
+      "z": 2.065,
+      "radius_m": 0.075,
+      "thickness_m": 0.046,
+      "temp_c": 221
+    }
+  ]
+}

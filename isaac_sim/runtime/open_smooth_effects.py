@@ -1,5 +1,5 @@
 """초기 뷰포트 렌더링을 기다린 뒤 선택한 Smooth 버전의 /World만 세션에 참조한다.
-저장된 /Render를 제외하고 Git 촬영 도구의 pilot Flow 설정을 사용한다.
+저장된 색상과 조명은 재사용하고 /Render를 제외한 뒤 촬영 도구의 pilot Flow 설정을 사용한다.
 촬영과 같은 110프레임 예열과 바람을 세션 레이어에만 적용한다.
 heat는 열 분포 지도, sky와 litter는 상공 진단, litter-spot·litter-arm은 보행·굴착, litter-demo는 단독 자동 굴착을 연결한다.
 두 Spot 모드는 탑뷰 지도를 먼저 저장하고, 센서와 분리한 SpotFrontView 및 전면 RGB·시맨틱·열원·연기 탐지 창도 연다.
@@ -96,12 +96,20 @@ async def open_scene():
         path = str(Path(path).parents[1] / "postfire_world_refined_smooth/effects_litter/Smooth_Embers.usda")
     if Path(path).parent.name == "effects_litter":
         runtime = Path(path).parents[2] / "runtime"
-        if version != "visual-v2" and os.environ.get("FIRE_DIGGER_DARK_BACKGROUND", "1") == "1":
+        if version != "visual-v2":
             match_capture = version == "v2-low" and os.environ.get("FIRE_DIGGER_SMOKE_LIGHTING", "1") == "1"
             lighting = runpy.run_path(str(runtime / "litter_lighting.py"))
-            lighting["darken_background"](stage, capture_sun=pilot["sun"] if match_capture else None)
+            lighting["apply_lighting"](
+                stage, path, enabled=os.environ.get("FIRE_DIGGER_DARK_BACKGROUND", "1") == "1",
+                capture_sun=pilot["sun"] if match_capture else None,
+            )
         litter_tools = runpy.run_path(str(runtime / "litter_rake.py"))
-        if os.environ.get("FIRE_DIGGER_FULL_LEAVES") != "1":
+        if os.environ.get("FIRE_DIGGER_FULL_LEAVES") == "1":
+            # PC B 전달본의 250장 레이어만 이번 세션에서 제외해 원본 밀도를 복원한다.
+            leaves = Path(path).with_name("Leaves_250.usdc")
+            if leaves.is_file():
+                stage.MuteLayer(str(leaves.resolve()))
+        else:
             litter_tools["thin_leaves"](stage)
         litter_tools["label_temperatures"](stage, Path(path).parent)
         # USD의 온도는 유지하고 이 낙엽 장면의 카메라 매핑에는 클래스만 포함한다.
@@ -188,7 +196,7 @@ async def open_scene():
                             yaw_deg = math.degrees(math.atan2(dy, dx))
                             print(f"[Smooth] {label} 정면 {math.hypot(dx, dy):.2f} m · 스폰 {spawn} · yaw {yaw_deg:.2f}°")
                         else:
-                            # 평지 정책은 경사가 완만한 지점에서 선택한 낙엽 방향으로 시작한다.
+                            # 기존 평지 정책은 경사가 완만한 지점에서 선택한 낙엽 방향으로 시작한다. Phase 5도 같은 위치를 쓴다.
                             spawn, yaw_deg = {"1": ((5.60, -2.575), -134.85),
                                               "2": ((-7.275, 4.375), 52.01)}[pile]
                         drive = adapter["SpotArmExcavateBridge"](
