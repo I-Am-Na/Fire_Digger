@@ -2,19 +2,27 @@
 # 원본, v2(완화 지형), v2-low(단차 추가 완화), v2-low-trees(탄 나무), visual-v2(원본 지형)에서 잔불 8개(낙엽 장면은 매립 2개 포함)의 열원 번짐과 Flow 연기를 준비한다.
 # build/check는 앱 없는 USD 처리, sky는 상공 3분할, heat/rgb는 지면 확인용이다.
 # litter-arm은 기본으로 첫 매립 잔불 앞에서 시작, litter-spot은 학습 보행을 쓰며 두 모드 모두 맵 예열 후 ROS 2 브리지를 켠다.
-# thermal은 기존 ember_vision 소스에 Smooth 전용 설정과 잔불 좌표를 전달한다.
+# thermal은 기존 ember_vision 소스에 Smooth 전용 설정과 잔불 좌표를 전달한다. litter-demo는 PC A 단독 자동 굴착이다.
 set -eo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 sim="${ISAAC_ROOT:-$HOME/isaacsim}"
 world="$here/postfire_world_refined_smooth"
 trees=0
-unset FIRE_DIGGER_TREE_HEAT_LENGTH_M
+unset FIRE_DIGGER_TREE_HEAT_LENGTH_M FIRE_DIGGER_LOCAL_DIG
 if [[ "${1:-}" == v2-low-trees ]]; then
     trees=1
     # 공유 YAML은 보존하고 나무 장면의 뷰어와 ROS 열화상에 같은 감쇠 길이를 쓴다.
     export FIRE_DIGGER_TREE_HEAT_LENGTH_M=0.8
     echo "[Smooth] v2-low-trees · 열 확산 감쇠 길이 ${FIRE_DIGGER_TREE_HEAT_LENGTH_M} m"
     shift
+    if [[ "${1:-}" == litter-demo ]]; then
+        case "${2:-buried}" in
+            buried|buried2) ;;
+            *) echo "단독 굴착 대상은 buried 또는 buried2입니다." >&2; exit 2 ;;
+        esac
+        export FIRE_DIGGER_LOCAL_DIG=1
+        set -- litter-arm "${2:-buried}"
+    fi
     case "${1:-litter-spot}" in
         litter|litter-spot|litter-arm|litter-thermal|litter-yolo|build|check|litter-build|litter-check) ;;
         *) echo "v2-low-trees는 낙엽 장면 전용입니다." >&2; exit 2 ;;

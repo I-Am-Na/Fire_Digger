@@ -1,14 +1,11 @@
-"""curriculum_phase5_best.pt 모델 적용 굴착 모션 단위 테스트 (Isaac Sim GUI/ROS 2 데몬 불필요).
-역할: 실제 best5 체크포인트(curriculum_phase5_best.pt)와 postfire 지형 높이맵을 로드해
-      spot_arm_excavate_bridge의 보행 RL 추론, 1·2차 접지/폴백, 순응(어드미턴스) 제어, 장애물 감지,
-      RETRACT 복귀 및 ExcavationFSM 폐루프 연동을 검증한다.
-연동: isaac_sim/spot_arm_excavate_bridge.py, isaac_sim/spot_rl_policy.py, ember_mission/excavation_core.py.
-실행: cd isaac_sim && python3 -m pytest -v test_spot_arm_excavate_bridge.py
+"""Isaac Sim GUI와 ROS 2 데몬 없이 Spot 보행과 굴착 브리지를 시험한다.
+실제 curriculum_phase5_best.pt와 postfire 높이맵으로 spot_rl_policy와 ExcavationFSM 연동을 검증한다.
+ROS 명령 처리 상한, 경사면 수직 하강, 접촉력 방향, 접지·폴백, 시간 초과 시 후진 차단, 순응 제어, 장애물 감지, 회수, Stop 초기화와 Pause 복귀를 확인한다.
+실행: python3 -m pytest -v isaac_sim/test_spot_arm_excavate_bridge.py
 """
 
 from __future__ import annotations
 
-import importlib
 import json
 import math
 import sys
@@ -241,6 +238,241 @@ def _step_bridge_updates(bridge, n_steps: int, dt: float = 0.02, force_fn=None):
 
 
 # ───────────────────────── 테스트 케이스 ─────────────────────────
+@pytest.mark.parametrize("state", ["POSITIONING", "PLANTED", "OBSTRUCTED", "RETRACTING"])
+def test_stop_resets_excavation_and_allows_new_position(monkeypatch, state):
+    bridge_mod, rl_mod = _import_bridge(monkeypatch)
+    bridge, _, _ = _make_bridge_with_best5(bridge_mod, rl_mod)
+    bridge.arm_state = bridge.target_final_state = state
+    bridge.arm_cur.fill(0.4)
+    bridge._apply_arm_angles()
+    bridge.phase_waypoints = [bridge.arm_cur.copy()]
+    bridge.cmd_vel[0] = -0.2
+    bridge.force_hold_active = state == "PLANTED"
+    bridge.force_descend_active = state == "POSITIONING"
+    bridge.cur_target_base_xyz = [1., .2, -.1]
+    bridge.cur_dig_depth = .15
+    bridge.fallback_plant_z = -.1
+    bridge.last_cmd_t = bridge.last_update_t = bridge.last_status_t = 10.
+    bridge.force_descend_elapsed = bridge.cur_pitch_rad = bridge.pitch_filt = .5
+    bridge.fz_filt = bridge.fx_filt = bridge.last_fz = bridge.last_fx = 40.
+    bridge.last_terrain_z = bridge.last_tip_z = bridge.cur_ground_z = 1.
+    paths = ["previous"]
+    bridge.litter_rake = types.SimpleNamespace(reset_path=paths.clear)
+
+    bridge._on_stop(None)
+    assert not bridge.ready and not paths
+    assert bridge.arm_state == bridge.target_final_state == "STOWED"
+    assert not bridge.phase_waypoints and not bridge.cmd_vel.any()
+    assert not bridge.force_hold_active and not bridge.force_descend_active
+    assert bridge.last_cmd_t == bridge.last_update_t == bridge.last_status_t == 0.
+    assert bridge.force_descend_elapsed == bridge.cur_pitch_rad == bridge.pitch_filt == 0.
+    assert bridge.fz_filt == bridge.fx_filt == bridge.last_fz == bridge.last_fx == 0.
+    assert bridge.last_terrain_z == bridge.last_tip_z == bridge.cur_ground_z == 0.
+    assert bridge.cur_target_base_xyz == [.8, 0., -.45]
+    assert bridge.cur_dig_depth == .05 and bridge.fallback_plant_z == -.45
+    for i, key in enumerate(bridge_mod.ARM_KEYS):
+        assert bridge.arm_cur[i] == pytest.approx(bridge_mod.STOW_RAD[key])
+        assert bridge.joint_ops[key][0].value == pytest.approx(bridge_mod.STOW_DEG[key])
+
+    bridge._on_physics_step(bridge.physics_dt)
+    _step_bridge_updates(bridge, 1)
+    status = bridge.arm_status_pub.messages[-1]
+    assert status["state"] == "STOWED" and not status["contact"]
+    assert status["force_z_n"] == status["force_x_n"] == 0.
+    bridge._on_arm_cmd(types.SimpleNamespace(data='{"cmd":"POSITION","target_base_xyz":[0.76,0,-0.5]}'))
+    _step_bridge_updates(bridge, 80, force_fn=lambda: (True, 12., 3.))
+    assert bridge.arm_state == "PLANTED"
+
+
+def test_pause_keeps_arm_and_resumes_descent(monkeypatch):
+    bridge_mod, rl_mod = _import_bridge(monkeypatch)
+    bridge, _, _ = _make_bridge_with_best5(bridge_mod, rl_mod)
+    timeline = types.SimpleNamespace(is_playing=lambda: False)
+    monkeypatch.setattr(bridge_mod.omni.timeline, "get_timeline_interface", lambda: timeline)
+    bridge.arm_state = "POSITIONING"
+    bridge.force_descend_active = True
+    bridge.force_descend_elapsed = .3
+    bridge.last_update_t = 1.
+    before = bridge.arm_cur.copy()
+    bridge._on_update(None)
+    assert bridge.ready and bridge.arm_state == "POSITIONING"
+    np.testing.assert_array_equal(bridge.arm_cur, before)
+    assert bridge.force_descend_elapsed == .3
+    timeline.is_playing = lambda: True
+    bridge._on_update(None)
+    assert bridge.force_descend_elapsed == pytest.approx(.32)
+
+
+def test_command_batch_reaches_arm_and_stops_on_idle(monkeypatch):
+    """주행 명령 뒤의 POSITION을 같은 프레임에 처리하고 빈 큐는 한 번만 조회한다."""
+    bridge_mod, rl_mod = _import_bridge(monkeypatch)
+    bridge, _, _ = _make_bridge_with_best5(bridge_mod, rl_mod)
+    bridge.surface = lambda x, y: 0.
+    reverse = types.SimpleNamespace(
+        linear=types.SimpleNamespace(x=-.2, y=0.), angular=types.SimpleNamespace(z=0.)
+    )
+    position = types.SimpleNamespace(data='{"cmd":"POSITION","target_base_xyz":[0.76,0,-0.5]}')
+    pending = [(bridge._on_cmd_vel, reverse)] * 3 + [
+        (bridge._on_arm_cmd, position), (bridge._on_cmd_vel, reverse)
+    ]
+    calls = []
+
+    def spin_once(node, timeout_sec):
+        assert node is bridge.node and timeout_sec == 0.
+        calls.append(None)
+        if pending:
+            callback, msg = pending.pop(0)
+            callback(msg)
+
+    monkeypatch.setattr(sys.modules["rclpy"], "spin_once", spin_once)
+    monkeypatch.setattr(bridge_mod, "time", types.SimpleNamespace(monotonic=lambda: 1., perf_counter=lambda: 1.))
+    bridge._on_update(None)
+    assert bridge.arm_state == "POSITIONING" and not bridge.cmd_vel.any()
+    assert not pending and len(calls) == 6
+    bridge._on_update(None)
+    assert len(calls) == 7
+
+
+@pytest.mark.parametrize("fps", [5, 10, 20])
+def test_command_batch_with_20hz_velocity(monkeypatch, fps):
+    """20 Hz 주행 중 한 번 들어온 팔 명령을 해당 업데이트에서 처리한다."""
+    bridge_mod, rl_mod = _import_bridge(monkeypatch)
+    bridge, _, _ = _make_bridge_with_best5(bridge_mod, rl_mod)
+    bridge.surface = lambda x, y: 0.
+    velocity = types.SimpleNamespace(
+        linear=types.SimpleNamespace(x=.2, y=0.), angular=types.SimpleNamespace(z=0.)
+    )
+    position = types.SimpleNamespace(data='{"cmd":"POSITION","target_base_xyz":[0.76,0,-0.5]}')
+    pending = []
+    now = 1.
+
+    def spin_once(node, timeout_sec):
+        nonlocal now
+        now += .0002
+        if pending:
+            callback, msg = pending.pop(0)
+            callback(msg)
+
+    monkeypatch.setattr(sys.modules["rclpy"], "spin_once", spin_once)
+    monkeypatch.setattr(bridge_mod, "time", types.SimpleNamespace(monotonic=lambda: now, perf_counter=lambda: now))
+    for frame in range(fps):
+        now = 1. + frame / fps
+        pending.extend([(bridge._on_cmd_vel, velocity)] * (20 // fps))
+        if frame == fps - 1:
+            pending.append((bridge._on_arm_cmd, position))
+        bridge._on_update(None)
+        assert not pending
+    assert bridge.arm_state == "POSITIONING" and not bridge.cmd_vel.any()
+
+
+@pytest.mark.parametrize("cost, expected", [(0., 8), (.00075, 3), (.003, 1)])
+def test_command_batch_bounds_and_resume(monkeypatch, cost, expected):
+    """지속 유입에도 횟수 또는 시간 한도에서 중단하고 다음 프레임에 처리를 재개한다."""
+    bridge_mod, rl_mod = _import_bridge(monkeypatch)
+    bridge, _, _ = _make_bridge_with_best5(bridge_mod, rl_mod)
+    calls = []
+
+    def clock():
+        return 1. + len(calls) * cost
+
+    monkeypatch.setattr(bridge_mod, "time", types.SimpleNamespace(monotonic=clock, perf_counter=clock))
+
+    def spin_once(node, timeout_sec):
+        assert timeout_sec == 0.
+        calls.append(None)
+        bridge._on_arm_cmd(types.SimpleNamespace(data='{"cmd":"HOLD"}'))
+
+    monkeypatch.setattr(sys.modules["rclpy"], "spin_once", spin_once)
+    for frame in (1, 2):
+        bridge._on_update(None)
+        assert len(calls) == frame * expected
+        assert bridge.arm_state == "STOWED"
+
+
+def test_stop_discards_pending_ros_commands(monkeypatch):
+    """Stop 전 대기 명령은 폐기하고 기립 후 새 구독에서만 명령을 받는다."""
+    bridge_mod, rl_mod = _import_bridge(monkeypatch)
+    bridge, _, _ = _make_bridge_with_best5(bridge_mod, rl_mod)
+    monkeypatch.setitem(sys.modules, "geometry_msgs.msg", types.SimpleNamespace(Twist=object))
+    queues = {}
+
+    def subscribe(msg_type, topic, callback, qos):
+        assert topic not in queues
+        queues[topic] = (callback, [])
+        return topic
+
+    def spin_once(node, timeout_sec):
+        for callback, pending in queues.values():
+            if pending:
+                callback(pending.pop(0))
+                break
+
+    monkeypatch.setattr(sys.modules["rclpy"], "spin_once", spin_once)
+    bridge.node = types.SimpleNamespace(create_subscription=subscribe, destroy_subscription=queues.pop)
+    bridge._command_qos = object()
+    position = types.SimpleNamespace(data='{"cmd":"POSITION","target_base_xyz":[0.76,0,-0.5]}')
+    reverse = types.SimpleNamespace(
+        linear=types.SimpleNamespace(x=-.2, y=0.), angular=types.SimpleNamespace(z=0.)
+    )
+    bridge._on_update(None)
+    for _ in range(2):
+        queues["/excavate/arm_command"][1].append(position)
+        queues["/cmd_vel"][1].append(reverse)
+        bridge._on_stop(None)
+        bridge._on_update(None)
+        assert not queues
+        bridge._on_physics_step(bridge.physics_dt)
+        _step_bridge_updates(bridge, 3)
+        assert bridge.arm_state == "STOWED" and not bridge.cmd_vel.any()
+        assert set(queues) == {"/excavate/arm_command", "/cmd_vel"}
+
+    queues["/cmd_vel"][1].append(reverse)
+    _step_bridge_updates(bridge, 1)
+    assert bridge.cmd_vel[0] == pytest.approx(-.2)
+    queues["/excavate/arm_command"][1].append(position)
+    queues["/cmd_vel"][1].append(reverse)
+    _step_bridge_updates(bridge, 2)
+    assert bridge.arm_state == "POSITIONING" and not bridge.cmd_vel.any()
+
+
+@pytest.mark.parametrize("heading", [math.radians(-72), math.radians(175)])
+def test_local_demo_approaches_drags_and_stows(monkeypatch, heading):
+    """두 출발 방향에서 이상적인 속도 추종과 모의 접촉을 사용해 Play 한 회를 확인한다."""
+    bridge_mod, rl_mod = _import_bridge(monkeypatch)
+    from runtime.litter_demo import LitterDemo
+
+    bridge, loco, _ = _make_bridge_with_best5(bridge_mod, rl_mod)
+    bridge._command_qos = object()
+    target = {"id": "Ember_00", "x": 2.65 * math.cos(heading), "y": 2.65 * math.sin(heading), "z": 0.}
+    bridge.local_demo = LitterDemo(target)
+    pile = types.SimpleNamespace(ember=types.SimpleNamespace(GetName=lambda: target["id"]), exposed=False)
+    bridge.litter_rake = types.SimpleNamespace(piles=[pile], reset_path=lambda: None)
+    bridge._read_rake_forces = lambda: (True, 12., 0.)
+    robot = loco.robot
+    robot.pos[:] = [0., 0., .55]
+    yaw = heading + .12
+    dt = .02
+    phases = []
+    for _ in range(1500):
+        yaw += bridge.cmd_vel[2] * dt
+        robot.quat[:] = [math.cos(yaw/2), 0., 0., math.sin(yaw/2)]
+        robot.lin_vel[:2] = bridge.cmd_vel[0] * np.array([math.cos(yaw), math.sin(yaw)])
+        robot.pos += robot.lin_vel * dt
+        bridge._on_physics_step(dt)
+        bridge._on_update(None)
+        phase = bridge.local_demo.phase
+        if not phases or phase != phases[-1]:
+            phases.append(phase)
+        if phase == "DONE":
+            break
+    assert phases == ["READY", "APPROACH", "POSITIONING", "DIGGING", "RETRACTING", "DONE"]
+    assert bridge.local_demo.fsm.dragged_distance_m >= .50
+    assert bridge.arm_state == "STOWED" and not bridge.cmd_vel.any()
+    assert bridge._arm_sub is None and bridge._vel_sub is None
+    bridge._on_stop(None)
+    assert bridge.local_demo.phase == "READY" and bridge.demo_dt == 0.
+
+
 def test_best5_checkpoint_selected_and_valid(monkeypatch):
     """실제 curriculum_phase5_best.pt 선택·로드, 가중치 유한성, 지형 높이맵 로드를 검증."""
     bridge_mod, rl_mod = _import_bridge(monkeypatch)
@@ -365,17 +597,265 @@ def test_excavation_motion_shallow_and_deep_contact_flow(monkeypatch):
     assert fallback_by_mode[0.12] < fallback_by_mode[0.05]
 
 
-def test_position_fallback_plant_without_contact_sensor(monkeypatch):
-    """접촉 반력이 0N이어도 안전 폴백 높이/타임아웃으로 PLANTED에 도달하는지 검증."""
+def test_rake_sensor_frame_and_force_directions(monkeypatch):
+    """Isaac Sim 5.1의 실수 힘과 월드 충격량을 실제 브리지 입력으로 전달한다."""
+    bridge_mod, rl_mod = _import_bridge(monkeypatch)
+    bridge, loco, _ = _make_bridge_with_best5(bridge_mod, rl_mod)
+    frame = {"in_contact": True, "force": 40.0}
+
+    class Sensor:
+        def __init__(self, **kwargs):
+            self.initialized = False
+
+        def initialize(self):
+            self.initialized = True
+
+        def add_raw_contact_data_to_frame(self):
+            assert self.initialized
+            frame["contacts"] = []
+
+        def get_current_frame(self):
+            return frame
+
+    monkeypatch.setitem(sys.modules, "isaacsim.sensors.physics", types.SimpleNamespace(ContactSensor=Sensor))
+    bridge._init_contact_sensor()
+    assert bridge.contact_sensor_available and "contacts" in frame
+    frame["contacts"] = [{"impulse": [0., 0., .2]}]
+    assert bridge._read_rake_forces() == pytest.approx((True, 40., 0.))
+    # 차체가 월드 Y축을 향할 때 월드 X축 충격량은 횡방향이다.
+    loco.robot.quat[:] = [math.sqrt(.5), 0., 0., math.sqrt(.5)]
+    frame["contacts"] = [{"impulse": [.2, 0., 0.]}]
+    assert bridge._read_rake_forces() == pytest.approx((True, 0., 0.))
+    frame["contacts"] = [{"impulse": [0., -.12, .16]}]
+    assert bridge._read_rake_forces() == pytest.approx((True, 32., 24.))
+    frame["contacts"] = [
+        {"body0": "/World/RakePhysicsCollider", "impulse": [0., .06, .08]},
+        {"body1": "/World/RakePhysicsCollider", "impulse": [0., -.06, -.08]},
+    ]
+    assert bridge._read_rake_forces() == pytest.approx((True, 32., 24.))
+    frame["in_contact"] = False
+    assert bridge._read_rake_forces() == (False, 0., 0.)
+
+
+def test_rake_scalar_without_direction_and_sensor_recovery(monkeypatch, capsys):
+    bridge_mod, rl_mod = _import_bridge(monkeypatch)
+    bridge, _, _ = _make_bridge_with_best5(bridge_mod, rl_mod)
+    frame = {"in_contact": True, "force": 40.}
+    bridge.contact_sensor_available = True
+    bridge.rake_contact_sensor = types.SimpleNamespace(get_current_frame=lambda: frame)
+    bridge.arm_state = "POSITIONING"
+    bridge.force_descend_active = True
+    _step_bridge_updates(bridge, 2)
+    assert bridge.arm_state == "POSITIONING"
+    assert bridge.last_sensor_force_n == 40.
+    assert capsys.readouterr().out.count("40.0 N") == 1
+    frame["contacts"] = [{"impulse": [0., 0., float("nan")]}]
+    assert bridge._read_rake_forces()[1:] == (0., 0.)
+    frame["contacts"] = [{"impulse": [0., 0., .2]}]
+    _step_bridge_updates(bridge, 1)
+    assert bridge.arm_state == "PLANTED"
+    assert bridge.arm_status_pub.messages[-1]["force_z_n"] > 0.
+    bridge._on_stop(None)
+    assert bridge.last_sensor_force_n == 0.
+
+
+def test_horizontal_sensor_load_does_not_plant_and_stops_drag(monkeypatch):
+    """견인축 저항만 있는 경우 접지 임계값과 장애물 임계값을 구분한다."""
+    bridge_mod, rl_mod = _import_bridge(monkeypatch)
+    bridge, _, _ = _make_bridge_with_best5(bridge_mod, rl_mod)
+    frame = {"in_contact": True, "force": 180., "contacts": [{"impulse": [-.9, 0., 0.]}]}
+    bridge.contact_sensor_available = True
+    bridge.rake_contact_sensor = types.SimpleNamespace(get_current_frame=lambda: frame)
+    bridge.arm_state = "POSITIONING"
+    bridge.force_descend_active = True
+    _step_bridge_updates(bridge, 5)
+    assert bridge.arm_state == "POSITIONING"
+    assert bridge.last_fz == 0. and bridge.last_fx > bridge_mod.FORCE_OBSTRUCT_X_N
+    frame.update(force=12., contacts=[{"impulse": [0., 0., .06]}])
+    _step_bridge_updates(bridge, 1)
+    assert bridge.arm_state == "PLANTED"
+    bridge._on_arm_cmd(types.SimpleNamespace(data='{"cmd":"HOLD"}'))
+    frame.update(force=180., contacts=[{"impulse": [-.9, 0., 0.]}])
+    _step_bridge_updates(bridge, 5)
+    assert bridge.arm_state == "OBSTRUCTED" and not bridge.force_hold_active
+
+
+def test_tip_gap_pairs_each_tooth_with_its_ground(monkeypatch):
+    """다른 이빨의 지면 높이를 섞거나 이전 프레임 간격을 재사용하지 않는다."""
+    bridge_mod, _ = _import_bridge(monkeypatch)
+    bridge = bridge_mod.SpotArmExcavateBridge()
+    bridge.rake_root_path = "/TestRake"
+    prim = types.SimpleNamespace(IsValid=lambda: True)
+    stage = types.SimpleNamespace(GetPrimAtPath=lambda path: prim)
+    context = types.SimpleNamespace(get_stage=lambda: stage)
+    monkeypatch.setattr(bridge_mod.omni.usd, "get_context", lambda: context)
+    transform = types.SimpleNamespace(Transform=lambda point: (point[0], point[1], 1. + point[1]))
+    xform = types.SimpleNamespace(ComputeLocalToWorldTransform=lambda time: transform)
+    monkeypatch.setattr(bridge_mod.UsdGeom, "Xformable", lambda prim: xform, raising=False)
+    bridge.surface = lambda x, y: 1. + y - (.015 if y > .1 else .05)
+    assert bridge._read_rake_forces() == (False, 0., 0.)
+    assert bridge.tip_clearance == pytest.approx(.015)
+    assert bridge.last_tip_z - bridge.last_terrain_z == pytest.approx(.015)
+    bridge.surface = lambda x, y: None
+    assert bridge._read_rake_forces() == (False, 0., 0.)
+    assert bridge.tip_clearance is None
+
+
+def _finish_hover(bridge):
+    for _ in range(100):
+        _step_bridge_updates(bridge, 1)
+        if not bridge.phase_waypoints:
+            return
+    pytest.fail("호버 목표 도달 실패")
+
+
+@pytest.mark.parametrize("roll,pitch", [(0, 0), (0, -10), (0, -20), (0, 10), (0, 20), (-15, 0), (15, 0), (12, -17)])
+def test_slope_vertical_descent(monkeypatch, roll, pitch):
+    """PC B 입력으로 경사면 접지점을 복원하고 차체 이동 후에도 월드 수직 경로를 유지한다."""
+    monkeypatch.syspath_prepend(str(MISSION_SRC_DIR))
+    from ember_mission.excavation_core import map_point_to_base_link
+
+    bridge_mod, rl_mod = _import_bridge(monkeypatch)
+    bridge, loco, _ = _make_bridge_with_best5(bridge_mod, rl_mod)
+    r, p, yaw = np.radians([roll, pitch, 63])
+    cr, cp, cy = np.cos([r, p, yaw])
+    sr, sp, sy = np.sin([r, p, yaw])
+    heading = np.array([[cy, -sy, 0], [sy, cy, 0], [0, 0, 1]])
+    rotation = (heading @ [[cp, 0, sp], [0, 1, 0], [-sp, 0, cp]]
+                @ [[1, 0, 0], [0, cr, -sr], [0, sr, cr]])
+    a, b, c = np.cos(np.array([r, p, yaw]) / 2)
+    d, e, f = np.sin(np.array([r, p, yaw]) / 2)
+    robot = loco.robot
+    robot.quat = np.array([a*b*c + d*e*f, d*b*c - a*e*f, a*e*c + d*b*f, a*b*f - d*e*c])
+    robot.pos = np.array([3., -2., 1.72])
+    normal = rotation[:, 2]
+    origin = robot.pos.copy()
+    bridge.surface = lambda x, y: 1.2 - normal[:2] @ ([x, y] - origin[:2]) / normal[2]
+    ember = origin + heading @ [.78, .13, 0]
+    ember[2] = bridge.surface(*ember[:2])
+    raw = map_point_to_base_link(ember, *origin, yaw)
+    expected = ember + heading @ [.14, 0, 0]
+    expected[2] = bridge.surface(*expected[:2]) + .08
+    bridge._on_arm_cmd(types.SimpleNamespace(data=json.dumps({"cmd": "POSITION", "target_base_xyz": raw})))
+
+    def check_target(height):
+        world = robot.pos + rotation @ bridge.cur_target_base_xyz
+        np.testing.assert_allclose(world, expected + [0, 0, height], atol=1e-9)
+
+    check_target(.44)
+    _finish_hover(bridge)
+    robot.pos += [.01, -.015, .025]
+    for step in range(1, 94):
+        bridge._step_descent(.02, False, 0.)
+        check_target(max(0., .44 - step * .02 * .24))
+    assert bridge.arm_state == "POSITIONING"
+    bridge.tip_clearance = .09
+    for _ in range(20):
+        bridge._step_descent(.02, False, 0.)
+    check_target(-.08)
+    assert bridge.arm_state == "POSITIONING"
+
+    # 차체가 수평으로 복귀해도 지면 아래로 추가 하강하지 않는다.
+    rotation = heading
+    original_quat = robot.quat
+    robot.quat = np.array([c, 0., 0., f])
+    bridge._step_descent(.02, False, 0.)
+    check_target(-.08)
+    robot.quat = original_quat
+    bridge._step_descent(.02, False, 0.)
+    targets = []
+    solve = bridge_mod._solve_2link_ik
+
+    def record_lift(xyz, pitch_rad):
+        targets.append(xyz)
+        return solve(xyz, pitch_rad)
+
+    monkeypatch.setattr(bridge_mod, "_solve_2link_ik", record_lift)
+    bridge._on_arm_cmd(types.SimpleNamespace(data='{"cmd":"RETRACT"}'))
+    world_up = np.array([-sp, cp * sr, cp * cr])
+    assert robot.pos[2] + world_up @ targets[0] == pytest.approx(expected[2] - .08 + .30)
+
+
+@pytest.mark.parametrize("depth", [.05, .15])
+def test_position_fallback_plant_without_contact_sensor(monkeypatch, depth):
+    """센서가 없어도 목표·관절·실제 끝단 거리 조건을 모두 충족한 뒤에만 접지한다."""
     bridge_mod, rl_mod = _import_bridge(monkeypatch)
     bridge, _loco, _meta = _make_bridge_with_best5(bridge_mod, rl_mod)
-
+    bridge.surface = lambda x, y: 0.
     bridge._on_arm_cmd(types.SimpleNamespace(
-        data=json.dumps({"cmd": "POSITION", "target_base_xyz": [0.76, 0.0, -0.50], "dig_depth_m": 0.05})
+        data=json.dumps({"cmd": "POSITION", "target_base_xyz": [0.76, 0.0, -0.50], "dig_depth_m": depth})
     ))
-    _step_bridge_updates(bridge, 180, force_fn=lambda: (False, 0.0, 0.0))
-    assert bridge.arm_state == "PLANTED"
-    assert bridge.force_descend_active is False
+    body_z, _ = bridge._robot_body_z_and_pitch()
+
+    def no_force():
+        bridge.tip_clearance = bridge.cur_target_base_xyz[2] + body_z
+        return False, 0., 0.
+
+    _finish_hover(bridge)
+    _step_bridge_updates(bridge, 75, force_fn=no_force)
+    assert bridge.force_descend_elapsed == pytest.approx(1.5)
+    assert bridge.arm_state == "POSITIONING"
+    assert bridge.cur_target_base_xyz[2] - bridge.fallback_plant_z == pytest.approx(.08)
+    _step_bridge_updates(bridge, 17)
+    assert bridge.arm_state == "POSITIONING"
+    _step_bridge_updates(bridge, 30)
+    assert bridge.arm_state == "PLANTED" and not bridge.force_descend_active
+    assert 0 <= bridge.tip_clearance <= .02
+
+
+def test_late_frame_cannot_report_success_after_deadline(monkeypatch):
+    bridge_mod, rl_mod = _import_bridge(monkeypatch)
+    bridge, _, _ = _make_bridge_with_best5(bridge_mod, rl_mod)
+    bridge.arm_state = "POSITIONING"
+    bridge.force_descend_active = True
+    bridge.force_descend_elapsed = 2.6
+    bridge.last_update_t = bridge_mod.time.monotonic() - .5
+    bridge._read_rake_forces = lambda: (True, 40., 0.)
+    bridge._on_update(None)
+    assert bridge.arm_state == "OBSTRUCTED"
+    assert not bridge.arm_status_pub.messages[-1]["contact"]
+
+
+@pytest.mark.parametrize("gap", [None, .021, float("nan"), .01])
+def test_failed_plant_stops_and_retracts(monkeypatch, gap):
+    """지면 미확인, 거리 초과 또는 관절 추종 실패 시 PC B가 견인 없이 회수한다."""
+    bridge_mod, rl_mod = _import_bridge(monkeypatch)
+    monkeypatch.syspath_prepend(str(MISSION_SRC_DIR))
+    from ember_mission.excavation_core import ExcavationConfig, ExcavationFSM, RobotSnapshot
+
+    bridge, _, _ = _make_bridge_with_best5(bridge_mod, rl_mod)
+    fsm = ExcavationFSM(ExcavationConfig())
+    snap = RobotSnapshot(0., 0., .52, 0., 0., 0., 0., 2., "STOWED")
+    assert fsm.start((.76, 0., 0.), .05, .50, 15., snap) is None
+    bridge._on_arm_cmd(types.SimpleNamespace(data='{"cmd":"POSITION","target_base_xyz":[0.76,0,-0.52]}'))
+    _finish_hover(bridge)
+    if gap == .01:
+        monkeypatch.setattr(bridge_mod, "ARM_SLEW_RATE_RAD_S", 0.)
+    bridge.tip_clearance = gap
+    _step_bridge_updates(bridge, 149, force_fn=lambda: (False, 0., 0.))
+    assert bridge.arm_state == "POSITIONING"
+    _step_bridge_updates(bridge, 1)
+    assert bridge.arm_state == "OBSTRUCTED" and not bridge.force_descend_active
+    assert not any(msg["contact"] for msg in bridge.arm_status_pub.messages)
+    bridge._on_arm_cmd(types.SimpleNamespace(data='{"cmd":"HOLD"}'))
+    assert not bridge.force_hold_active
+    bridge._on_cmd_vel(types.SimpleNamespace(
+        linear=types.SimpleNamespace(x=-.15, y=0.), angular=types.SimpleNamespace(z=0.)))
+    assert bridge.cmd_vel[0] == 0.
+    monkeypatch.setattr(bridge_mod, "ARM_SLEW_RATE_RAD_S", 2.5)
+    sent = False
+    for _ in range(200):
+        snap.arm_state = bridge.arm_status_pub.messages[-1]["state"]
+        out = fsm.step(.02, snap)
+        assert out.cmd_vel_x == 0. and out.arm_cmd != "HOLD"
+        if out.arm_cmd == "RETRACT" and not sent:
+            bridge._on_arm_cmd(types.SimpleNamespace(data='{"cmd":"RETRACT"}'))
+            sent = True
+        if out.done:
+            break
+        _step_bridge_updates(bridge, 1)
+    assert sent and out.done and not out.success and out.error_code == "OBSTRUCTION"
+    assert bridge.arm_state == "STOWED"
 
 
 def test_digging_compliance_admittance_and_obstruction(monkeypatch):

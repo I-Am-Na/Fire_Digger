@@ -1,7 +1,7 @@
-"""Isaac Sim 5.1 Spot 보행과 후진 견인 굴착 브리지.
-일반 PostFire는 험지 RL, Smooth는 평지 정책과 지형별 스폰·낙엽 처리를 사용한다.
-/cmd_vel과 /excavate/arm_command를 받아 지면을 따라 갈퀴를 제어하고 /excavate/arm_status를 발행한다.
-runtime/setup_sensor_graph.py가 /odom과 /tf를 발행한다.
+"""Isaac Sim 5.1 Spot 보행과 후진 견인 굴착 브리지. 경사면에서는 월드 수직 하강 목표를 차체 자세로 역변환한다.
+일반 PostFire는 험지 RL, Smooth는 평지 정책과 지형별 스폰·낙엽 처리를 사용한다. 접촉력은 센서 크기와 충격량 방향으로 계산한다.
+/cmd_vel과 /excavate/arm_command는 프레임별 횟수·시간을 제한해 처리한다. 단독 시연도 /excavate/arm_status를 발행한다.
+runtime/setup_sensor_graph.py가 /odom과 /tf를 발행한다. Stop 시 팔과 주행을 초기화하고 Pause 시 자세를 유지한다. 하강 중 접지 실패는 OBSTRUCTED로 보고한다.
 """
 
 from __future__ import annotations
@@ -24,6 +24,7 @@ from pxr import Gf, Usd, UsdGeom, UsdPhysics
 
 # ── 설정 상수 ──
 SPOT_PATH = "/World/Spot"
+RAKE_COLLIDER_PATH = "/World/RakePhysicsCollider"
 DEFAULT_SPAWN_XYZ = (0.0, 0.0, 0.80)  # terrain_meta.json 이 없을 때만 사용
 SPAWN_Z_CLEARANCE_M = 0.80         # terrain_meta spawn_xyz(지면) 위 여유 높이 (m, create_postfire_world.py 권장 +0.80m)
 
@@ -42,6 +43,8 @@ PHYSICS_DT = 0.005 if LOCOMOTION == "rl" else 1.0 / 500.0   # RL: 학습 sim.dt(
 RENDERING_DT = 0.02
 PUBLISH_ODOM = False               # setup_sensor_graph.py(ROBOT="spot")가 /odom·/tf 발행. 센서 그래프 없이 단독 실행 시에만 True
 CMD_TIMEOUT_S = 0.5
+COMMAND_SPINS_PER_FRAME = 8
+COMMAND_BUDGET_S = 0.002  # 실행 중인 콜백은 끝까지 처리하고 다음 호출 전에 검사한다.
 
 # 지형 높이 조회 (갈퀴 접지·반력 모델·충돌체 보정 기준면)
 WORLD_DIR_CANDIDATES = tuple(      # terrain_meta.json / terrain_height.npy 탐색 경로
@@ -55,7 +58,7 @@ GROUND_IGNORE_PATH_KEYS = (        # 지면으로 보지 않는 충돌체 (로�
 RAKE_TIP_CLEARANCE_SHALLOW_M = 0.08  # 1차(얕은 쓸기) 폴백 접지 시 지면 위 갈퀴 끝 높이 (m)
 RAKE_TIP_CLEARANCE_DEEP_M = 0.055    # 2차(강한 파기) 폴백 접지 시 지면 위 갈퀴 끝 높이 (m)
 RAKE_PLANT_X_OFFSET_M = 0.14         # 목표점보다 앞에 접지해 후진 견인 시 목표 위를 긁고 지나가도록 하는 오프셋 (m)
-RAKE_PLANT_X_MAX_M = 0.92            # 팔 리치 한계 (base_link x, m)
+RAKE_PLANT_X_MAX_M = 0.92            # 수평 전방 접지 거리 상한 (yaw 기준, m)
 
 # prepare_spot.py 및 EXCAVATION_ROS2_GUIDE 1.4절과 동일한 STOW 각도(deg)
 STOW_DEG = {"sh0": 0.0, "sh1": -160.0, "el0": 167.0, "el1": 0.0, "wr0": -7.0, "wr1": 0.0, "f1x": 0.0}
@@ -77,7 +80,8 @@ FORCE_LPF_ALPHA = 0.30             # 접촉 반력 저역통과 필터(EMA) 계�
 FORCE_DEADBAND_N = 1.5             # 목표 힘 부근 미세 불감대 (N, 보행 진동 무시)
 FORCE_DRAG_RELIEF_X_N = 75.0       # 수평 저항 과다 시 갈퀴 살짝 들기 시작 기준 (N)
 FORCE_OBSTRUCT_X_N = 115.0         # 고정 장애물(OBSTRUCTED) 판정 수평 저항 (N)
-FORCE_SENSOR_TIMEOUT_S = 1.5       # 하강 시작 후 접촉 미감지 시 폴백 전환 시간 (s)
+FORCE_SENSOR_TIMEOUT_S = 3.0       # 하강 시작 후 접지를 확인하지 못하면 실패 처리하는 시간 (s)
+PLANT_GAP_M = 0.02                 # 힘 미감지 시 허용하는 끝단과 해당 지면 사이의 거리 (m)
 
 # 지형 침투 반력 모델 (Kinematic 갈퀴 ↔ Static 지형 사이에는 PhysX 반력이 없으므로 침투 깊이로 보완)
 SOIL_STIFFNESS_N_PER_M = 800.0     # 토양 수직 강성 (1.5 cm 침투 = 12 N)
@@ -224,7 +228,7 @@ def carb_float3(x: float, y: float, z: float):
 
 def _create_rake_kinematic_collider(stage) -> tuple:
     """Articulation 바깥의 독립 Kinematic 복합 충돌체 생성 (갈퀴 mount·bar·4발 tooth 실제 형상 1:1 반영)."""
-    col_path = "/World/RakePhysicsCollider"
+    col_path = RAKE_COLLIDER_PATH
     if stage.GetPrimAtPath(col_path).IsValid():
         stage.RemovePrim(col_path)
 
@@ -494,8 +498,22 @@ class SpotArmExcavateBridge:
         self.odom_pub = None
         self._tl_sub = None
         self._update_sub = None
+        self._command_qos = None
+        self._command_received = False
+        self._arm_sub = None
+        self._vel_sub = None
+        self.local_demo = None
 
+        self.terrain = TerrainHeight() if self.surface is None else None
         self.cmd_vel = np.zeros(3, dtype=np.float32)
+        self._reset_control()
+
+    def _reset_control(self) -> None:
+        """브리지 생성과 Timeline Stop에서 같은 주행·굴착 초기값을 사용한다."""
+        self.cmd_vel.fill(0)
+        self.demo_dt = 0.
+        if self.local_demo is not None:
+            self.local_demo.reset()
         self.last_cmd_t = 0.0
         self.arm_state = "STOWED"
         self.arm_cur = np.array([STOW_RAD[k] for k in ARM_KEYS], dtype=np.float32)
@@ -511,9 +529,14 @@ class SpotArmExcavateBridge:
         self.cur_pitch_rad = 0.0
         self.cur_target_base_xyz = [0.80, 0.0, -0.45]
         self.fallback_plant_z = -0.45
+        self.plant_world = np.zeros(3)
+        self.descent_offset_m = 0.0
+        self.tip_clearance = None
         self.force_descend_active = False
         self.force_descend_elapsed = 0.0
         self.force_hold_active = False
+        self.last_sensor_force_n = 0.0
+        self._sensor_warning = False
         self.last_fz = 0.0
         self.last_fx = 0.0
         self.fz_filt = 0.0
@@ -521,7 +544,6 @@ class SpotArmExcavateBridge:
         self.pitch_filt = 0.0
         self.last_terrain_z = 0.0
         self.last_tip_z = 0.0
-        self.terrain = TerrainHeight() if self.surface is None else None
         self.cur_ground_z = 0.0            # 현재 굴착 목표점의 지면 높이 (map z, m)
 
     def _dict_to_vec(self, d: dict[str, float]) -> np.ndarray:
@@ -553,10 +575,26 @@ class SpotArmExcavateBridge:
         yaw = math.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
         return float(pos[0]), float(pos[1]), yaw
 
-    def _base_to_world_xy(self, bx: float, by: float) -> tuple[float, float]:
-        rx, ry, yaw = self._robot_pose_xy_yaw()
-        c, s_ = math.cos(yaw), math.sin(yaw)
-        return rx + c * bx - s_ * by, ry + s_ * bx + c * by
+    def _arm_pose(self):
+        """같은 프레임의 차체 원점과 base_link → map 회전행렬, pitch를 반환한다. Isaac 순서는 wxyz."""
+        if self.spot is None or not self.ready:
+            return np.array([0., 0., .52]), np.eye(3), 0.
+        pos, q = self.spot.robot.get_world_pose()
+        q = np.asarray(q, dtype=float)
+        w, x, y, z = q / np.linalg.norm(q)
+        rotation = np.array([
+            [1 - 2*(y*y + z*z), 2*(x*y - w*z), 2*(x*z + w*y)],
+            [2*(x*y + w*z), 1 - 2*(x*x + z*z), 2*(y*z - w*x)],
+            [2*(x*z - w*y), 2*(y*z + w*x), 1 - 2*(x*x + y*y)],
+        ])
+        pitch = math.asin(float(np.clip(-rotation[2, 0], -1., 1.)))
+        return np.asarray(pos, dtype=float), rotation, pitch
+
+    def _set_descent_target(self, pos, rotation):
+        """접지점은 map에 고정하고 월드 수직 변위를 매 프레임 팔 좌표로 변환한다."""
+        plant = rotation.T @ (self.plant_world - pos)
+        self.fallback_plant_z = float(plant[2])
+        self.cur_target_base_xyz = (plant + rotation[2] * self.descent_offset_m).tolist()
 
     def _ground_z_at(self, x: float, y: float, fallback: float) -> float:
         z = self.surface(x, y) if self.surface else self.terrain.z(x, y)
@@ -605,19 +643,53 @@ class SpotArmExcavateBridge:
             from isaacsim.sensors.physics import ContactSensor
 
             self.rake_contact_sensor = ContactSensor(
-                prim_path="/World/RakePhysicsCollider/ContactSensor",
+                prim_path=f"{RAKE_COLLIDER_PATH}/ContactSensor",
                 name="rake_contact_sensor",
                 min_threshold=0.1,
                 max_threshold=1000.0,
                 radius=-1.0,
             )
             self.rake_contact_sensor.initialize()
+            self.rake_contact_sensor.add_raw_contact_data_to_frame()
             self.contact_sensor_available = True
             print("[arm_bridge] ContactSensor 초기화 완료 → 힘/순응 제어 활성", flush=True)
         except Exception as exc:
             self.rake_contact_sensor = None
             self.contact_sensor_available = False
             print(f"[arm_bridge] ContactSensor 미사용 ({exc}) → 거리 기반 안전 폴백 사용", flush=True)
+
+    def _sensor_components(self, reading) -> tuple[float, float]:
+        """월드 Z와 수평 견인축으로 투영한다. 스칼라 힘만으로 접지 방향을 추정하지 않는다."""
+        force = np.asarray(reading["force"], dtype=float)
+        if not np.isfinite(force).all():
+            raise ValueError("유효하지 않은 센서 힘")
+        if force.shape == (3,):
+            # 기존 벡터 입력은 브리지의 견인·수직축 성분이다.
+            self.last_sensor_force_n = float(np.linalg.norm(force))
+            return abs(float(force[2])), abs(float(force[0]))
+        if force.ndim != 0 or force < 0:
+            raise ValueError("센서 힘 형식 오류")
+        self.last_sensor_force_n = float(force)
+        if self.last_sensor_force_n == 0.:
+            return 0., 0.
+
+        # Isaac Sim 5.1의 force는 N 단위 크기다. 접촉 쌍 순서를 갈퀴 기준으로 맞춘다.
+        impulse = np.zeros(3)
+        for contact in reading.get("contacts", ()):
+            vector = np.asarray(contact["impulse"], dtype=float)
+            if vector.shape != (3,) or not np.isfinite(vector).all():
+                raise ValueError("접촉 충격량 형식 오류")
+            if contact.get("body1") == RAKE_COLLIDER_PATH:
+                impulse -= vector
+            else:
+                impulse += vector
+        magnitude = float(np.linalg.norm(impulse))
+        if magnitude <= 1e-10 or not math.isfinite(magnitude):
+            raise ValueError("접촉 충격량 방향 없음")
+        fx, fy, fz = impulse * (self.last_sensor_force_n / magnitude)
+        _, _, yaw = self._robot_pose_xy_yaw()
+        drag = fx * math.cos(yaw) + fy * math.sin(yaw)
+        return abs(float(fz)), abs(float(drag))
 
     def _read_rake_forces(self) -> tuple[bool, float, float]:
         """갈퀴 접촉 여부 및 (수직 반력 fz, 수평 저항 fx) [N] 반환 (PhysX ContactSensor + 곡면 침투 모델 결합)."""
@@ -626,44 +698,45 @@ class SpotArmExcavateBridge:
         fx = 0.0
 
         # 1) PhysX ContactSensor (동적 낙엽·장애물 반력)
+        self.last_sensor_force_n = 0.0
         if self.contact_sensor_available and self.rake_contact_sensor is not None:
             try:
                 reading = self.rake_contact_sensor.get_current_frame()
                 if reading and reading.get("in_contact", False):
-                    force = reading.get("force", (0.0, 0.0, 0.0))
                     in_contact = True
-                    fx = abs(float(force[0]))
-                    fz = abs(float(force[2]))
-            except Exception:
-                pass
+                    fz, fx = self._sensor_components(reading)
+                self._sensor_warning = False
+            except Exception as exc:
+                if not self._sensor_warning:
+                    print(f"[arm_bridge] 접촉력 성분 계산 실패 · {self.last_sensor_force_n:.1f} N · "
+                          f"{exc} · 지형 반력 사용", flush=True)
+                    self._sensor_warning = True
 
+        self.tip_clearance = None
         # 2) 실제 지형 표면 침투 기반 물리 반력 모델 (Kinematic↔Static 반력 보완)
         if self.rake_root_path:
             stage = omni.usd.get_context().get_stage()
             rake_prim = stage.GetPrimAtPath(self.rake_root_path)
             if rake_prim.IsValid():
                 xf_mat = UsdGeom.Xformable(rake_prim).ComputeLocalToWorldTransform(Usd.TimeCode.Default())
-                max_pen = 0.0
-                best_surf_z = -1e9
-                min_tip_z = 9.9
+                # 경사면에서는 각 이빨의 높이와 바로 아래 지면을 한 쌍으로 비교한다.
                 for name, c, s in RAKE_PARTS:
                     if not name.startswith("tooth"):
                         continue
                     pt = xf_mat.Transform(Gf.Vec3d(c[0], c[1], c[2] - s[2] * 0.5))
-                    wx, wy, wz = float(pt[0]), float(pt[1]), float(pt[2])
-                    sz = self._ground_z_at(wx, wy, self.cur_ground_z)
-                    pen = sz - wz
-                    if wz < min_tip_z:
-                        min_tip_z = wz
-                    if pen > max_pen:
-                        max_pen = pen
-                        best_surf_z = sz
-                    elif max_pen == 0.0 and sz > best_surf_z:
-                        best_surf_z = sz
-                self.last_terrain_z = best_surf_z if best_surf_z > -1e8 else self.cur_ground_z
-                self.last_tip_z = min_tip_z if min_tip_z < 9.0 else 0.0
-                if max_pen > 0.0:
-                    terrain_fz = SOIL_STIFFNESS_N_PER_M * max_pen
+                    wx, wy, wz = map(float, pt)
+                    if not all(map(math.isfinite, (wx, wy, wz))):
+                        continue
+                    sz = self.surface(wx, wy) if self.surface else self.terrain.z(wx, wy)
+                    if sz is None or not math.isfinite(sz):
+                        continue
+                    gap = wz - sz
+                    if self.tip_clearance is None or gap < self.tip_clearance:
+                        self.tip_clearance = gap
+                        self.last_terrain_z = sz
+                        self.last_tip_z = wz
+                if self.tip_clearance is not None and self.tip_clearance < 0.0:
+                    terrain_fz = SOIL_STIFFNESS_N_PER_M * -self.tip_clearance
                     terrain_fx = SOIL_FRICTION_MU * terrain_fz
                     in_contact = True
                     fz = max(fz, terrain_fz)
@@ -672,6 +745,7 @@ class SpotArmExcavateBridge:
         return in_contact, fz, fx
 
     def _on_arm_cmd(self, msg) -> None:
+        self._command_received = True
         try:
             data = json.loads(msg.data)
         except json.JSONDecodeError:
@@ -684,23 +758,29 @@ class SpotArmExcavateBridge:
                 return
             t_xyz = tuple(float(v) for v in raw)
             dig_depth = float(data.get("dig_depth_m", 0.05))
-            body_z, pitch = self._robot_body_z_and_pitch()
+            pos, rotation, pitch = self._arm_pose()
+            body_z = float(pos[2])
+            # PC B의 map_point_to_base_link는 yaw만 적용한다. 수평 오프셋도 같은 기준으로 복원한다.
+            yaw = math.atan2(rotation[1, 0], rotation[0, 0])
+            c, s = math.cos(yaw), math.sin(yaw)
             x_plant = min(RAKE_PLANT_X_MAX_M, t_xyz[0] + RAKE_PLANT_X_OFFSET_M)
             # 접지 지점의 실제 지면 높이 (map z). 조회 실패 시 서버가 보낸 목표 높이(= 탐지 좌표 z, 지표면) 사용
-            plant_wx, plant_wy = self._base_to_world_xy(x_plant, t_xyz[1])
+            plant_wx = pos[0] + c * x_plant - s * t_xyz[1]
+            plant_wy = pos[1] + s * x_plant + c * t_xyz[1]
             self.cur_ground_z = self._ground_z_at(plant_wx, plant_wy, body_z + t_xyz[2])
             self.last_terrain_z = self.cur_ground_z
             tip_clearance = RAKE_TIP_CLEARANCE_SHALLOW_M if dig_depth <= 0.08 else RAKE_TIP_CLEARANCE_DEEP_M
-            z_plant_base = self.cur_ground_z + tip_clearance - body_z
-            hover_z = z_plant_base + 0.44
+            self.plant_world = np.array([plant_wx, plant_wy, self.cur_ground_z + tip_clearance])
+            self.descent_offset_m = 0.44
+            self._set_descent_target(pos, rotation)
 
             self.cur_dig_depth = dig_depth
             self.cur_pitch_rad = pitch
-            self.fallback_plant_z = z_plant_base
-            self.cur_target_base_xyz = [x_plant, t_xyz[1], hover_z]
+            self.tip_clearance = None
+            self.cmd_vel.fill(0)
 
             # 1) 준비 위치(hover)로 이동 후, _on_update에서 접촉력이 느껴질 때까지 하강
-            hover_xyz = (x_plant, t_xyz[1], hover_z)
+            hover_xyz = tuple(self.cur_target_base_xyz)
             self.phase_waypoints = [
                 self._dict_to_vec(_solve_2link_ik(hover_xyz, pitch, rake_pitch_target_rad=RAKE_PITCH_HOVER_RAD)),
             ]
@@ -714,22 +794,32 @@ class SpotArmExcavateBridge:
             self.pitch_filt = pitch
             mode_str = "1차(얕은 쓸기)" if dig_depth <= 0.08 else "2차(강한 파기)"
             print(
-                f"[arm_bridge] POSITION 수신 [{mode_str}]: base=({x_plant:.2f}, {t_xyz[1]:.2f}) "
-                f"map=({plant_wx:.2f}, {plant_wy:.2f}) ground_z={self.cur_ground_z:.2f}m fallback_z={z_plant_base:.2f}m",
+                f"[arm_bridge] POSITION 수신 [{mode_str}]: horizontal=({x_plant:.2f}, {t_xyz[1]:.2f}) "
+                f"map=({plant_wx:.2f}, {plant_wy:.2f}) ground_z={self.cur_ground_z:.2f}m fallback_z={self.fallback_plant_z:.2f}m",
                 flush=True,
             )
         elif cmd == "HOLD":
+            if self.arm_state != "PLANTED":
+                return
             self.phase_waypoints = []
             self.force_descend_active = False
             self.force_hold_active = True
         elif cmd == "RETRACT":
+            self.cmd_vel.fill(0)
             self.force_descend_active = False
             self.force_hold_active = False
-            body_z, pitch = self._robot_body_z_and_pitch()
+            pos, rotation, pitch = self._arm_pose()
+            up = rotation[2]
             # 현재 갈퀴 높이(cur_target_base_xyz[2])에서 위로 +0.20m 수직 상승 (곡면 위에서도 아래로 꽂히지 않음)
-            lift_z = min(0.25, max(self.cur_target_base_xyz[2] + 0.20, self.last_terrain_z + 0.30 - body_z))
-            lift_x = max(0.65, min(0.85, self.cur_target_base_xyz[0]))
-            lift_vec = self._dict_to_vec(_solve_2link_ik((lift_x, self.cur_target_base_xyz[1], lift_z), pitch))
+            current = np.asarray(self.cur_target_base_xyz)
+            lift_height = max(0.20, self.last_terrain_z + 0.30 - pos[2] - up @ current)
+            lift = current + up * lift_height
+            lift[0] = np.clip(lift[0], 0.65, 0.85)
+            # 전방 거리 제한으로 달라진 월드 높이를 기존 관절 목표 상한 내에서 보상한다.
+            if up[2] > 1e-6:
+                lift[2] += (lift_height - up @ (lift - current)) / up[2]
+            lift_z = lift[2] = min(0.25, lift[2])
+            lift_vec = self._dict_to_vec(_solve_2link_ik(tuple(lift), pitch))
             stow_vec = self._dict_to_vec(STOW_RAD)
             self.phase_waypoints = [lift_vec, stow_vec]
             self.arm_state = "RETRACTING"
@@ -741,19 +831,53 @@ class SpotArmExcavateBridge:
             print(f"[arm_bridge] EXPOSE 구간 도달 target_map={tgt} (물리 갈퀴 견인으로 soil_cover 제거 진행 중)", flush=True)
 
     def _on_cmd_vel(self, msg) -> None:
+        self._command_received = True
+        if self.arm_state in ("POSITIONING", "OBSTRUCTED", "RETRACTING"):
+            self.cmd_vel.fill(0)
+            return
         self.cmd_vel[0] = max(-0.5, min(0.8, float(msg.linear.x)))
         self.cmd_vel[1] = max(-0.3, min(0.3, float(msg.linear.y)))
         self.cmd_vel[2] = max(-0.8, min(0.8, float(msg.angular.z)))
         self.last_cmd_t = time.monotonic()
 
+    def _process_commands(self) -> None:
+        """명령을 기다리지 않고 처리한다. 명령 콜백이 없거나 예산을 소진하면 제어로 복귀한다."""
+        import rclpy
+
+        deadline = time.perf_counter() + COMMAND_BUDGET_S
+        for _ in range(COMMAND_SPINS_PER_FRAME):
+            # spin_once의 반환값으로는 명령 수신 여부를 알 수 없다.
+            self._command_received = False
+            rclpy.spin_once(self.node, timeout_sec=0.0)
+            if not self._command_received or time.perf_counter() >= deadline:
+                break
+
+    def _subscribe_commands(self) -> None:
+        from geometry_msgs.msg import Twist
+        from std_msgs.msg import String
+
+        if self._arm_sub is None:
+            self._arm_sub = self.node.create_subscription(
+                String, "/excavate/arm_command", self._on_arm_cmd, self._command_qos
+            )
+        if self._vel_sub is None:
+            self._vel_sub = self.node.create_subscription(
+                Twist, "/cmd_vel", self._on_cmd_vel, self._command_qos
+            )
+
     def _on_stop(self, _event) -> None:
-        if self.litter_rake is not None:
-            self.litter_rake.reset_path()
         # Pause 후 계속할 때는 주행 위치를 유지한다. Stop 후에만 재배치한다.
         self.ready = self.init_failed = False
         self.init_fail = 0
-        self.cmd_vel.fill(0)
-        self.last_cmd_t = 0.
+        self._reset_control()
+        # 구독 큐에 남은 이전 굴착·후진 명령까지 버리고 기립 후 다시 구독한다.
+        if self.node is not None:
+            for subscription in (self._arm_sub, self._vel_sub):
+                if subscription is not None:
+                    self.node.destroy_subscription(subscription)
+        self._arm_sub = self._vel_sub = None
+        self._apply_arm_angles()
+        self._sync_rake_collider()
 
     def _initialize_stance(self):
         if self.surface is None:
@@ -806,6 +930,8 @@ class SpotArmExcavateBridge:
                     omni.timeline.get_timeline_interface().pause()
             return
 
+        if self.local_demo is not None:
+            self.demo_dt += step_size
         cmd = self.cmd_vel if (time.monotonic() - self.last_cmd_t) <= CMD_TIMEOUT_S else np.zeros(3)
         self.spot.forward(step_size, cmd)
         now = time.monotonic()
@@ -820,23 +946,86 @@ class SpotArmExcavateBridge:
                   f"downhill_cmd={requested:.3f} downhill_actual={measured:.3f} m/s "
                   f"arm={self.arm_state}", flush=True)
 
-    def _on_update(self, event) -> None:
-        if self.node is None:
+    def _fail_plant(self, fz):
+        self.force_descend_active = False
+        self.force_hold_active = False
+        self.arm_state = "OBSTRUCTED"
+        self.cmd_vel.fill(0)
+        print(f"[arm_bridge] 접지 시간 초과 · Fz={fz:.1f}N · 간격(m)={self.tip_clearance} → OBSTRUCTED", flush=True)
+
+    def _step_descent(self, dt, in_contact, fz):
+        """하강 시작부터 3초 동안 수직 반력 또는 목표와 실제 끝단 위치로 접지를 확인한다."""
+        if self.force_descend_elapsed > FORCE_SENSOR_TIMEOUT_S + 1e-9:
+            self._fail_plant(fz)
             return
-        import rclpy
+        threshold = FORCE_CONTACT_SHALLOW_N if self.cur_dig_depth <= 0.08 else FORCE_CONTACT_DEEP_N
+        if in_contact and fz >= threshold:
+            self.force_descend_active = False
+            self.arm_state = "PLANTED"
+            print(f"[arm_bridge] 지면 접촉 감지(Fz={fz:.1f}N >= {threshold:.1f}N) → PLANTED", flush=True)
+            return
+
+        # 힘 기반 하강 중 미감지 시 fallback_plant_z 도달 후 같은 프레임의 관절과 끝단을 대조한다.
+        pos, rotation, pitch = self._arm_pose()
+        gap = self.tip_clearance
+        reached = self.descent_offset_m <= 1e-4
+        limit = 0.0
+        if reached:
+            limit = self.descent_offset_m
+            if gap is not None and math.isfinite(gap) and gap > PLANT_GAP_M:
+                # 1차 목표 여유(얕은 8cm, 깊은 5.5cm) 안에서만 추가 하강한다.
+                limit = max(self.cur_ground_z - self.plant_world[2], self.descent_offset_m - gap)
+        self.descent_offset_m = max(limit, self.descent_offset_m - FORCE_DESCEND_RATE_MPS * dt)
+        self._set_descent_target(pos, rotation)
+        target = self.cur_target_base_xyz
+        goal = self._dict_to_vec(
+            _solve_2link_ik(tuple(target), pitch, rake_pitch_target_rad=RAKE_PITCH_DIG_RAD)
+        )
+        error = goal - self.arm_cur
+        if reached and gap is not None and abs(gap) <= PLANT_GAP_M and np.max(np.abs(error)) < .02:
+            self.force_descend_active = False
+            self.arm_state = "PLANTED"
+            print(f"[arm_bridge] 목표·관절 도달 및 끝단 간격 {gap:.3f}m → PLANTED", flush=True)
+            return
+        if self.force_descend_elapsed >= FORCE_SENSOR_TIMEOUT_S - 1e-9:
+            self._fail_plant(fz)
+            return
+        max_step = ARM_SLEW_RATE_RAD_S * dt
+        self.arm_cur = self.arm_cur + np.clip(error, -max_step, max_step)
+        self._apply_arm_angles()
+
+    def _on_update(self, event) -> None:
+        if self.node is None or not self.ready:
+            return
+        if not omni.timeline.get_timeline_interface().is_playing():
+            # 일시정지 시간을 하강·관절 보간 시간에 포함하지 않는다.
+            self.last_update_t = 0.0
+            return
         from nav_msgs.msg import Odometry
         from std_msgs.msg import String
 
-        rclpy.spin_once(self.node, timeout_sec=0.0)
-        if not self.ready or not omni.timeline.get_timeline_interface().is_playing():
-            return
-
-        now = time.monotonic()
-        if self.last_update_t <= 0.0:
-            dt = 0.02
+        if self.local_demo is not None:
+            # 단독 시연에서는 외부 팔·속도 명령을 구독하지 않는다.
+            if self.demo_dt <= 0.:
+                return
+            elapsed = self.demo_dt
+            self.demo_dt = 0.
+            self.local_demo.step(self, elapsed)
+            self.last_cmd_t = time.monotonic()
+        elif self._command_qos is not None and (self._arm_sub is None or self._vel_sub is None):
+            self._subscribe_commands()
         else:
-            dt = max(1e-3, min(0.25, now - self.last_update_t))
-        self.last_update_t = now
+            self._process_commands()
+
+        if self.local_demo is None:
+            now = time.monotonic()
+            if self.last_update_t <= 0.0:
+                elapsed = 0.02
+            else:
+                elapsed = now - self.last_update_t
+            self.last_update_t = now
+        # 관절의 한 프레임 이동량만 제한하고, 하강 제한 시간에는 전체 경과 시간을 반영한다.
+        dt = max(1e-3, min(0.25, elapsed))
         in_contact, fz, fx = self._read_rake_forces()
         self.fz_filt = FORCE_LPF_ALPHA * fz + (1.0 - FORCE_LPF_ALPHA) * self.fz_filt
         self.fx_filt = FORCE_LPF_ALPHA * fx + (1.0 - FORCE_LPF_ALPHA) * self.fx_filt
@@ -853,32 +1042,8 @@ class SpotArmExcavateBridge:
                 if not self.phase_waypoints and not self.force_descend_active:
                     self.arm_state = self.target_final_state
         elif self.force_descend_active:
-            # 힘 기반 하강: 지면 반력이 임계치를 넘을 때까지 하강 (센서 미작동/타임아웃 시 fallback_plant_z 폴백)
-            self.force_descend_elapsed += dt
-            contact_thresh = FORCE_CONTACT_SHALLOW_N if self.cur_dig_depth <= 0.08 else FORCE_CONTACT_DEEP_N
-            if in_contact and fz >= contact_thresh:
-                self.force_descend_active = False
-                self.arm_state = "PLANTED"
-                print(f"[arm_bridge] 지면 접촉 감지(Fz={fz:.1f}N >= {contact_thresh:.1f}N) → PLANTED", flush=True)
-            else:
-                self.cur_target_base_xyz[2] = max(
-                    self.fallback_plant_z,
-                    self.cur_target_base_xyz[2] - FORCE_DESCEND_RATE_MPS * dt,
-                )
-                _, pitch = self._robot_body_z_and_pitch()
-                goal = self._dict_to_vec(
-                    _solve_2link_ik(tuple(self.cur_target_base_xyz), pitch, rake_pitch_target_rad=RAKE_PITCH_DIG_RAD)
-                )
-                max_step = ARM_SLEW_RATE_RAD_S * dt
-                self.arm_cur = self.arm_cur + np.clip(goal - self.arm_cur, -max_step, max_step)
-                self._apply_arm_angles()
-
-                reached_fallback = self.cur_target_base_xyz[2] <= (self.fallback_plant_z + 1e-4)
-                timed_out = self.force_descend_elapsed >= FORCE_SENSOR_TIMEOUT_S
-                if (reached_fallback and float(np.max(np.abs(goal - self.arm_cur))) < 0.02) or timed_out:
-                    self.force_descend_active = False
-                    self.arm_state = "PLANTED"
-                    print(f"[arm_bridge] 안전 폴백 높이 도달(z={self.cur_target_base_xyz[2]:.2f}m) → PLANTED", flush=True)
+            self.force_descend_elapsed += elapsed
+            self._step_descent(dt, in_contact, fz)
         elif self.force_hold_active:
             # DIGGING 중 순응(어드미턴스) 제어: EMA 필터 + 불감대 적용으로 떨림 없이 곡면 추종
             if in_contact and self.fx_filt > FORCE_OBSTRUCT_X_N:
@@ -985,7 +1150,6 @@ class SpotArmExcavateBridge:
 
     async def setup(self) -> None:
         import rclpy
-        from geometry_msgs.msg import Twist
         from nav_msgs.msg import Odometry
         from rclpy.qos import QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
         from std_msgs.msg import String
@@ -1056,15 +1220,17 @@ class SpotArmExcavateBridge:
             rclpy.init()
         self.node = rclpy.create_node("spot_arm_excavate_bridge")
         reliable = QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE)
-        self.node.create_subscription(String, "/excavate/arm_command", self._on_arm_cmd, reliable)
-        self.node.create_subscription(Twist, "/cmd_vel", self._on_cmd_vel, reliable)
+        self._command_qos = reliable
         self.arm_status_pub = self.node.create_publisher(String, "/excavate/arm_status", reliable)
         if self.publish_odom:
             self.odom_pub = self.node.create_publisher(Odometry, "/odom", qos_profile_sensor_data)
 
         stream = omni.kit.app.get_app().get_update_event_stream()
         self._update_sub = stream.create_subscription_to_pop(self._on_update, name="spot_arm_excavate_update")
-        print("[arm_bridge] 노란 Spot + 팔·갈퀴 배치 완료! Play(▶)를 누른 뒤 /excavate_ember Goal을 보내세요.", flush=True)
+        if self.local_demo is not None:
+            print("[arm_bridge] 단독 시연 준비 · 전면 카메라 연결 후 Play를 누르세요.", flush=True)
+        else:
+            print("[arm_bridge] 노란 Spot + 팔·갈퀴 배치 완료! Play(▶)를 누른 뒤 /excavate_ember Goal을 보내세요.", flush=True)
 
     def cleanup(self) -> None:
         if self.world is not None:
@@ -1091,6 +1257,7 @@ class SpotArmExcavateBridge:
             except Exception:
                 pass
             self.node = None
+        self._arm_sub = self._vel_sub = None
 
 
 def main() -> None:
