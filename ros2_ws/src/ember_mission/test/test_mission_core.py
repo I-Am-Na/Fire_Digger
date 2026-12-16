@@ -9,10 +9,12 @@ import math
 from ember_mission.mission_core import (
     MissionConfig,
     build_mission_state_payload,
+    classify_verify_error,
     compute_approach_pose,
     compute_view_pose,
     decide_after_excavation,
     dig_depth_for_attempt,
+    is_critical_excavation_failure,
     parse_ember_detected,
     parse_mission_command,
 )
@@ -76,3 +78,29 @@ def test_mission_state_payload_and_parsers():
 
     det = parse_ember_detected(json.dumps({"stage": "suspect", "x": 1.0, "y": 2.0, "z": 0.0}))
     assert det is not None and det["stage"] == "suspect"
+
+
+def test_critical_excavation_failure_classification():
+    assert is_critical_excavation_failure("TIMEOUT", "RETRACT_TIMEOUT: Arm did not confirm STOWED") is True
+    assert is_critical_excavation_failure("OBSTRUCTION", "OBSTRUCTION: stuck; RETRACT_TIMEOUT: arm state=RETRACTING") is True
+    assert is_critical_excavation_failure("TIMEOUT", "SIM_CLOCK_STALLED: /clock not advancing") is True
+    # 순찰 재개 가능한 실패들
+    assert is_critical_excavation_failure("TIP_RISK", "Tilt limit exceeded") is False
+    assert is_critical_excavation_failure("OBSTRUCTION", "OBSTRUCTION: Robot stalled") is False
+    assert is_critical_excavation_failure("BACK_BLOCKED", "Back clearance too small") is False
+    assert is_critical_excavation_failure("OUT_OF_REACH", "Target out of reach") is False
+    assert is_critical_excavation_failure("TIMEOUT", "ARM_STATUS_TIMEOUT: /excavate/arm_status never received") is False
+
+
+def test_classify_verify_error_codes():
+    assert classify_verify_error("NO_FRAME: No /thermal/image_raw frame received") == "RETRY_WAIT"
+    assert classify_verify_error("STALE_FRAME: Thermal frame stale (age>2.0s)") == "RETRY_WAIT"
+    assert classify_verify_error("SAME_FRAME: AFTER_EXCAVATE requires a newer thermal frame") == "RETRY_WAIT"
+    assert classify_verify_error("NO_TF: TF lookup failed") == "RETRY_WAIT"
+    assert classify_verify_error("NO_CAMERA: Camera intrinsics unavailable") == "RETRY_WAIT"
+    assert classify_verify_error("OUT_OF_FOV: Suspect point is outside camera FOV") == "RETRY_REALIGN"
+    assert classify_verify_error("BEHIND_CAMERA: Suspect point is behind camera") == "RETRY_REALIGN"
+    assert classify_verify_error("NO_VALID_PIXELS: Projected ROI has no valid thermal pixels") == "RETRY_REALIGN"
+    assert classify_verify_error("SNAPSHOT_FAILED: Failed to save") == "GIVE_UP"
+    assert classify_verify_error("BAD_MODE: Unsupported mode") == "GIVE_UP"
+    assert classify_verify_error("") == "GIVE_UP"
