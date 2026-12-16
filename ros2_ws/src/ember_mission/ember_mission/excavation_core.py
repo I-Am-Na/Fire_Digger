@@ -22,6 +22,7 @@ class ExcavationConfig:
     default_drag_distance_m: float = 0.50
     default_timeout_sec: float = 15.0
     drag_speed_mps: float = 0.15
+    drag_ramp_sec: float = 0.8              # DIGGING 시작 시 0 → drag_speed_mps 소프트 스타트 램프업 시간 (s)
     reach_min_m: float = 0.52               # = (approach_standoff 0.65 - fine_pos_tolerance 0.12)·cos(8°)
     reach_max_m: float = 0.77               # = approach_standoff 0.65 + fine_pos_tolerance 0.12
     lateral_max_m: float = 0.35
@@ -186,6 +187,7 @@ class ExcavationFSM:
         self.target_base_xyz = (0.8, 0.0, 0.0)
 
         self.elapsed_sec = 0.0
+        self.dig_elapsed_sec = 0.0
         self.drag_start_xy: Optional[tuple[float, float]] = None
         self.drag_start_yaw: Optional[float] = None
         self.dragged_distance_m = 0.0
@@ -268,6 +270,7 @@ class ExcavationFSM:
                 dragged_distance_m=0.0,
             )
 
+        self.dig_elapsed_sec = 0.0
         self.phase = "POSITIONING"
         return None
 
@@ -326,6 +329,7 @@ class ExcavationFSM:
         # ── PHASE 2: DIGGING ──
         if self.phase == "DIGGING":
             assert self.drag_start_xy is not None
+            self.dig_elapsed_sec += dt
             d = math.hypot(snap.x - self.drag_start_xy[0], snap.y - self.drag_start_xy[1])
             self.dragged_distance_m = d
 
@@ -371,10 +375,15 @@ class ExcavationFSM:
                             -self.cfg.heading_hold_max_wz,
                             min(self.cfg.heading_hold_max_wz, self.cfg.heading_hold_kp * yaw_err),
                         )
+                    ramp = (
+                        min(1.0, max(0.25, self.dig_elapsed_sec / self.cfg.drag_ramp_sec))
+                        if self.cfg.drag_ramp_sec > 0.0
+                        else 1.0
+                    )
                     return StepOutput(
                         phase="DIGGING",
                         progress=prog,
-                        cmd_vel_x=-abs(self.cfg.drag_speed_mps),
+                        cmd_vel_x=-abs(self.cfg.drag_speed_mps) * ramp,
                         cmd_vel_wz=wz,
                         arm_cmd="HOLD",
                         trigger_expose=trigger_expose,
