@@ -36,6 +36,7 @@
 - **좌표계 통일:** ROS 2, WebSocket, REST API, SQLite의 모든 2D/3D 좌표 `(x, y, z)`는 **`map`(= Sim World) 좌표계, 단위 미터(`float`, m)** 로 통일합니다. 픽셀 좌표 변환은 Frontend 렌더링 레이어에서만 수행합니다.
 - **카메라 프레임 및 인코딩:** `/camera/rgb`(`rgb8`), `/camera/depth`(`32FC1`, m), `/camera/semantic`(`32SC1`), `/camera/camera_info`는 모두 `640×480 @ 10~15Hz`, `BEST_EFFORT`, `frame_id: "camera_optical_frame"`을 따릅니다.
 - **DB 및 이미지 저장:** SQLite(`web/backend/data/fire_digger.db`)에는 메타데이터와 URL 경로만 저장하고, 실제 스냅샷 이미지는 로컬 폴더(`web/backend/static/snapshots/`)에 저장합니다. (DB에 이미지 바이너리 직접 저장 금지)
+- **2차 공식 험지 RL 보행 모델:** 2차 통합 시뮬레이션(PC A, `Smooth_Trees` 포함 경사 험지)의 공식 보행 정책은 **`isaac_sim/rl/checkpoints/curriculum_phase5_best.pt`** (`LOCOMOTION = "rl"`, 200 Hz 물리 / 50 Hz 정책, 필요 시 `FIRE_DIGGER_RL_CKPT`로 지정)를 사용합니다. (평지 기본 `SpotFlatTerrainPolicy` 사용 금지)
 - **파일 최상단 요약 주석:** 새로 작성하거나 주요 수정하는 모든 소스·설정 파일(`.py`, `.ts`, `.tsx`, `.yaml`, `.sql`, `.sh` 등 — JSON·자동 생성 파일 제외)의 최상단에 3~5줄 이내의 간결한 요약 주석을 작성합니다. (① 파일 역할 1~2줄, ② 연동되는 주요 ROS 토픽·API·모듈, ③ 핵심 역할 변경 시 주석 함께 갱신 / 표기: Python `"""..."""`, TS/React `/** ... */`, YAML/Shell/SQL `#`)
 
 ---

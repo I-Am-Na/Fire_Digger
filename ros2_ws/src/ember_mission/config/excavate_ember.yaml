@@ -6,7 +6,7 @@ excavate_ember_server:
     default_dig_depth_m: 0.15
     default_drag_distance_m: 0.50
     default_timeout_sec: 15.0
-    drag_speed_mps: 0.60           # 후진 속도 크기 (발행 시 음수, 내리막→오르막 후진 견인 토크 확보)
+    drag_speed_mps: 0.35           # 후진 속도 크기 (발행 시 음수, 전복 방지 + 오르막 후진 토크 균형)
     # 리치 = 접근 인정 범위: standoff 0.48 ± fine_pos_tolerance 0.25 → [0.23, 0.73] + 낙엽 더미 정착 여유 포함
     reach_min_m: 0.22
     reach_max_m: 0.90
