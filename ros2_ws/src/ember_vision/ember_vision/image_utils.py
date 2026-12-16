@@ -1,7 +1,8 @@
-"""sensor_msgs/Image <-> numpy 변환 (cv_bridge 없이 동작)과 열화상 색·온도 표시.
+"""sensor_msgs/Image <-> numpy 변환 (cv_bridge 없이 동작)과 열화상 색·온도·연기 박스 표시.
 
 cv_bridge 와 numpy 버전 충돌을 피하려고 직접 구현했다.
 imgmsg_to_numpy 는 msg 속성만 읽으므로 ROS 없이도 테스트할 수 있다.
+smoke_plume_box 는 /hotspot/debug_image 에 연기 박스를 기둥 전체로 그릴 때만 쓴다 (위치 계산에는 안 씀).
 """
 import array
 import functools
@@ -219,6 +220,67 @@ def overlay_heat(bgr, temps, hot_mask, smoke_boxes=(), core_mask=None):
         img[core_mask] = heat[core_mask]
     draw_color_bar(img, SPEC_TICKS)
     return img
+
+
+# 화면 표시용 연기 전체 영역 (smoke_plume_box). Lab 값(0~255) 기준
+PLUME_MAX_RISE = 3.0           # 박스 높이의 몇 배 위까지 따라갈지
+PLUME_MIN_BRIGHTER = 6.0       # 같은 줄 배경보다 이만큼 밝아야 연기
+PLUME_MAX_CHROMA_RISE = 3.0    # 배경보다 색이 이만큼 넘게 진하면 연기가 아님 (흙·나무)
+
+
+def _runs(mask):
+    """1차원 bool 배열에서 True 가 이어진 구간 [(시작, 끝)] (끝 포함)."""
+    d = np.diff(np.r_[0, mask.astype(np.int8), 0])
+    return list(zip(np.flatnonzero(d == 1), np.flatnonzero(d == -1) - 1))
+
+
+def smoke_plume_box(bgr, bbox, max_rise=PLUME_MAX_RISE):
+    """연기 모델 박스(기둥 아래쪽)를 위로 이어진 연기 기둥까지 늘린 화면 표시용 박스 (x, y, w, h).
+
+    연기 = 같은 줄 배경(중앙값)보다 밝고 색이 더 진하지 않은 곳. 박스 윗부분의 연기 줄기에서
+    한 줄씩 올라가며 앞 줄과 겹치고 폭·중심이 천천히 변하는 동안만 따라간다 (산등성이 선이나
+    넓은 밝은 흙은 폭이 갑자기 변하거나 옆으로 튀어서 끊긴다). 밑변은 그대로이고 줄이지 않는다.
+    위치 추정에는 쓰지 않는다 (표시 전용).
+    """
+    x, y, w, h = (int(v) for v in bbox)
+    H, W = bgr.shape[:2]
+    x1, x2 = max(0, x), min(W, x + w)                  # 화면 안에 있는 박스 폭
+    top = max(0, int(y - max_rise * h))
+    xa, xb = max(0, x - w), min(W, x + 2 * w)          # 배경을 함께 보도록 좌우로 넓힌 창
+    if w < 2 or h < 4 or x2 - x1 < 2 or y <= top or y >= H or xb - xa < 3:
+        return (x, y, w, h)
+    lab = cv2.cvtColor(np.ascontiguousarray(bgr[top:min(H, y + h), xa:xb]),
+                       cv2.COLOR_BGR2LAB).astype(np.float32)
+    sig = max(1.0, w / 40)
+    light = cv2.GaussianBlur(lab[..., 0], (0, 0), sig)
+    chroma = cv2.GaussianBlur(np.hypot(lab[..., 1] - 128, lab[..., 2] - 128), (0, 0), sig)
+    smoke = ((light - np.median(light, axis=1, keepdims=True) > PLUME_MIN_BRIGHTER)
+             & (chroma - np.median(chroma, axis=1, keepdims=True) < PLUME_MAX_CHROMA_RISE))
+
+    r0 = y - top                                       # 박스 윗변 (창 기준 행)
+    band = smoke[r0:r0 + max(1, h // 4), x1 - xa:x2 - xa].mean(axis=0)
+    if band.max() < 0.5:                               # 박스 윗부분에 연기 줄기가 없다
+        return (x, y, w, h)
+    peak = int(np.argmax(band))
+    l, r = next((a + x1 - xa, b + x1 - xa) for a, b in _runs(band >= 0.5) if a <= peak <= b)
+    gap, best, lo, hi = 0, r0, W, -1
+    for row in range(r0 - 1, -1, -1):
+        width = r - l + 1
+        touch = [(a, b) for a, b in _runs(smoke[row]) if b >= l and a <= r]   # 앞 줄과 겹치는 조각
+        if touch:
+            a, b = touch[0][0], touch[-1][1]
+            if (0.5 * width - 4 <= b - a + 1 <= 1.5 * width + 4
+                    and abs((a + b) - (l + r)) / 2 <= max(2.0, 0.3 * width)):
+                l, r, best, gap = a, b, row, 0
+                lo, hi = min(lo, a), max(hi, b)
+                continue
+        gap += 1
+        if gap > max(3, h // 15):
+            break
+    if r0 - best < max(3, h // 10):                    # 경계가 번진 몇 줄은 연기로 치지 않는다
+        return (x, y, w, h)
+    nx1, nx2, ny = min(x, xa + lo), max(x + w, xa + hi + 1), top + best
+    return (int(nx1), int(ny), int(nx2 - nx1), int(y + h - ny))
 
 
 def draw_temperatures(img, blobs):
