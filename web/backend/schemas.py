@@ -14,6 +14,7 @@ MissionStatus = Literal["RUNNING", "COMPLETED", "STOPPED", "FAILED"]
 MissionState = Literal["IDLE", "PATROL", "APPROACH", "EXCAVATE", "VERIFY"]
 MissionEndReason = Optional[Literal["COMPLETED", "STOPPED", "FAILED"]]
 VisionAlgorithm = Literal["opencv", "yolo"]
+EmberStage = Literal["suspect", "confirmed"]
 
 
 class Waypoint(BaseModel):
@@ -70,6 +71,7 @@ class MissionStopResponse(BaseModel):
 class EmberResponse(BaseModel):
     id: int
     mission_id: str
+    stage: EmberStage = "confirmed"
     x: float
     y: float
     z: float

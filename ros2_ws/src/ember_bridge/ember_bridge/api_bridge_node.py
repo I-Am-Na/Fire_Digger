@@ -20,6 +20,7 @@ from typing import Any
 
 from .bridge_core import (
     OutboundWsBuffer,
+    build_suspect_upload_spec,
     build_ws_envelope,
     classify_ember_detected,
     derive_ws_url,
@@ -153,6 +154,16 @@ def _create_node_class():
                 return
             if kind == 'suspect':
                 self._enqueue_ws('suspect_detected', data)
+                suspect_spec = build_suspect_upload_spec(msg.data)
+                if suspect_spec is not None:
+                    loop = self._loop
+                    if loop is not None and not self._stop_event.is_set():
+                        try:
+                            loop.call_soon_threadsafe(
+                                lambda spec=suspect_spec: asyncio.create_task(self._upload_ember_task(spec))
+                            )
+                        except RuntimeError:
+                            pass
                 return
             if kind == 'confirmed':
                 loop = self._loop
@@ -270,13 +281,14 @@ def _create_node_class():
                 timeout_sec=self.upload_timeout_sec,
                 retries=self.upload_retries,
             )
+            stage_label = '의심' if spec.get('stage') == 'suspect' else '확정'
             if ok and isinstance(result, dict):
                 self.get_logger().info(
-                    f"확정 열원 업로드 성공: id={result.get('id')} mission={result.get('mission_id')} "
-                    f"pos=({result.get('x')}, {result.get('y')}, {result.get('z')})"
+                    f"{stage_label} 열원 업로드 성공: id={result.get('id')} stage={result.get('stage')} "
+                    f"mission={result.get('mission_id')} pos=({result.get('x')}, {result.get('y')}, {result.get('z')})"
                 )
             else:
-                self.get_logger().error(f'확정 열원 업로드 실패: {result}')
+                self.get_logger().error(f'{stage_label} 열원 업로드 실패: {result}')
 
         def shutdown(self) -> None:
             self._stop_event.set()

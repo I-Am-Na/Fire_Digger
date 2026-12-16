@@ -249,6 +249,7 @@ def classify_ember_detected(raw_json: str) -> tuple[str, dict[str, Any] | None]:
 
         return 'confirmed', {
             'mission_id': mission_id,
+            'stage': 'confirmed',
             'x': x,
             'y': y,
             'z': z,
@@ -263,6 +264,49 @@ def classify_ember_detected(raw_json: str) -> tuple[str, dict[str, Any] | None]:
         }
 
     return 'ignore', None
+
+
+def build_suspect_upload_spec(raw_json: str) -> dict[str, Any] | None:
+    """/ember/detected (stage=='suspect') JSON에서 DB 영구 보관용 업로드 스펙을 추출한다."""
+    try:
+        data = json.loads(raw_json)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(data, dict) or data.get('stage') != 'suspect':
+        return None
+    mission_id = data.get('mission_id')
+    if not isinstance(mission_id, str) or not mission_id:
+        return None
+    try:
+        x = float(data['x'])
+        y = float(data['y'])
+        z = float(data['z'])
+        max_temp_c = float(data['max_temp_c'])
+        confidence = float(data.get('confidence', 1.0))
+    except (KeyError, TypeError, ValueError):
+        return None
+    if not all(math.isfinite(v) for v in (x, y, z, max_temp_c, confidence)):
+        return None
+
+    algo = data.get('algorithm', 'opencv')
+    if algo not in VALID_ALGORITHMS:
+        algo = 'opencv'
+
+    return {
+        'mission_id': mission_id,
+        'stage': 'suspect',
+        'x': x,
+        'y': y,
+        'z': z,
+        'max_temp_c': max_temp_c,
+        'confidence': confidence,
+        'algorithm': algo,
+        'detected_at': data.get('detected_at') or utc_now_iso(),
+        'rgb_path': data.get('rgb_path') if isinstance(data.get('rgb_path'), str) else None,
+        'thermal_path': data.get('thermal_path') if isinstance(data.get('thermal_path'), str) else None,
+        'before_rgb_path': None,
+        'before_thermal_path': None,
+    }
 
 
 def translate_ws_to_ros(envelope: dict[str, Any]) -> tuple[str, str] | None:
@@ -327,17 +371,31 @@ async def upload_confirmed_ember(
     retries: int = 3,
     client: Any = None,
 ) -> tuple[bool, dict[str, Any] | str]:
-    """확정 열원 메타데이터와 로컬 JPEG 스냅샷을 POST /api/embers로 업로드한다."""
+    """열원(confirmed 또는 suspect) 메타데이터와 로컬 JPEG 스냅샷을 POST /api/embers로 업로드한다."""
     import httpx
 
-    rgb_file = Path(spec['rgb_path'])
-    thermal_file = Path(spec['thermal_path'])
-    if not rgb_file.is_file() or not thermal_file.is_file():
-        return False, f'Snapshot file missing: rgb={rgb_file.is_file()}, thermal={thermal_file.is_file()}'
+    stage = str(spec.get('stage') or 'confirmed')
+    if stage not in ('suspect', 'confirmed'):
+        stage = 'confirmed'
+
+    rgb_path_val = spec.get('rgb_path')
+    thermal_path_val = spec.get('thermal_path')
+    rgb_file = Path(rgb_path_val) if isinstance(rgb_path_val, str) and rgb_path_val else None
+    thermal_file = Path(thermal_path_val) if isinstance(thermal_path_val, str) and thermal_path_val else None
+
+    if stage == 'confirmed':
+        if rgb_file is None or thermal_file is None or not rgb_file.is_file() or not thermal_file.is_file():
+            return (
+                False,
+                f'Snapshot file missing: rgb={bool(rgb_file and rgb_file.is_file())}, '
+                f'thermal={bool(thermal_file and thermal_file.is_file())}',
+            )
 
     try:
-        rgb_bytes = rgb_file.read_bytes()
-        thermal_bytes = thermal_file.read_bytes()
+        rgb_bytes: bytes | None = rgb_file.read_bytes() if (rgb_file is not None and rgb_file.is_file()) else None
+        thermal_bytes: bytes | None = (
+            thermal_file.read_bytes() if (thermal_file is not None and thermal_file.is_file()) else None
+        )
 
         before_rgb_bytes: bytes | None = None
         before_thermal_bytes: bytes | None = None
@@ -354,6 +412,7 @@ async def upload_confirmed_ember(
 
     form_data = {
         'mission_id': str(spec['mission_id']),
+        'stage': stage,
         'x': str(spec['x']),
         'y': str(spec['y']),
         'z': str(spec['z']),
@@ -363,10 +422,11 @@ async def upload_confirmed_ember(
         'detected_at': str(spec['detected_at']),
     }
 
-    files: dict[str, tuple[str, bytes, str]] = {
-        'rgb_file': (rgb_file.name, rgb_bytes, 'image/jpeg'),
-        'thermal_file': (thermal_file.name, thermal_bytes, 'image/jpeg'),
-    }
+    files: dict[str, tuple[str, bytes, str]] = {}
+    if rgb_bytes is not None and rgb_file is not None:
+        files['rgb_file'] = (rgb_file.name, rgb_bytes, 'image/jpeg')
+    if thermal_bytes is not None and thermal_file is not None:
+        files['thermal_file'] = (thermal_file.name, thermal_bytes, 'image/jpeg')
     if before_rgb_bytes is not None:
         files['before_rgb_file'] = (Path(spec['before_rgb_path']).name, before_rgb_bytes, 'image/jpeg')
     if before_thermal_bytes is not None:

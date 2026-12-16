@@ -4,7 +4,7 @@
  * 2차 굴착 전(Before)/후(After) 4장 비교 뷰어와 3D 좌표·온도 메타를 표시한다.
  */
 
-import { Flame, ImageOff, MapPin, X } from "lucide-react";
+import { AlertTriangle, Flame, ImageOff, MapPin, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { resolveAssetUrl } from "../config";
 import type { Ember } from "../types/api";
@@ -27,10 +27,12 @@ function SnapshotFrame({ label, url }: { label: string; url: string }) {
         {label}
       </div>
       <div className="relative aspect-[4/3] w-full bg-slate-950">
-        {failed ? (
+        {!url || failed ? (
           <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 text-slate-500">
             <ImageOff className="h-6 w-6" />
-            <span className="text-xs">스냅샷 이미지를 불러올 수 없습니다</span>
+            <span className="text-xs">
+              {!url ? "저장된 스냅샷이 없습니다" : "스냅샷 이미지를 불러올 수 없습니다"}
+            </span>
           </div>
         ) : (
           <img
@@ -89,6 +91,7 @@ export function EmberModal({ ember, onClose }: EmberModalProps) {
   }, [ember, onClose]);
 
   if (!ember) return null;
+  const isSuspect = (ember.stage ?? "confirmed") === "suspect";
 
   return (
     <div
@@ -106,12 +109,23 @@ export function EmberModal({ ember, onClose }: EmberModalProps) {
         {/* 헤더 */}
         <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-orange-500/20 text-orange-400">
-              <Flame className="h-4 w-4" />
+            <div
+              className={`flex h-8 w-8 items-center justify-center rounded-lg ${
+                isSuspect ? "bg-amber-500/20 text-amber-400" : "bg-orange-500/20 text-orange-400"
+              }`}
+            >
+              {isSuspect ? <AlertTriangle className="h-4 w-4" /> : <Flame className="h-4 w-4" />}
             </div>
             <div>
-              <h2 className="text-sm font-bold text-white">
-                확정 열원 #{ember.id} · {ember.max_temp_c.toFixed(1)} °C
+              <h2 className="flex items-center gap-2 text-sm font-bold text-white">
+                <span>
+                  {isSuspect ? "의심 열원" : "확정 열원"} #{ember.id} · {ember.max_temp_c.toFixed(1)} °C
+                </span>
+                {isSuspect && (
+                  <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[11px] font-semibold text-amber-300">
+                    재확인 필요
+                  </span>
+                )}
               </h2>
               <p className="font-mono text-[11px] text-slate-400">
                 미션 {ember.mission_id} · {new Date(ember.detected_at).toLocaleString("ko-KR")}
