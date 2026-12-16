@@ -1,7 +1,7 @@
 """초기 뷰포트 렌더링을 기다린 뒤 선택한 Smooth 버전의 /World만 세션에 참조한다.
 저장된 /Render를 제외하고 Git 촬영 도구의 pilot Flow 설정을 사용한다.
 촬영과 같은 110프레임 예열과 바람을 세션 레이어에만 적용한다.
-heat는 열 분포 지도, sky와 litter는 상공 진단, litter-spot·litter-arm은 각각 학습 보행·굴착(기본 매립 Ember_00 정면)과 전면 카메라를 연결한다.
+heat는 열 분포 지도, sky와 litter는 상공 진단, litter-spot·litter-arm은 보행·굴착, litter-demo는 단독 자동 굴착을 연결한다.
 두 Spot 모드는 탑뷰 지도를 먼저 저장하고, 센서와 분리한 SpotFrontView 및 전면 RGB·시맨틱·열원·연기 탐지 창도 연다.
 """
 import asyncio
@@ -194,6 +194,9 @@ async def open_scene():
                         drive = adapter["SpotArmExcavateBridge"](
                             Path(path).parent.parent, spawn, spawn_yaw=math.radians(yaw_deg))
                         drive.litter_rake = litter_tools["LitterRake"](stage, Path(path).parent, drive.surface)
+                        if os.environ.get("FIRE_DIGGER_LOCAL_DIG") == "1":
+                            demo = runpy.run_path(str(runtime / "litter_demo.py"))
+                            drive.local_demo = demo["LitterDemo"](target)
                         await drive.setup()
                         builtins._fire_digger_arm_bridge = drive
                     else:
@@ -226,7 +229,8 @@ async def open_scene():
                         import traceback
                         print("[Smooth] 열화상 뷰어 연결 실패 · 센서 그래프와 주행은 유지")
                         traceback.print_exc()
-                    print(f"[Smooth] {label} · Spot 전면 카메라 연결 완료 · 뷰포트 SpotFrontView · Play 후 /cmd_vel 대기")
+                    action = "단독 자동 굴착" if arm and drive.local_demo else "/cmd_vel 대기"
+                    print(f"[Smooth] {label} · Spot 전면 카메라 연결 완료 · 뷰포트 SpotFrontView · Play 후 {action}")
                 elif os.environ.get("FIRE_DIGGER_SKY_VIEW"):
                     print("[Smooth] 상공 카메라 연결")
                     try:
