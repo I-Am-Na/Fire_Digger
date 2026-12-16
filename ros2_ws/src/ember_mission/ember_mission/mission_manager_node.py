@@ -1,9 +1,11 @@
 """2차 미션 매니저 ROS 2 노드 (/mission/command → 순찰 → 지중 잔불 반복 굴착·촬영 → /mission/state).
 역할: /mission/command를 받아 /follow_waypoints 순찰을 수행하고, /ember/detected(stage='suspect', 지중 잔불) 수신 시
-      [접근(0.8 m) → 굴착 → 관측 포즈(1.5 m)로 후퇴 → 굴착 후 촬영·재검증]을 노출 확인 또는 최대 횟수까지 반복한다.
+      [접근(0.65 m) → 굴착 → 관측 포즈(1.5 m)로 후퇴 → 굴착 후 촬영·재검증]을 노출 확인 또는 최대 횟수까지 반복한다.
       지상 노출 잔불(stage='confirmed')은 탐지 시점 스냅샷으로 비전이 바로 보고하므로 여기서 처리하지 않는다.
 연동: /mission/command, /mission/state, /ember/detected, /odom, /follow_waypoints,
       /navigate_to_pose, /excavate_ember, /vision/capture_verify.
+대기 타임아웃은 sim time 기준이며, /clock 이 실제 시간 clock_stall_sec 동안 멈추면 타임아웃으로 처리한다.
+STOP·타임아웃 시 굴착 취소 결과(팔 Stow 완료)를 받은 뒤에 IDLE 을 발행하고, 미션 활성 여부는 _mission_active 로 원자적으로 관리한다.
 """
 
 from __future__ import annotations
@@ -29,6 +31,7 @@ from std_msgs.msg import String
 from ember_interfaces.action import ExcavateEmber
 from ember_interfaces.srv import CaptureVerify
 
+from .sim_clock import ClockStallMonitor
 from .mission_core import (
     MissionConfig,
     build_mission_state_payload,
@@ -56,13 +59,15 @@ class MissionManagerNode(Node):
 
         dp = self.declare_parameter
         self.cfg = MissionConfig(
-            approach_standoff_m=float(dp("approach_standoff_m", 0.80).value),
+            approach_standoff_m=float(dp("approach_standoff_m", 0.65).value),
             view_standoff_m=float(dp("view_standoff_m", 1.50).value),
             shallow_dig_depth_m=float(dp("shallow_dig_depth_m", 0.05).value),
             deep_dig_depth_m=float(dp("deep_dig_depth_m", 0.15).value),
             max_excavation_attempts=max(1, int(dp("max_excavation_attempts", 3).value)),
             excavate_timeout_sec=float(dp("excavate_timeout_sec", 15.0).value),
             verify_timeout_sec=float(dp("verify_timeout_sec", 5.0).value),
+            excavate_cancel_wait_sec=float(dp("excavate_cancel_wait_sec", 10.0).value),
+            clock_stall_sec=float(dp("clock_stall_sec", 3.0).value),
             use_navigate_to_pose=bool(dp("use_navigate_to_pose", True).value),
         )
 
@@ -72,6 +77,7 @@ class MissionManagerNode(Node):
         self._wp_index: int = 0
         self._stop_requested = False
         self._worker_thread: Optional[threading.Thread] = None
+        self._mission_active = False   # START 수락 ~ IDLE 발행까지 True (lock 보호). _state 는 워커가 늦게 바꾸므로 판정에 쓰지 않음
         self._pending_suspect: Optional[dict[str, Any]] = None
         self._follow_goal_handle = None
         self._approach_send_future = None
@@ -143,8 +149,9 @@ class MissionManagerNode(Node):
 
         # START
         with self._lock:
-            if self._state != "IDLE":
-                self.get_logger().warn(f"[mission_manager] Ignoring START while in state={self._state}")
+            if self._mission_active:
+                self.get_logger().warn(
+                    f"[mission_manager] Ignoring START: mission {self._mission_id} still active (state={self._state})")
                 return
             if not cmd["waypoints"]:
                 self.get_logger().warn("[mission_manager] Ignoring START with empty waypoints")
@@ -154,6 +161,7 @@ class MissionManagerNode(Node):
             self._wp_index = 0
             self._stop_requested = False
             self._pending_suspect = None
+            self._mission_active = True
             self._worker_thread = threading.Thread(target=self._run_mission_loop, daemon=True)
             self._worker_thread.start()
 
@@ -174,22 +182,36 @@ class MissionManagerNode(Node):
         if gh is not None:
             gh.cancel_goal_async()
 
-    def _wait_future(self, future, timeout_sec: float):
-        deadline = time.monotonic() + timeout_sec
+    def _sim_now(self) -> float:
+        """노드 시계(use_sim_time=true 이면 /clock) 현재 시각 [s]."""
+        return self.get_clock().now().nanoseconds * 1e-9
+
+    def _wait_future_impl(self, future, timeout_sec: float, interruptible: bool):
+        """future 완료를 sim time 기준 timeout_sec 까지 대기. 시간 초과·/clock 정지·(interruptible 시) STOP 이면 None."""
+        start = self._sim_now()
+        stall = ClockStallMonitor(self.cfg.clock_stall_sec)
+        stall.reset(start)
         while rclpy.ok() and not future.done():
-            if time.monotonic() >= deadline or self._stop_requested:
+            if interruptible and self._stop_requested:
+                return None
+            now = self._sim_now()
+            if now - start >= timeout_sec:
+                return None
+            if stall.update(now):
+                self.get_logger().error(
+                    f"[mission_manager] /clock not advancing for {stall.stalled_for_sec():.1f}s "
+                    f"(simulator paused/stopped?) — treating wait as timeout"
+                )
                 return None
             time.sleep(0.02)
         return future.result() if future.done() else None
 
+    def _wait_future(self, future, timeout_sec: float):
+        return self._wait_future_impl(future, timeout_sec, interruptible=True)
+
     def _wait_future_uninterruptible(self, future, timeout_sec: float):
         """STOP 상태에서도 취소 완료 응답 등을 끝까지(타임아웃 내) 대기."""
-        deadline = time.monotonic() + timeout_sec
-        while rclpy.ok() and not future.done():
-            if time.monotonic() >= deadline:
-                return None
-            time.sleep(0.02)
-        return future.result() if future.done() else None
+        return self._wait_future_impl(future, timeout_sec, interruptible=False)
 
     def _cancel_pending_approach(self, timeout_sec: float = 3.0) -> None:
         """진행 중이거나 수락 응답 대기 중인 /navigate_to_pose 목표를 취소 완료까지 동기화."""
@@ -304,7 +326,17 @@ class MissionManagerNode(Node):
         res_fut = gh.get_result_async()
         res_wrap = self._wait_future(res_fut, self.cfg.excavate_timeout_sec + 5.0)
         if res_wrap is None:
+            # STOP 또는 응답 타임아웃: 취소 후 서버가 RETRACTING(정지 + 팔 Stow)을 끝낼 때까지 기다린다.
+            # 기다리지 않고 IDLE 을 내면 곧바로 시작된 새 순찰과 굴착 서버의 /cmd_vel 이 겹치고 팔이 펴진 채 걷는다.
             gh.cancel_goal_async()
+            done = self._wait_future_uninterruptible(res_fut, self.cfg.excavate_cancel_wait_sec)
+            if done is None:
+                self.get_logger().error(
+                    f"[mission_manager] /excavate_ember did not finish RETRACTING within "
+                    f"{self.cfg.excavate_cancel_wait_sec:.1f}s after cancel")
+            else:
+                self.get_logger().info(
+                    f"[mission_manager] Excavation canceled: {done.result.error_code} {done.result.message}")
             return None
         return res_wrap.result
 
@@ -368,7 +400,7 @@ class MissionManagerNode(Node):
     def _run_excavate_and_verify(self, suspect: dict[str, Any], total_wps: int) -> None:
         """지중 잔불: 접근 → [굴착 → 관측 포즈 후퇴 → 굴착 후 촬영·재검증] 반복 (노출 확인 또는 최대 횟수까지).
 
-        굴착 전 촬영은 하지 않는다: 굴착 위치(0.8 m)에서는 목표가 수평 전방 카메라 시야 아래로 벗어난다.
+        굴착 전 촬영은 하지 않는다: 굴착 위치(0.65 m)에서는 목표가 수평 전방 카메라 시야 아래로 벗어난다.
         재검증 확정 시 /vision/capture_verify 서버가 굴착 후 스냅샷으로 /ember/detected(confirmed)를 발행한다.
         """
         suspect_xyz = (float(suspect["x"]), float(suspect["y"]), float(suspect["z"]))
@@ -456,10 +488,14 @@ class MissionManagerNode(Node):
             if self._stop_requested:
                 end_reason = "STOPPED"
             final_idx = total_wps if end_reason == "COMPLETED" else self._wp_index
-            self._publish_state(self._mission_id, "IDLE", end_reason, final_idx, total_wps)
+            # 정리 + IDLE 발행을 한 lock 안에서 처리: 그 사이 들어온 START 가 새 mission_id 를 덮어쓰이거나
+            # 새 미션의 PATROL 뒤에 옛 IDLE 이 발행되는 경합을 막는다.
             with self._lock:
+                ended_id = self._mission_id
                 self._mission_id = None
                 self._pending_suspect = None
+                self._publish_state(ended_id, "IDLE", end_reason, final_idx, total_wps)
+                self._mission_active = False
 
 
 def main(args=None) -> None:
