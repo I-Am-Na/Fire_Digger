@@ -33,9 +33,9 @@ class FineAlignConfig:
     body_margin: float = 0.05                   # 몸체 스윕 충돌 검사 추가 여유 (m)
     sector_half_width: float = math.radians(20.0)
     timeout_sec: float = 15.0                   # 정밀 정렬 타임아웃 (s)
-    boost_start_sec: float = 3.0                # 이 시간 경과 후에도 미수렴 시 경사·낙엽 저항 보강 시작 (s)
-    boost_rate_mps2: float = 0.05               # 정체 시 초당 추가 전진 속도 (m/s^2)
-    max_boost_vx: float = 0.25                  # 최대 추가 전진 속도 (m/s, max_vx + max_boost_vx = 0.55)
+    boost_start_sec: float = 1.5                # 이 시간 경과 후에도 미수렴 시 경사·낙엽 저항 보강 시작 (s)
+    boost_rate_mps2: float = 0.10               # 정체 시 초당 추가 전진 속도 (m/s^2)
+    max_boost_vx: float = 0.30                  # 최대 추가 전진 속도 (m/s, max_vx + max_boost_vx = 0.60)
 
 
 @dataclass

@@ -846,7 +846,7 @@ class SpotArmExcavateBridge:
         if self.arm_state in ("POSITIONING", "OBSTRUCTED", "RETRACTING"):
             self.cmd_vel.fill(0)
             return
-        self.cmd_vel[0] = max(-0.5, min(0.8, float(msg.linear.x)))
+        self.cmd_vel[0] = max(-0.8, min(0.8, float(msg.linear.x)))
         self.cmd_vel[1] = max(-0.3, min(0.3, float(msg.linear.y)))
         self.cmd_vel[2] = max(-0.8, min(0.8, float(msg.angular.z)))
         self.last_cmd_t = time.monotonic()

@@ -428,8 +428,11 @@ class DepthAvoidNavNode(Node):
         if outcome == 'aborted' and not error_code:
             result.error_code = FollowWaypoints.Result.UNKNOWN
         run.done.set_result((outcome, result))
-        log = self.get_logger().info if outcome == 'succeeded' else self.get_logger().warn
-        log(f'follow_waypoints {outcome}' + (f': {msg}' if msg else ''))
+        text = f'follow_waypoints {outcome}' + (f': {msg}' if msg else '')
+        if outcome == 'succeeded':
+            self.get_logger().info(text)
+        else:
+            self.get_logger().warn(text)
 
     def _cancel_waypoint_run(self) -> None:
         """/follow_waypoints 취소: 즉시 정지 명령 1회 발행 후 canceled 로 종료.
@@ -519,8 +522,11 @@ class DepthAvoidNavNode(Node):
             return
         result = NavigateToPose.Result()
         pr.done.set_result((outcome, result))
-        log = self.get_logger().info if outcome == 'succeeded' else self.get_logger().warn
-        log(f'navigate_to_pose {outcome}' + (f': {msg}' if msg else ''))
+        text = f'navigate_to_pose {outcome}' + (f': {msg}' if msg else '')
+        if outcome == 'succeeded':
+            self.get_logger().info(text)
+        else:
+            self.get_logger().warn(text)
 
     def _publish_pose_feedback(self, pr: '_PoseRun', pos: np.ndarray, yaw: float) -> None:
         fb = NavigateToPose.Feedback()
