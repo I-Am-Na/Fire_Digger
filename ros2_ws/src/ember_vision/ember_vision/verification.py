@@ -7,7 +7,9 @@
      (덮개를 걷어내 불씨가 드러나면 지표 온도가 크게 오른다)
   2) 굴착 후에도 주변보다 abs_confirm_dt_k 이상 뜨겁다 -> confirmed
      (이미 드러나 있던 불씨)
-  3) 그 밖 -> cleared (햇볕 받은 바위처럼 걷어내도 그대로인 것)
+  3) 연기를 보고 찾은 곳인데 열이 없다 -> inconclusive
+     (불씨가 더 깊거나 판 자리가 빗나갔을 수 있어 '해제' 하지 않는다)
+  4) 그 밖 -> cleared (햇볕 받은 바위처럼 걷어내도 그대로인 것)
 
 InspectionSession 은 굴착 전 기록을 들고 있다가 굴착 후 측정과 짝지어 판정한다.
   - before 없이 after 가 오면 거부 (파일도 쓰지 않음)
@@ -67,7 +69,9 @@ def measure_frame_max(temps, ambient_c, radius_px=10):
     return measure_roi(temps, ambient_c, float(u), float(v), radius_px, method='frame_max')
 
 
-def judge(before: Measurement, after: Measurement, rise_threshold_k=5.0, abs_confirm_dt_k=30.0):
+def judge(before: Measurement, after: Measurement, rise_threshold_k=5.0, abs_confirm_dt_k=30.0,
+          smoke=False):
+    """smoke: 열이 아니라 연기를 보고 찾은 지점인지."""
     if before.method != 'projected' or after.method != 'projected':
         return 'inconclusive', (f'목표 지점을 화면에서 잡지 못해 비교 불가 '
                                 f'(전 {before.method}, 후 {after.method}). 다시 측정 필요')
@@ -76,6 +80,9 @@ def judge(before: Measurement, after: Measurement, rise_threshold_k=5.0, abs_con
         return 'confirmed', f'굴착 후 최고 온도 {rise:+.1f} K 상승'
     if math.isfinite(after.peak_dt_k) and after.peak_dt_k >= abs_confirm_dt_k:
         return 'confirmed', f'굴착 후에도 주변보다 {after.peak_dt_k:.1f} K 높음'
+    if smoke:
+        return 'inconclusive', (f'연기가 났지만 판 자리에 열이 없음 (온도 변화 {rise:+.1f} K). '
+                                '더 깊거나 옆에 있을 수 있어 다시 확인 필요')
     return 'cleared', f'굴착 후 온도 변화 {rise:+.1f} K (상승 없음)'
 
 
@@ -99,6 +106,7 @@ class Pending:
     frame_stamp: float
     attempt_dir: str
     extra: dict = None
+    smoke: bool = False  # 연기를 보고 찾은 지점
 
 
 class InspectionSession:
@@ -114,10 +122,11 @@ class InspectionSession:
             return next(iter(self.pending))
         return None
 
-    def start(self, sid, measurement, frame_stamp, attempt_dir, extra=None):
+    def start(self, sid, measurement, frame_stamp, attempt_dir, extra=None, smoke=False):
         if sid is None:
             raise InspectionError('목표 의심 지점 id 가 없습니다')
-        p = Pending(int(sid), measurement, float(frame_stamp), attempt_dir, extra or {})
+        p = Pending(int(sid), measurement, float(frame_stamp), attempt_dir, extra or {},
+                    bool(smoke))
         self.pending[p.sid] = p     # 같은 id 로 before 를 다시 하면 새 기록으로 교체
         return p
 
@@ -138,5 +147,5 @@ class InspectionSession:
         p = self.check_finish(sid, frame_stamp)
         del self.pending[p.sid]
         verdict, reason = judge(p.before, measurement, self.rise_threshold_k,
-                                self.abs_confirm_dt_k)
+                                self.abs_confirm_dt_k, smoke=p.smoke)
         return verdict, reason, p

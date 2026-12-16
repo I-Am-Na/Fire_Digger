@@ -326,7 +326,8 @@ class HotspotDetectorNode(Node):
                         continue
                     s = self.registry.update(p_map, b.peak_dt_k, b.peak_c, now,
                                              frame=self.perf.received, source=b.source,
-                                             score=b.score, algorithm=self.detector.name)
+                                             score=b.score, algorithm=self.detector.name,
+                                             distance=z)
                     d['suspect_id'] = s.id
                     d['state'] = s.state
             out.append(d)

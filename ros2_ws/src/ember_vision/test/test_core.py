@@ -52,6 +52,16 @@ def test_parse_isaac_labels():
     assert sim.rule_for(m[4]).delta_k == ThermalParams().spec_exposed_delta_k
 
 
+def test_parse_isaac_labels_class_with_bare_attributes():
+    # 실제 Isaac /camera/semantic_labels: class 값 뒤에 다른 semantic type 이 "k:v" 로 붙어 온다
+    m = parse_semantic_labels({'2': {'class': 'soil_cover temperature:20'},
+                               '6': {'class': 'rock temperature:21'},
+                               '7': {'class': 'exposed_ember temperature:314'},
+                               '8': 'temperature:80 buried_ember_zone'})
+    assert m == {2: 'soil_cover', 6: 'rock', 7: 'exposed_ember', 8: 'buried_ember_zone'}
+    assert ThermalSimulator(ThermalParams()).rule_for(m[7]).kind == 'exposed'
+
+
 def test_night_detects_only_hotspots_with_correct_3d():
     _, _, _, _, pts = _pipeline('night')
     assert _near(pts, 2.0, 0.3), pts

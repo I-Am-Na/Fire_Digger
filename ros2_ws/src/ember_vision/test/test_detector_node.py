@@ -14,6 +14,7 @@ from rclpy.parameter import Parameter  # noqa: E402
 from sensor_msgs.msg import CameraInfo  # noqa: E402
 from std_msgs.msg import Header  # noqa: E402
 
+from ember_vision.detection import Blob  # noqa: E402
 from ember_vision.hotspot_detector_node import HotspotDetectorNode  # noqa: E402
 from ember_vision.image_utils import numpy_to_imgmsg  # noqa: E402
 
@@ -62,3 +63,26 @@ def test_cut_off_check_can_be_turned_off(node):
     assert node.set_parameters([Parameter('reject_cut_off', value=False)])[0].successful
     feed(node, 2)
     assert len(node.registry.visible()) == 1
+
+
+def test_smoke_position_is_corrected_while_approaching(node):
+    """노드가 연기까지의 거리를 넘겨, 멀리서 틀리게 잡은 위치가 가까이서 잰 값으로 바뀐다."""
+    class SmokeOnly:
+        name, needs_rgb = 'yolo', False
+
+        def detect(self, temps, _valid):
+            core = np.zeros((H, W), bool)
+            core[240, self.u] = True
+            return 20.0, temps - 20.0, [Blob(
+                u=float(self.u), v=240.0, peak_u=self.u, peak_v=240, area_px=900, peak_c=20.0,
+                peak_dt_k=0.0, mean_dt_k=0.0, bbox=(self.u - 15, 200, 30, 40), core_mask=core,
+                score=0.8, source='smoke')]
+
+    node.detector = SmokeOnly()
+    for i, (depth, u) in enumerate([(4.0, 370), (3.0, 370), (2.0, 345), (4.0, 370)]):   # x 0.4 0.3 0.1 0.4
+        node.detector.u = u
+        header = Header(frame_id='cam')
+        header.stamp.sec = 100 + i
+        node._on_frame(numpy_to_imgmsg(np.full((H, W), 20.0, np.float32), '32FC1', header),
+                       numpy_to_imgmsg(np.full((H, W), depth, np.float32), '32FC1', header))
+    assert [round(float(s.position[0]), 2) for s in node.registry.visible()] == [0.1]

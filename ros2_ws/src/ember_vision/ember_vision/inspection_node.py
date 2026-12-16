@@ -89,6 +89,7 @@ class InspectionNode(Node):
         self.latest = {}          # 'thermal' | 'rgb' | 'depth' -> msg
         self.K = None
         self.suspects = {}        # id -> dict
+        self.smoke_ids = set()    # 연기만 보인 적이 있는 지점. 열이 없어도 해제하지 않는다
         self.suspects_frame = self._p('target_frame')
         self.target_id = None
         self.session = InspectionSession(g('rise_threshold_k'), g('abs_confirm_dt_k'))
@@ -130,6 +131,8 @@ class InspectionNode(Node):
             data = json.loads(msg.data)
             self.suspects = {int(s['id']): s for s in data['suspects']}
             self.suspects_frame = data.get('frame_id', self._p('target_frame'))
+            self.smoke_ids &= set(self.suspects)
+            self.smoke_ids |= {i for i, s in self.suspects.items() if s.get('source') == 'smoke'}
         except (json.JSONDecodeError, KeyError, TypeError, ValueError):
             pass
 
@@ -274,7 +277,8 @@ class InspectionNode(Node):
         if phase == 'before':
             d = new_attempt_dir(self.session_dir, sid, time.strftime('%H%M%S'))
             self._save(d, 'before', rgb, th, temps)
-            self.session.start(sid, m, fstamp, d, extra={'rec': rec, 'rgb': rgb, 'thermal': th})
+            self.session.start(sid, m, fstamp, d, extra={'rec': rec, 'rgb': rgb, 'thermal': th},
+                               smoke=sid in self.smoke_ids)
             self._publish_result({'suspect_id': sid, 'status': 'inspecting',
                                   'position': position, 'before': rec,
                                   'snapshot_dir': os.path.relpath(d, self.output_dir),
