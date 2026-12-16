@@ -25,7 +25,7 @@ thermal_sim_node:
     camera_frame: ""
     camera_frame_convention: optical
     heat_spread:                # 열원 거리에 따른 열 확산. 열원 위치는 launch 인자 ground_truth_file,
-      enabled: false            # 없으면 화면에 보이는 hot 라벨의 3D 중심
+      enabled: true            # 없으면 화면에 보이는 hot 라벨의 3D 중심
       length_m: 1.0             # dT(r) = peak_dT * exp(-r / length_m)
       max_radius_m: 5.0         # 이보다 먼 곳은 영향 없음
       time_constant_s: 0.0      # 0: 이미 다 퍼진 상태. 60 이면 켠 뒤 약 1분에 걸쳐 서서히 퍼진다
@@ -49,12 +49,12 @@ hotspot_detector_node:
     min_area_px: 30
     morph_kernel_px: 5
     reject_cut_off: true              # 화면 끝·능선·물체 윤곽에 걸려 잘린 열은 등록하지 않음 (열원이 온전히 보이면 등록)
-    merge_radius_m: 0.5               # 이 거리 안의 탐지는 같은 지점으로 합침
+    merge_radius_m: 1.0               # 이 거리 안의 탐지는 같은 지점으로 합침 (원거리 중복 suspect 방지)
     min_hits: 3                       # 3 프레임 이상 보여야 '의심' 으로 등록
-    min_depth_m: 0.15                 # INTERFACE_SPEC 1.2 깊이 유효 범위
-    max_depth_m: 15.0
+    min_depth_m: 0.60                 # 자기 팔·갈퀴(카메라 앞 ~0.24 m) 깊이 오탐 차단
+    max_depth_m: 5.0                  # 원거리 3D 투영 오차 방지 (5 m 이내만 탐지)
     yolo_model: ""                    # 비우면 패키지의 best.pt (smoke 1클래스)
-    yolo_conf: 0.35
+    yolo_conf: 0.60
     yolo_imgsz: 640                   # 학습과 같은 크기
     yolo_device: ""                   # "" 자동 | cpu | "0"(GPU)
 
@@ -84,4 +84,4 @@ vision_spec_adapter_node:
     expose_confirm_temp_c: 180.0      # 노출 잔불 최종 확정 절대 온도 기준 (°C)
     expose_confirm_dt_k: 120.0        # 노출 잔불 최종 확정 주변 대비 온도차 기준 (K)
     max_frame_age_s: 2.0              # 열화상 프레임 최대 허용 경과 시간 (s)
-    confirmed_merge_radius_m: 0.8     # 보고한 confirmed 의 이 수평 거리 안 suspect 는 보내지 않음 (백엔드 승격 반경과 같게, 0 이면 끔)
+    confirmed_merge_radius_m: 1.2     # 보고한 confirmed 의 이 수평 거리 안 suspect 는 보내지 않음 (중복 의심 탐지 차단)

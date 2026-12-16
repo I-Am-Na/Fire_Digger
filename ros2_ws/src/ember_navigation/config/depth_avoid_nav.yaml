@@ -25,7 +25,7 @@ depth_avoid_nav_node:
     pose_action_name: navigate_to_pose
     fine_pos_tolerance: 0.18         # 정밀 접근 위치 허용 오차 (m, V2-low 낙엽 더미 저항·험지 RL 저속 데드존 고려)
     fine_yaw_tolerance: 0.1396       # 정밀 접근 방향 허용 오차 (rad, ~8°)
-    fine_direct_dock_dist: 1.0       # 이 거리 이하 + 경로 개방 시 우회 없이 바로 Fine 도킹 (m)
+    fine_direct_dock_dist: 0.35      # 목표 0.35m 앞까지 COARSE 정면 전진 후 FINE 정렬 (긴 횡이동 방지)
     fine_timeout_sec: 15.0
 
     # ---------------- 카메라 (base_link 기준 camera_link 장착 자세: xyz[m], rpy[rad])
@@ -66,14 +66,14 @@ depth_avoid_nav_node:
     # ---------------- depth 전처리 / 바닥 제거
     min_depth: 0.15
     max_depth: 15.0                  # = 히스토그램 max_range
-    obstacle_min_height: 0.25        # 지면(heightmap) 기준 장애물 최소 높이 (m, 낮은 돌·요철은 RL 보행, 나무·큰 그루터기만 회피)
+    obstacle_min_height: 0.35        # 지면(heightmap) 기준 장애물 최소 높이 (m, 낮은 낙엽은 RL 보행, 바위·통나무·나무 회피)
     obstacle_max_height: 1.5
     ground_z: 0.0                    # ground_reference=fixed 일 때만 쓰는 odom 좌표계 지면 높이
     ground_reference: heightmap      # fixed: ground_z 고정(평지) | robot: odom z - base_height | heightmap: 지형 높이맵(맵 밖은 robot)
     terrain_height_file: "/home/rokey/Fire_Digger/isaac_sim/postfire_world_refined_smooth_v2_low/terrain_height.npy"  # V2-low Smooth_Trees 지형 높이맵 (PC B 저장소 경로가 다르면 수정)
     height_reference: odom           # odom: /odom z 사용 | fixed: base_height 고정
     base_height: 0.5
-    self_filter_margin: 0.1          # 몸체(다리) 자기 인식 제거 여유
+    self_filter_margin: 0.25         # 몸체(다리·접힌 팔/갈퀴 x≈0.69m 포함) 자기 인식 제거 여유
     memory_duration: 1.5             # 사각지대 보완용 장애물 기억 시간 (s)
     voxel_size: 0.05
     hist_percentile: 0.05            # 칸별 하위 5% 분위수
@@ -83,7 +83,7 @@ depth_avoid_nav_node:
     control_rate: 15.0
     sensor_timeout: 0.5              # depth(전 카메라)·odom 중 하나라도 끊기면 즉시 정지
     publish_zero_when_idle: false    # 대기(Goal 없음) 중에는 상태 전이 시 정지 1회만 발행 → 굴착 서버 후진 견인 /cmd_vel 과 충돌 방지 (INTERFACE_SPEC 1.2 단일 발행자 규약)
-    accel_x: 0.6                     # m/s^2
+    accel_x: 0.9                     # m/s^2 (오르막·기본 주행 응답성 보강)
     accel_y: 0.6
     accel_yaw: 1.5                   # rad/s^2
 
@@ -91,13 +91,13 @@ depth_avoid_nav_node:
     num_bins: 72
     half_length: 0.55                # Spot 몸체 반길이/반폭 (m)
     half_width: 0.25
-    inflation_margin: 0.25
+    inflation_margin: 0.15
     stop_dist: 0.3
     safe_dist: 1.0
-    lookahead_dist: 2.5
-    goal_tolerance: 0.3
-    goal_slowdown_dist: 1.0
-    v_max: 0.5
+    lookahead_dist: 1.6
+    goal_tolerance: 0.45
+    goal_slowdown_dist: 0.5
+    v_max: 0.75
     vx_min: -0.5
     vx_max: 0.8
     vy_max: 0.3
@@ -116,7 +116,7 @@ depth_avoid_nav_node:
     tabu_penalty: 4.0                # π보다 크게: tabu 아닌 열린 방향이 항상 우선
     tabu_consider_dist: 6.0
     tabu_max: 20
-    stall_time: 10.0
+    stall_time: 15.0
     stall_dist: 0.1
     progress_timeout: 40.0
     progress_dist: 0.3

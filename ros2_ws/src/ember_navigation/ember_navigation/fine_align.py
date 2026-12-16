@@ -25,7 +25,7 @@ class FineAlignConfig:
     ky: float = 1.2                             # 좌우 횡이동 P게인
     kw: float = 1.6                             # 회전 P게인
     max_vx: float = 0.30                        # 정밀 정렬 최대 전후 속도 (m/s)
-    max_vy: float = 0.22                        # 정밀 정렬 최대 횡이동 속도 (m/s)
+    max_vy: float = 0.30                        # 정밀 정렬 최대 횡이동 속도 (m/s)
     max_wz: float = 0.55                        # 정밀 정렬 최대 회전 속도 (rad/s)
     obstacle_stop_dist: float = 0.25            # 진행 방향 최소 안전 여유 거리 (m)
     half_length: float = 0.55                   # 로봇 몸체 반길이 (m)
@@ -33,6 +33,9 @@ class FineAlignConfig:
     body_margin: float = 0.05                   # 몸체 스윕 충돌 검사 추가 여유 (m)
     sector_half_width: float = math.radians(20.0)
     timeout_sec: float = 15.0                   # 정밀 정렬 타임아웃 (s)
+    boost_start_sec: float = 3.0                # 이 시간 경과 후에도 미수렴 시 경사·낙엽 저항 보강 시작 (s)
+    boost_rate_mps2: float = 0.05               # 정체 시 초당 추가 전진 속도 (m/s^2)
+    max_boost_vx: float = 0.25                  # 최대 추가 전진 속도 (m/s, max_vx + max_boost_vx = 0.55)
 
 
 @dataclass
@@ -238,8 +241,16 @@ def step_fine_align(
             yaw_err=eyaw,
         )
 
-    vx = _clamp(cfg.kx * ex, cfg.max_vx)
-    vy = _clamp(cfg.ky * ey, cfg.max_vy)
+    # 경사·낙엽 더미 저항으로 정밀 접근이 지연될 때(elapsed > boost_start_sec) 전진 추진력을 서서히 보강
+    boost = 0.0
+    if dist > cfg.pos_tolerance and elapsed_sec > cfg.boost_start_sec:
+        boost = min(cfg.max_boost_vx, (elapsed_sec - cfg.boost_start_sec) * cfg.boost_rate_mps2)
+    eff_max_vx = cfg.max_vx + boost
+    eff_max_vy = cfg.max_vy + 0.5 * boost
+    raw_vx = cfg.kx * ex + (math.copysign(boost, ex) if abs(ex) > 0.05 else 0.0)
+    raw_vy = cfg.ky * ey + (math.copysign(0.5 * boost, ey) if abs(ey) > 0.05 else 0.0)
+    vx = _clamp(raw_vx, eff_max_vx)
+    vy = _clamp(raw_vy, eff_max_vy)
 
     # 병진 이동 경로의 몸체 폭(스윕 영역) 장애물 안전 감시
     if dist > cfg.pos_tolerance and math.hypot(vx, vy) > 1e-3:
