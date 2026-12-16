@@ -7,10 +7,9 @@ excavate_ember_server:
     default_drag_distance_m: 0.50
     default_timeout_sec: 15.0
     drag_speed_mps: 0.15           # 후진 속도 크기 (발행 시 음수)
-    # 리치 = 접근 인정 범위: standoff 0.65 ± fine_pos_tolerance 0.12, 방향 오차 ±8° 포함
-    #   전방 최소 (0.65-0.12)·cos8° ≈ 0.525 → 0.52, 최대 0.65+0.12 = 0.77 (갈퀴 접지점 +0.14 → 0.66~0.91 m, 팔 한계 0.92 m 이내)
+    # 리치 = 접근 인정 범위: standoff 0.65 ± fine_pos_tolerance 0.18, V2-low 낙엽 더미 정착 거리(0.81~0.83 m) 포함
     reach_min_m: 0.52
-    reach_max_m: 0.77
+    reach_max_m: 0.90
     lateral_max_m: 0.35
     back_clear_margin_m: 0.30
     back_stop_dist_m: 0.35
