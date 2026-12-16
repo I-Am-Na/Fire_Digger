@@ -11,12 +11,14 @@
   rgb_topic          (rgb8)            연기 YOLO 를 쓰는 동안에만 구독
   result_topic       (String JSON)     inspection_node 판정 결과 -> 지점 상태 갱신
   algorithm_topic    (String)          "threshold" / "yolo" ... 웹 토글용 알고리즘 전환
+  mission_state_topic(String JSON)     새 mission_id 가 오면 의심 지점 목록을 비운다 (이전 미션·IDLE 때 지점)
 발행
   detections_topic   (String JSON)     프레임별 탐지 결과
-  suspects_topic     (String JSON)     누적 의심 지점 목록 (2 Hz)
+  suspects_topic     (String JSON)     누적 의심 지점 목록 (2 Hz), 지금 미션의 mission_id 포함
   suspect_poses_topic(PoseArray)       같은 내용, 기본 메시지
   markers_topic      (MarkerArray)     rviz 표시 (노랑=의심, 빨강=확인, 초록=해제)
-  debug_image_topic  (bgr8)            web_video_server 용 표시 영상 (연기 YOLO 는 RGB 위에 열을 칠하고 연기·열원 박스 표시)
+  debug_image_topic  (bgr8)            web_video_server 용 표시 영상 (연기 YOLO 는 RGB 위에 열을 칠하고 연기·열원 박스 표시,
+                                       연기 박스는 화면에서만 기둥 꼭대기까지 늘림. detections 의 bbox 는 모델 그대로)
   algorithm_status_topic (String JSON) 실제 사용 중인 알고리즘·전환 성공 여부 (latched)
   stats_topic        (String JSON)     FPS, 처리 시간, 지연, 건너뛴 프레임 (stats_period_s 마다)
 
@@ -50,9 +52,11 @@ from .detection import available_detectors, depth_edges, is_cut_off, make_detect
 from .geometry import (Intrinsics, apply_rt, backproject, optical_to_frame_rotation,
                        robust_depth, transform_to_rt)
 from .image_utils import (SPEC_TICKS, colorize_spec_thermal, draw_color_bar, draw_label, dumps_safe,
-                          guarded, imgmsg_to_numpy, numpy_to_imgmsg, overlay_heat, to_bgr8)
+                          guarded, imgmsg_to_numpy, numpy_to_imgmsg, overlay_heat, smoke_plume_box,
+                          to_bgr8)
 from .perf import PerfStats
-from .tracking import DEFAULT_COLOR, STATE_COLOR, SuspectRegistry, state_from_result
+from .tracking import (DEFAULT_COLOR, STATE_COLOR, SuspectRegistry, mission_update,
+                       state_from_result)
 from .ros_main import run
 
 DETECTOR_PARAMS = ('delta_threshold_k', 'min_area_px', 'max_area_frac', 'morph_kernel_px')
@@ -73,6 +77,7 @@ class HotspotDetectorNode(Node):
         dp('camera_info_topic', '/camera/camera_info')
         dp('rgb_topic', '/camera/rgb')
         dp('result_topic', '/inspection/result')
+        dp('mission_state_topic', '/mission/state')
         dp('detections_topic', '/hotspot/detections')
         dp('suspects_topic', '/hotspot/suspects')
         dp('suspect_poses_topic', '/hotspot/suspect_poses')
@@ -118,6 +123,7 @@ class HotspotDetectorNode(Node):
             start_msg = f"{g('algorithm')} 사용 불가, OpenCV 로 시작: {e}"
         self.registry = SuspectRegistry(g('merge_radius_m'), g('min_hits'),
                                         g('candidate_timeout_s'))
+        self.mission_id = None
         self.K = None
         self.R_frame_opt = optical_to_frame_rotation(g('camera_frame_convention'))
         self.add_on_set_parameters_callback(self._on_params)
@@ -135,6 +141,10 @@ class HotspotDetectorNode(Node):
                                  qos_profile_sensor_data)
         self.create_subscription(String, g('result_topic'), self._on_result, 10)
         self.create_subscription(String, g('algorithm_topic'), self._on_algorithm, 10)
+        self.create_subscription(  # 미션 관리 노드가 latched 로 보낸다 (INTERFACE_SPEC 2.1)
+            String, g('mission_state_topic'), self._on_mission_state,
+            QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
+                       durability=DurabilityPolicy.TRANSIENT_LOCAL))
         self.pub_stats = self.create_publisher(String, g('stats_topic'), 10)
         self.perf = PerfStats()
         self._last_proc_t = 0.0
@@ -251,6 +261,22 @@ class HotspotDetectorNode(Node):
         if state is not None:
             self.registry.set_state(sid, state)
 
+    @guarded
+    def _on_mission_state(self, msg):
+        try:
+            data = json.loads(msg.data)
+        except json.JSONDecodeError:
+            return
+        if not isinstance(data, dict):
+            return
+        self.mission_id, started = mission_update(self.mission_id, data)
+        if started:
+            dropped = len(self.registry.visible())
+            self.registry.reset()
+            self.get_logger().info(
+                f'새 미션 {self.mission_id}: 이전 의심 지점 {dropped}개를 비웁니다')
+            self._publish_suspects()
+
     def _lookup(self, source_frame, stamp):
         """source_frame -> target_frame 변환 (R, t). 실패하면 None."""
         target = self._p('target_frame')
@@ -347,16 +373,19 @@ class HotspotDetectorNode(Node):
                 self._debug_image(temps, ambient, blobs, out, bgr), 'bgr8', thermal_msg.header))
 
     def _debug_image(self, temps, ambient, blobs, out, bgr=None):
+        # 연기 모델은 기둥 아래쪽(학습 라벨 높이)만 잡으므로 화면에서만 위로 이어진 연기까지 늘린다
+        plume = [smoke_plume_box(bgr, b.bbox) if bgr is not None and b.score is not None else None
+                 for b in blobs]
         if bgr is not None:
             cores = [b.core_mask for b in blobs if b.source == 'thermal']
             img = overlay_heat(bgr, temps, temps - ambient > self._p('delta_threshold_k'),
-                               [b.bbox for b in blobs if b.score is not None],
+                               [p for p in plume if p is not None],
                                np.any(cores, axis=0) if cores else None)
         else:
             img = colorize_spec_thermal(temps)
             draw_color_bar(img, SPEC_TICKS)
         placed = []
-        for b, d in zip(blobs, out):
+        for b, d, shown in zip(blobs, out, plume):
             state = d.get('state', 'candidate')
             r, g, bl = STATE_COLOR.get(state, DEFAULT_COLOR)
             col = (int(bl * 255), int(g * 255), int(r * 255))
@@ -366,7 +395,7 @@ class HotspotDetectorNode(Node):
             smoke = bgr is not None and b.score is not None
             boxes = []
             if smoke:
-                boxes.append((b.bbox, SMOKE_COLOR, f'#{sid} smoke {b.score:.2f}'
+                boxes.append((shown, SMOKE_COLOR, f'#{sid} smoke {b.score:.2f}'
                               + (dist if b.heat_bbox is None else '')))
             if not smoke or b.heat_bbox is not None:
                 score = '' if smoke or b.score is None else f' {b.score:.2f}'
@@ -384,7 +413,8 @@ class HotspotDetectorNode(Node):
         frame = self._p('target_frame')
         stamp = self.get_clock().now().to_msg()
         self.pub_sus.publish(String(data=dumps_safe(
-            {'frame_id': frame, 'suspects': [s.to_dict() for s in items]})))
+            {'frame_id': frame, 'mission_id': self.mission_id,
+             'suspects': [s.to_dict() for s in items]})))
 
         pa = PoseArray()
         pa.header.frame_id = frame

@@ -207,6 +207,8 @@ def _plume_base_pixel(box, depth, fx):
         return None
     v = min(h - 1, int(round(y2 + LABEL_BASE_M * fx / front)))   # 라벨 높이만큼 내려 지면에 맞춤
     front = float(depth[v, u])
+    if not (np.isfinite(front) and front > 0):                   # 내려간 자리의 깊이가 비었다
+        return None
     offset = min((x2 - x1) / 2 * front / fx, MAX_PLUME_RADIUS_M)
     column = depth[max(0, int(y1)):v + 1, u][::-1]
     far = np.nonzero(np.isfinite(column) & (column >= front + offset))[0]
@@ -245,11 +247,12 @@ def smoke_boxes_to_blobs(temps, dt, boxes, smoke_classes, depth, fx, hot_blobs):
         bx2, by2 = min(w, int(np.ceil(x2))), min(h, int(np.ceil(y2)))
         if bx2 <= bx1 or by2 <= by1:
             continue
-        region = np.zeros((h, w), bool)      # 불씨는 기둥 밑동에 있으므로 아래 절반만 본다
-        region[(by1 + by2) // 2:min(h, by2 + (by2 - by1) // 10 + 1), bx1:bx2] = True
+        lower = np.zeros((h, w), bool)       # 불씨는 기둥 밑동에 있으므로 아래 절반만 본다
+        lower[(by1 + by2) // 2:min(h, by2 + (by2 - by1) // 10 + 1), bx1:bx2] = True
+        region = lower
         base = _plume_base_pixel((x1, y1, x2, y2), depth, fx)
-        if base is not None:                 # 박스 안에 겹쳐 보이는 뒤쪽의 다른 열원은 뺀다
-            region &= np.abs(depth - depth[base[1], base[0]]) <= MAX_PLUME_RADIUS_M
+        if base is not None:                 # 박스 안에 겹쳐 보이는 앞뒤의 다른 열원은 뺀다
+            region = lower & (np.abs(depth - depth[base[1], base[0]]) <= MAX_PLUME_RADIUS_M)
         near = [b for b in hot_blobs if region[b.peak_v, b.peak_u]]
         source, heat_bbox = 'thermal', None
         if near:
@@ -262,7 +265,8 @@ def smoke_boxes_to_blobs(temps, dt, boxes, smoke_classes, depth, fx, hot_blobs):
             if base is not None:             # 없거나 가렸으면 빈 마스크 -> 깊이·3D 위치 없음
                 edges = depth_edges(depth) if edges is None else edges
                 core[base[1], base[0]] = not _is_base_hidden((x1, y1, x2, y2), base, edges)
-        measured = core if core.any() else region
+        # 온도를 잴 곳: 열원 > 밑동 깊이로 거른 영역 > (밑동이 능선 뒤라 다 빠졌으면) 박스 아래 절반
+        measured = core if core.any() else region if region.any() else lower
         d = np.where(measured, dt, -np.inf)
         pv, pu = np.unravel_index(int(np.argmax(d)), d.shape)
         vs, us = np.nonzero(measured)

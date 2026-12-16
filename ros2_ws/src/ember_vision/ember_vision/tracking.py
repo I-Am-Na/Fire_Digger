@@ -5,6 +5,7 @@
   confirmed / cleared : 판정이 끝난 지점. 위치를 고정하고, 근처 재탐지는
                         이 지점에 흡수돼 새 의심 지점이 생기지 않는다.
 연기만 보고 잡은 위치는 멀수록 크게 틀리므로, 가장 가까이서 잰 위치를 우선한다.
+새 mission_id(/mission/state)가 오면 탐지 노드가 reset() 으로 이전 미션·IDLE 때 쌓인 지점을 비운다.
 """
 from dataclasses import dataclass
 
@@ -24,6 +25,22 @@ STATE_COLOR = {  # 마커·디버그 영상 색 (r, g, b)
     'inconclusive': (0.4, 0.5, 1.0),
 }
 DEFAULT_COLOR = (1.0, 1.0, 1.0)
+
+
+def mission_update(current_id, state_msg):
+    """/mission/state JSON -> (현재 mission_id, 새 미션이 시작됐는지).
+
+    새 mission_id 가 오면 시작으로 본다. 끝난 뒤 IDLE 에서도 직전 mission_id 가 오므로 그대로 두고,
+    부팅 직후처럼 IDLE 에 mission_id 가 null 이면 미션 없음(None)으로 돌린다.
+    vision_spec_adapter_node 도 같은 규칙을 써서 두 노드가 같은 미션을 가리키게 한다.
+    """
+    mid = state_msg.get('mission_id')
+    mid = mid if isinstance(mid, str) and mid else None
+    if mid is not None and mid != current_id:
+        return mid, True
+    if mid is None and str(state_msg.get('state') or 'IDLE') == 'IDLE':
+        return None, False
+    return current_id, False
 
 
 def state_from_result(result):
@@ -160,6 +177,10 @@ class SuspectRegistry:
         for sid in [k for k, s in self._items.items()
                     if s.state == 'candidate' and t - s.last_seen > self.candidate_timeout_s]:
             del self._items[sid]
+
+    def reset(self):
+        """모든 지점을 지운다. id 는 이어서 매겨, 이전 미션의 id 와 겹치지 않게 한다."""
+        self._items.clear()
 
     def set_state(self, sid, state):
         s = self._items.get(int(sid))
