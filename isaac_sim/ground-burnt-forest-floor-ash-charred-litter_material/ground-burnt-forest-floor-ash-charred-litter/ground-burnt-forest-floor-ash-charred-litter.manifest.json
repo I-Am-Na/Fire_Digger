@@ -1,0 +1,60 @@
+{
+  "schema_version": "1.0",
+  "kind": "material",
+  "asset_id": "ground-burnt-forest-floor-ash-charred-litter",
+  "units": "meters",
+  "normal_map": "OpenGL (+Y)",
+  "orm_layout": "R=AO, G=Roughness, B=Metallic",
+  "texture_naming": "Textures/T_<id>_<type>; <type> is the last _ token",
+  "size_m": [
+    1.0,
+    1.0
+  ],
+  "size_source": "texture_brief.json",
+  "tags": [
+    "type:pbr-material"
+  ],
+  "textures": [
+    {
+      "file": "Textures/T_ground-burnt-forest-floor-ash-charred-litter_BaseColor.png",
+      "type": "BaseColor",
+      "colorspace": "sRGB",
+      "wrap": "repeat",
+      "size_px": [
+        2048,
+        2048
+      ]
+    },
+    {
+      "file": "Textures/T_ground-burnt-forest-floor-ash-charred-litter_Normal.png",
+      "type": "Normal",
+      "colorspace": "Non-Color",
+      "wrap": "repeat",
+      "size_px": [
+        2048,
+        2048
+      ]
+    },
+    {
+      "file": "Textures/T_ground-burnt-forest-floor-ash-charred-litter_ORM.png",
+      "type": "ORM",
+      "colorspace": "Non-Color",
+      "wrap": "repeat",
+      "size_px": [
+        2048,
+        2048
+      ]
+    },
+    {
+      "file": "Textures/T_ground-burnt-forest-floor-ash-charred-litter_AO.png",
+      "type": "AO",
+      "colorspace": "Non-Color",
+      "wrap": "repeat",
+      "size_px": [
+        2048,
+        2048
+      ]
+    }
+  ],
+  "preview": "Previews/ground-burnt-forest-floor-ash-charred-litter.png"
+}

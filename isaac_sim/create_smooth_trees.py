@@ -1,5 +1,6 @@
 """V2-low 낙엽 장면의 그루터기 8개를 같은 위치의 탄 나무로 교체한다.
 기존 Smooth_Embers.usda 위에 별도 레이어를 얹어 원본 지형·잔불·연기를 보존한다.
+직접 열기용 조명 레이어가 있는 지도는 나무를 재생성할 때 지형 색상도 다시 계산한다.
 사방 Depth용 나무 메시, tree 라벨과 Spot 보행용 줄기 충돌체를 앱 없이 검사한다.
 """
 import argparse
@@ -167,6 +168,9 @@ def main():
         stage.GetRootLayer().Save()
         del stage
         data = check(Path(tmp.name))
+        if (FOLDER / "Smooth_Lighting.usdc").is_file():
+            from runtime.litter_lighting import save_tree_lighting
+            save_tree_lighting(tmp.name)
         SCENE.write_bytes(Path(tmp.name).read_bytes())
         gt.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
     print(SCENE)

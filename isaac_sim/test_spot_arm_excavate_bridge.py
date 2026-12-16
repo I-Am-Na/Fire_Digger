@@ -211,6 +211,33 @@ def _import_bridge(monkeypatch):
     return bridge_mod, rl_mod
 
 
+def test_auto_connect_litter_rake(monkeypatch, tmp_path):
+    """직접 연 낙엽 장면만 연결하며 통합 실행기의 기존 객체를 덮어쓰지 않는다."""
+    mod, _ = _import_bridge(monkeypatch)
+    bridge = object.__new__(mod.SpotArmExcavateBridge)
+    bridge.litter_rake = None
+    bridge.surface = lambda x, y: 0.
+    layers = []
+    litter = types.SimpleNamespace(GetPrimStack=lambda: layers)
+    stage = types.SimpleNamespace(GetPrimAtPath=lambda path: litter)
+    monkeypatch.setattr(mod, "ISAAC_SIM_DIR_CANDIDATES", [ISAAC_SIM_DIR])
+    calls = []
+
+    def connect(stage, folder, ground):
+        calls.append((stage, folder, ground))
+        return types.SimpleNamespace(piles=[1, 2])
+
+    monkeypatch.setattr(mod.runpy, "run_path", lambda path: {"LitterRake": connect})
+    for name in ("effects_capture", "effects_litter"):
+        layer = types.SimpleNamespace(realPath=str(tmp_path / name / "Smooth_Embers.usda"))
+        layers.insert(0, types.SimpleNamespace(layer=layer))
+        bridge._connect_litter_rake(stage)
+    first = bridge.litter_rake
+    bridge._connect_litter_rake(stage)
+    assert calls == [(stage, tmp_path / "effects_litter", bridge.surface)]
+    assert first is not None and bridge.litter_rake is first
+
+
 def _make_bridge_with_best5(bridge_mod, rl_mod):
     bridge = bridge_mod.SpotArmExcavateBridge()
     sx, sy, _ = bridge.terrain.spawn_xyz()
@@ -257,9 +284,11 @@ def test_stop_resets_excavation_and_allows_new_position(monkeypatch, state):
     bridge.fz_filt = bridge.fx_filt = bridge.last_fz = bridge.last_fx = 40.
     bridge.last_terrain_z = bridge.last_tip_z = bridge.cur_ground_z = 1.
     paths = ["previous"]
-    bridge.litter_rake = types.SimpleNamespace(reset_path=paths.clear)
+    resets = []
+    bridge.litter_rake = types.SimpleNamespace(reset_path=paths.clear, reset=lambda: resets.append(True))
 
     bridge._on_stop(None)
+    assert resets == [True]
     assert not bridge.ready and not paths
     assert bridge.arm_state == bridge.target_final_state == "STOWED"
     assert not bridge.phase_waypoints and not bridge.cmd_vel.any()
@@ -288,6 +317,8 @@ def test_pause_keeps_arm_and_resumes_descent(monkeypatch):
     bridge_mod, rl_mod = _import_bridge(monkeypatch)
     bridge, _, _ = _make_bridge_with_best5(bridge_mod, rl_mod)
     timeline = types.SimpleNamespace(is_playing=lambda: False)
+    bridge.litter_rake = types.SimpleNamespace(reset=lambda: pytest.fail("Pause 중 낙엽 초기화"),
+                                              reset_path=lambda: None)
     monkeypatch.setattr(bridge_mod.omni.timeline, "get_timeline_interface", lambda: timeline)
     bridge.arm_state = "POSITIONING"
     bridge.force_descend_active = True
@@ -446,7 +477,7 @@ def test_local_demo_approaches_drags_and_stows(monkeypatch, heading):
     target = {"id": "Ember_00", "x": 2.65 * math.cos(heading), "y": 2.65 * math.sin(heading), "z": 0.}
     bridge.local_demo = LitterDemo(target)
     pile = types.SimpleNamespace(ember=types.SimpleNamespace(GetName=lambda: target["id"]), exposed=False)
-    bridge.litter_rake = types.SimpleNamespace(piles=[pile], reset_path=lambda: None)
+    bridge.litter_rake = types.SimpleNamespace(piles=[pile], reset_path=lambda: None, reset=lambda: None)
     bridge._read_rake_forces = lambda: (True, 12., 0.)
     robot = loco.robot
     robot.pos[:] = [0., 0., .55]
@@ -496,6 +527,36 @@ def test_best5_checkpoint_selected_and_valid(monkeypatch):
     gz = terrain.heightmap(sx, sy)
     assert gz is not None and math.isfinite(gz)
     assert sz > gz
+
+
+def test_smooth_best5_spawn_scan_and_forward(monkeypatch):
+    """Smooth의 시작 방향과 높이맵으로 실제 Phase 5 가중치의 12축 출력을 확인한다."""
+    mod, rl = _import_bridge(monkeypatch)
+    folder = ISAAC_SIM_DIR / "postfire_world_refined_smooth_v2_low"
+    bridge = mod.SpotArmExcavateBridge(folder, (-.0719, -4.9341), spawn_yaw=.8)
+    monkeypatch.setattr(mod.Usd, "PrimRange", lambda root: [], raising=False)
+    robots = types.ModuleType("isaacsim.robot.policy.examples.robots")
+
+    def spawn(**kwargs):
+        robot = _FakeRobot(kwargs["position"], kwargs["orientation"])
+        return types.SimpleNamespace(robot=robot, post_reset=lambda: None)
+
+    robots.SpotFlatTerrainPolicy = spawn
+    monkeypatch.setitem(sys.modules, robots.__name__, robots)
+    loco = bridge._create_locomotion(bridge.spawn)
+    assert isinstance(loco, rl.SpotRLLocomotion)
+    assert bridge.physics_dt * rl.DECIMATION == pytest.approx(.02)
+    np.testing.assert_allclose(loco.robot.quat, bridge.spawn_q)
+    xy = rl.scan_world_xy(bridge.spawn[:2], bridge.spawn_yaw)
+    np.testing.assert_allclose(loco.ground_z_many(xy), [bridge.surface(*p) for p in xy])
+    loco.default_pos = rl.default_joint_pos(loco.robot.dof_names)
+    for _ in range(rl.DECIMATION):
+        loco.forward(bridge.physics_dt, np.array([.3, 0., .1]))
+    targets = np.asarray(loco.robot.applied_actions)
+    assert targets.shape == (4, 12) and np.isfinite(targets).all()
+    np.testing.assert_array_equal(targets[0], targets[-1])
+    loco.post_reset()
+    assert loco._counter == 0 and not loco.last_action.any()
 
 
 def test_best5_rl_locomotion_excavation_commands(monkeypatch):

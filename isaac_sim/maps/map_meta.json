@@ -1,0 +1,8 @@
+{
+  "image_url": "/static/maps/topview_map.png",
+  "width_px": 400,
+  "height_px": 400,
+  "resolution": 0.05,
+  "origin_x": -10.0,
+  "origin_y": -10.0
+}

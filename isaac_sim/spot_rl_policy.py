@@ -1,7 +1,7 @@
 """험지 RL 보행 정책(curriculum_phase5_best.pt) 배포 실행기 — Isaac Lab 없이 일반 Isaac Sim 장면에서 Spot 12축을 구동.
 역할: 학습 환경(rl/fire_digger_rl/curriculum/env_cfg.py)과 같은 235D 관측(명령·몸체 속도·중력·관절·이전 행동·높이 스캔 187점)을
       만들어 actor MLP(235→12)를 50 Hz로 추론하고, 관절 목표 = 기본 자세 + 0.2 × 행동을 200 Hz PD(95/2.5)로 적용한다.
-연동: spot_arm_excavate_bridge.py (LOCOMOTION="rl"), rl/scripts/curriculum_train.py (체크포인트 형식), rl/prepare_spot.py (몸통 질량).
+연동: spot_arm_excavate_bridge.py (LOCOMOTION="rl", Smooth 시작 방향과 로컬 USD 유지), rl/scripts/curriculum_train.py (체크포인트 형식), rl/prepare_spot.py (몸통 질량).
 순수 함수(관측·스캔 격자·체크포인트 로드)는 Isaac 없이 test_spot_rl_policy.py 로 검증한다.
 """
 
@@ -156,11 +156,14 @@ class SpotRLLocomotion:
         ground_z_many: Callable[[np.ndarray], np.ndarray],
         stowed_usd: Optional[str | Path] = None,
         name: str = "Spot",
+        orientation=None,
+        usd_path: Optional[str] = None,
     ) -> None:
         from isaacsim.robot.policy.examples.robots import SpotFlatTerrainPolicy
 
         # 스폰·관절 구성만 재사용 (내장 48D 정책은 쓰지 않음)
-        self._base = SpotFlatTerrainPolicy(prim_path=prim_path, name=name, position=np.array(position))
+        self._base = SpotFlatTerrainPolicy(prim_path=prim_path, name=name, position=np.array(position),
+                                           orientation=orientation, usd_path=usd_path)
         self.robot = self._base.robot
         self.prim_path = prim_path
         self.actor, meta = load_actor(checkpoint)
@@ -207,7 +210,7 @@ class SpotRLLocomotion:
         ctrl = self.robot.get_articulation_controller()
         ctrl.set_gains(kps=np.full(ACT_DIM, PD_STIFFNESS), kds=np.full(ACT_DIM, PD_DAMPING))
         try:
-            efforts = self.robot.get_max_efforts() if hasattr(self.robot, "get_max_efforts") else None
+            efforts = ctrl.get_max_efforts() if hasattr(ctrl, "get_max_efforts") else None
             if efforts is not None:
                 efforts = np.asarray(efforts, dtype=np.float32).reshape(-1).copy()
                 for i, n in enumerate(names):

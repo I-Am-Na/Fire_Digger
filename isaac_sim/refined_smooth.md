@@ -11,12 +11,35 @@ V2-low 낙엽 장면의 그루터기 8개를 같은 XY의 탄 나무로 교체�
 |---|---|
 | `bash isaac_sim/smooth_effects.sh v2-low-trees` | Phase 5 보행, 첫 낙엽 더미 |
 | `bash isaac_sim/smooth_effects.sh v2-low-trees litter-spot 2` | 두 번째 낙엽 더미 |
-| `bash isaac_sim/smooth_effects.sh v2-low-trees litter-arm buried` | 매립 지점에서 굴착 시험 |
+| `bash isaac_sim/smooth_effects.sh v2-low-trees litter-demo buried` | PC A 단독 시연. Play 후 첫 매립 잔불 자동 접근·견인·회수 |
+| `bash isaac_sim/smooth_effects.sh v2-low-trees litter-demo buried2` | PC A 단독 시연. 두 번째 매립 잔불 |
+| `bash isaac_sim/smooth_effects.sh v2-low-trees litter-arm buried` | PC B의 주행·굴착 명령 대기 |
 | `bash isaac_sim/smooth_effects.sh v2-low-trees litter` | 상공 진단 |
 | `bash isaac_sim/smooth_effects.sh v2-low-trees build` | 원본 낙엽 장면이 준비된 상태에서 나무 레이어 재생성 |
 | `bash isaac_sim/smooth_effects.sh v2-low-trees check` | 앱 없이 나무와 충돌체, 잔불, 스폰 간격 확인 |
 
+단독 시연은 전면 카메라 연결 후 `Play 후 단독 자동 굴착`이 표시되면 Play를 누른다. 기립 후 시뮬레이션 시간 1초를 기다리고 매립 정답 좌표의 약 0.8m 앞까지 직진·정렬한다. 저장소의 `ros2_ws/src/ember_mission/ember_mission/excavation_core.py`를 직접 불러와 50cm 견인과 팔 회수를 한 번 수행한다. 외부 속도·팔 명령은 구독하지 않는다. 후방 Depth 입력과 비전 탐지·VERIFY는 이 모드에서 사용하지 않는다.
+
+터미널의 `[litter-demo]`에서 접근·굴착 단계와 마지막 견인 거리, 팔 상태, 잔불 노출 여부를 확인한다. 접근 제한 시간은 25초다. Pause는 진행 상태를 유지한다. Stop은 제어를 초기화하고 낙엽과 둔덕, 매립 잔불을 복원한다. `[litter] Stop 초기화 완료`를 확인한 뒤 Play로 다시 시작한다.
+
 `postfire_world_refined_smooth_v2_low/effects_litter/Smooth_Trees.usda`는 옆의 `Smooth_Embers.usda`를 참조한다.
+PC A에서 맵을 직접 열 때는 같은 폴더의 `Smooth_Lighting.usdc`가 지형·목재·낙엽 색상과 촬영 조명을 적용한다.
+맵을 복사할 때 이 파일도 함께 옮긴다. 실행기는 저장된 보정을 재사용하며 조명 비교 모드에서만 해당 레이어를 끈다.
+기존 지도에 이 레이어가 없거나 지형 원본이 바뀌었다면 저장소 루트에서 아래 명령으로 색상과 조명만 저장할 수 있다.
+Isaac Sim 앱, Spot, ROS 2, 연기 예열은 시작하지 않는다.
+
+```bash
+cd isaac_sim
+sim="${ISAAC_ROOT:-$HOME/isaacsim}"
+usd=("$sim"/extscache/omni.usd.libs-*/)
+packages=("$sim"/extscache/omni.kit.pip_archive-*/pip_prebundle)
+LD_LIBRARY_PATH="${usd[0]}bin:$sim/kit:$sim/kit/python/lib:${LD_LIBRARY_PATH:-}" \
+PYTHONPATH="${packages[0]}:${usd[0]}" "$sim/kit/python/bin/python3" -B - <<'PY'
+from runtime.litter_lighting import save_tree_lighting
+save_tree_lighting("postfire_world_refined_smooth_v2_low/effects_litter/Smooth_Trees.usda")
+PY
+```
+
 `trees_gt.json`은 나무 좌표와 줄기 충돌 반경을 담는다. 시맨틱은 `tree`이며, 충돌은 지면 아래 0.2 m부터 위 1.6 m까지 줄기 원기둥에만 적용한다.
 높은 가지가 보행용 수직 광선에 잡히지 않도록 했다. 열화상과 YOLO 실행은 같은 버전의 `litter-thermal`, `litter-yolo`를 사용한다.
 `v2-low-trees` 실행 시 Spot 전면·상공 뷰어와 ROS 열화상 노드의 `heat_spread.length_m`은 0.8 m다.
@@ -25,7 +48,7 @@ V2-low 낙엽 장면의 그루터기 8개를 같은 XY의 탄 나무로 교체�
 
 ## V2 단차 완화판 (v2-low)
 
-`bash isaac_sim/smooth_effects.sh v2-low`로 Phase 5 보행을 실행한다. 주행과 갈퀴 굴착을 함께 시험하려면 `bash isaac_sim/smooth_effects.sh v2-low litter-arm buried`를 사용한다. 이 모드는 NVIDIA 평지 정책이다. 별도 ROS 열화상 노드도 `v2-low litter-yolo` 또는 같은 버전의 `effects_litter/embers_gt.json`을 사용한다.
+`bash isaac_sim/smooth_effects.sh v2-low`로 Phase 5 보행을 실행한다. 주행과 갈퀴 굴착을 함께 시험하려면 `bash isaac_sim/smooth_effects.sh v2-low litter-arm buried`를 사용한다. 굴착 브리지의 기본 보행 모델은 `rl/checkpoints/curriculum_phase5_best.pt`다. 직접 실행과 `litter-arm` 모두 물리 200 Hz, 정책 추론 50 Hz로 동작한다. `FIRE_DIGGER_RL_CKPT`를 지정하면 해당 파일이 우선한다. 별도 ROS 열화상 노드도 `v2-low litter-yolo` 또는 같은 버전의 `effects_litter/embers_gt.json`을 사용한다.
 
 기존 지형 V2를 입력으로 사용하고 결과를 `postfire_world_refined_smooth_v2_low/`에 별도로 저장한다. 바닥 높이 차는 V2의 78%다. 최대 바닥 경사 15° 미만, 통나무 돌출 20 cm 이하, 돌 13 cm 이하, 낙엽 15 cm 이하를 검사한다. 그루터기 8개는 회피 대상으로 유지한다. `v2_check.json`의 `exposure_m`은 충돌체 꼭짓점의 지면 대비 높이 범위다. `upper_step_m`은 충돌 삼각형 내부와 바닥 경사를 고려한 노출 높이 상한이다. 이동 방향별 통과 가능 여부는 실주행에서 확인한다.
 
@@ -39,8 +62,8 @@ V2-low 낙엽 장면의 그루터기 8개를 같은 XY의 탄 나무로 교체�
 |---|---|
 | `bash isaac_sim/smooth_effects.sh v2` | 기존 완화 지형 V2, Phase 5 보행, 팔 고정 |
 | `bash isaac_sim/smooth_effects.sh visual-v2` | 원본 Smooth의 충돌·마찰 유지, Phase 5 보행, 팔 고정 |
-| `bash isaac_sim/smooth_effects.sh v2 litter-arm buried` | 완화 지형 V2, NVIDIA 평지 정책과 갈퀴, 첫 매립 잔불 |
-| `bash isaac_sim/smooth_effects.sh visual-v2 litter-arm buried2` | 원본 Smooth 지형, NVIDIA 평지 정책과 갈퀴, 두 번째 매립 잔불 |
+| `bash isaac_sim/smooth_effects.sh v2 litter-arm buried` | 완화 지형 V2, Phase 5 보행 정책과 갈퀴, 첫 매립 잔불 |
+| `bash isaac_sim/smooth_effects.sh visual-v2 litter-arm buried2` | 원본 Smooth 지형, Phase 5 보행 정책과 갈퀴, 두 번째 매립 잔불 |
 | `bash isaac_sim/smooth_effects.sh v2 litter` | 완화 지형 V2, 상공 3분할 |
 | `bash isaac_sim/smooth_effects.sh v2 litter-yolo` | PC A에서 ROS 탐지를 별도로 실행할 때 지형 V2의 열원 좌표 사용 |
 
@@ -218,14 +241,20 @@ FIRE_DIGGER_DARK_BACKGROUND=0 bash isaac_sim/smooth_effects.sh litter-arm 1
 
 ### 갈퀴로만 낙엽 걷기
 
-`litter`, `litter-spot`, `litter-arm`은 탑뷰 촬영 전에 세션에서 더미당 500장의 잎을 남긴다. 잎 사각형의 총면적을 유지하도록 크기를 조정한다. 잎의 겹침과 빈틈은 달라질 수 있다. 원본 밀도와 비교하려면 `FIRE_DIGGER_FULL_LEAVES=1 bash isaac_sim/smooth_effects.sh litter-arm 1`을 사용한다.
+`v2-low-trees` 통합 맵은 `litter`, `litter-spot`, `litter-arm` 실행 시 더미당 250장씩 총 500장을 남긴다. 기존 500장 설정의 잎 크기를 유지하고 더미 중심부터 가장자리까지 엇갈리게 절반을 남긴다.
+
+PC B에서는 새 `build_map.py`와 `Fire_Digger_v2_low_trees.zip`을 함께 `isaac_sim/`에 넣고 저장소 루트에서 `python3 isaac_sim/build_map.py`를 실행한다. 압축은 자동으로 풀린다. 최초 배포본 그대로인 경우 기존 장면과 설치 기록을 백업한 뒤 갱신한다. 직접 수정한 파일과 충돌하면 설치를 중단한다. 설치 후 `python3 isaac_sim/build_map.py --check`로 확인한다.
+
+새 전달본의 `Smooth_Trees.usda`는 `Leaves_250.usdc`를 참조해 이전 실행기에서도 더미당 250장이 적용된다. ZIP은 팀원의 소스 코드를 변경하지 않는다. 전달본에서 원본 밀도 비교 옵션까지 사용하려면 갱신된 `runtime/open_smooth_effects.py`가 필요하다.
+
+다른 Smooth 맵은 기존처럼 더미당 500장을 유지한다. 탄 나무 맵의 원본 밀도와 비교하려면 `FIRE_DIGGER_FULL_LEAVES=1 bash isaac_sim/smooth_effects.sh v2-low-trees litter-arm buried`를 사용한다.
 
 저장소 루트에서 `bash isaac_sim/smooth_effects.sh litter-arm 1`로 시작한다. 두 번째 더미는 마지막 숫자를 2로 바꾼다. 전면 카메라 연결 후 Play하고 PC B의 기존 굴착 절차로 시험한다. `litter-spot`은 팔이 고정돼 쓸 수 없다.
 
 - 발이나 몸체가 지나가도 잎은 이동하지 않는다. 기존 보행 충돌면의 모양과 마찰은 유지한다.
 - `POSITION` 후 `PLANTED` 상태에서 `HOLD`로 견인할 때만 갈퀴 네 끝의 월드 궤적을 사용한다. 공중 이동과 수직 동작은 제외한다. 수평 1 cm 미만은 누적하고 한 번에 25 cm를 넘는 점프는 건너뛴다.
 - 갈퀴가 지난 자리의 잎을 끌고 시각용 둔덕을 최대 5.5 cm 낮춘다. 중심 덮개 3 cm 이상이 걷히고 중심 6.5 cm 안에 잎 중심이 없으면 `buried_ember_zone`을 `exposed_ember`로 바꾼다. `[litter] Ember_00 잔불 노출`과 같은 로그가 남는다.
-- 세션 안에서는 걷힌 상태가 유지된다. 초기화는 장면을 새로 실행한다. 개별 잎의 물리 반력과 잎 사이 충돌은 계산하지 않는다.
+- 굴착 브리지는 Stop에서 연결 당시의 낙엽 배치를 복원한다. Pause와 팔 회수 중에는 걷힌 상태가 유지된다. 개별 잎의 물리 반력과 잎 사이 충돌은 계산하지 않는다.
 - 낙엽 장면의 `semantics:labels:temperature`는 `vision_smooth.yaml`의 주변 온도 및 클래스별 온도차로 계산한 기준값(°C)이다. 현재 야간 바위 21, 지면·통나무·그루터기·낙엽 20이다. 실제 합성 영상은 기존 열 확산과 잡음에 따라 달라진다. ROS 열화상은 기존 클래스 기반 합성을 유지한다.
 - 낙엽 맵에는 클래스와 기준 온도를 별도 USD 라벨로 저장한다. 낙엽 씬 실행기는 SyntheticData의 인스턴스 매핑 필터를 `class:*`로 설정한다. 이 필터는 해당 Isaac Sim 세션의 다른 카메라에도 적용된다. `/camera/semantic_labels`에서 클래스만 전달해도 열화상 합성이 가능하다. 이전 장면의 `soil_cover temperature:20` 등 혼합 문자열도 `ember_vision`에서 해석한다.
 - 노출 전에는 `soil_cover`가 주로 보인다. 매립 열원은 지도 좌표 기반 열 확산 설정과 함께 시험한다. `exposed_ember`는 갈퀴로 덮개가 걷힌 뒤 확인한다.

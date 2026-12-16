@@ -51,7 +51,7 @@ SPOT_CAM_OFFSET_M = (0.45, 0.0, 0.05)          # ROBOT="spot" 몸통 중심→�
 RES = (640, 480)                               # INTERFACE_SPEC
 FOCAL_MM = 12.0                                # 임시값 (hFOV ≈ 82°, 명세 미정)
 # 프레임 기준 주기. Spot World(rendering_dt 0.02)는 렌더 프레임이 다를 수 있음 → ros2 topic hz 실측 후 조정
-FRAME_SKIP = 3                                 # 렌더 60fps 기준 15Hz → ros2 topic hz 로 실측 후 조정 (10~15Hz)
+FRAME_SKIP = 0                                 # 렌더 60fps 기준 15Hz → ros2 topic hz 로 실측 후 조정 (10~15Hz)
 ODOM_STEP = 2                                  # 렌더 60fps 기준 30Hz → ros2 topic hz 로 실측 후 조정 (30~50Hz)
 # 경량 모드에서도 기본 4프레임마다 전송한다. 실제 14 FPS 기준 약 3.5 Hz다.
 # 전면 카메라만 실제 렌더 속도에 맞춰 조정한다. 0이면 매 프레임 전송한다.

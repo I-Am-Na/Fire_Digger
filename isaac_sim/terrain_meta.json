@@ -1,0 +1,226 @@
+{
+  "frame": "map",
+  "unit": "m",
+  "seed": 1211,
+  "file": "terrain_height.npy",
+  "origin_x": -10.0,
+  "origin_y": -10.0,
+  "resolution": 0.1,
+  "shape": [
+    201,
+    201
+  ],
+  "index": "H[iy, ix], x = origin_x + ix*resolution, y = origin_y + iy*resolution",
+  "slope_axis": "+X",
+  "preset": "traverse",
+  "height_scale": 0.789,
+  "cross_slope_deg": 13.0,
+  "along_slope_deg": 4.0,
+  "gullies": [
+    {
+      "lateral_m": -3.33,
+      "half_width_m": 1.98,
+      "depth_m": 0.2
+    },
+    {
+      "lateral_m": 4.2,
+      "half_width_m": 1.75,
+      "depth_m": 0.2
+    }
+  ],
+  "section_base_z": -2.793,
+  "local_slope_max_deg": 22.79,
+  "spawn_xyz": [
+    -8.5,
+    0.0,
+    0.0
+  ],
+  "ground_state": "dry_soil_ash",
+  "ground_friction": [
+    0.8,
+    0.7
+  ],
+  "ground_looks_cells": {
+    "Litter": 8392,
+    "Charred": 10049,
+    "Ash": 7200
+  },
+  "rocks": [
+    {
+      "name": "Rock_00",
+      "x": 5.14,
+      "y": 5.6,
+      "radius_m": 0.8,
+      "exposed_m": 0.24,
+      "ground_slope_deg": 11.1
+    },
+    {
+      "name": "Rock_01",
+      "x": -8.55,
+      "y": 7.59,
+      "radius_m": 0.36,
+      "exposed_m": 0.17,
+      "ground_slope_deg": 3.4
+    },
+    {
+      "name": "Rock_02",
+      "x": 5.85,
+      "y": -3.62,
+      "radius_m": 0.29,
+      "exposed_m": 0.11,
+      "ground_slope_deg": 10.0
+    },
+    {
+      "name": "Rock_03",
+      "x": -5.5,
+      "y": -7.27,
+      "radius_m": 0.26,
+      "exposed_m": 0.06,
+      "ground_slope_deg": 6.3
+    },
+    {
+      "name": "Rock_04",
+      "x": 4.06,
+      "y": 1.32,
+      "radius_m": 0.87,
+      "exposed_m": 0.28,
+      "ground_slope_deg": 14.1
+    },
+    {
+      "name": "Rock_05",
+      "x": -1.98,
+      "y": 6.24,
+      "radius_m": 0.5,
+      "exposed_m": 0.17,
+      "ground_slope_deg": 7.2
+    },
+    {
+      "name": "Rock_06",
+      "x": -3.07,
+      "y": 3.37,
+      "radius_m": 0.54,
+      "exposed_m": 0.11,
+      "ground_slope_deg": 12.9
+    },
+    {
+      "name": "Rock_07",
+      "x": -8.26,
+      "y": -4.18,
+      "radius_m": 0.75,
+      "exposed_m": 0.44,
+      "ground_slope_deg": 2.6
+    },
+    {
+      "name": "Rock_08",
+      "x": -7.01,
+      "y": 5.29,
+      "radius_m": 0.46,
+      "exposed_m": 0.22,
+      "ground_slope_deg": 4.9
+    },
+    {
+      "name": "Rock_09",
+      "x": 1.03,
+      "y": -8.75,
+      "radius_m": 0.43,
+      "exposed_m": 0.16,
+      "ground_slope_deg": 11.5
+    },
+    {
+      "name": "Rock_10",
+      "x": -0.57,
+      "y": -4.67,
+      "radius_m": 0.41,
+      "exposed_m": 0.14,
+      "ground_slope_deg": 7.3
+    },
+    {
+      "name": "Rock_11",
+      "x": 1.79,
+      "y": 7.97,
+      "radius_m": 0.57,
+      "exposed_m": 0.13,
+      "ground_slope_deg": 13.7
+    },
+    {
+      "name": "Rock_12",
+      "x": 6.62,
+      "y": 8.15,
+      "radius_m": 0.32,
+      "exposed_m": 0.11,
+      "ground_slope_deg": 10.0
+    },
+    {
+      "name": "Rock_13",
+      "x": -4.46,
+      "y": -1.1,
+      "radius_m": 0.28,
+      "exposed_m": 0.1,
+      "ground_slope_deg": 11.4
+    },
+    {
+      "name": "Rock_14",
+      "x": 0.06,
+      "y": -0.45,
+      "radius_m": 0.45,
+      "exposed_m": 0.18,
+      "ground_slope_deg": 9.7
+    },
+    {
+      "name": "Rock_15",
+      "x": -1.56,
+      "y": -8.39,
+      "radius_m": 0.22,
+      "exposed_m": 0.09,
+      "ground_slope_deg": 14.9
+    },
+    {
+      "name": "Rock_16",
+      "x": 2.08,
+      "y": 4.69,
+      "radius_m": 0.53,
+      "exposed_m": 0.17,
+      "ground_slope_deg": 11.3
+    },
+    {
+      "name": "Rock_17",
+      "x": -5.56,
+      "y": 7.78,
+      "radius_m": 0.63,
+      "exposed_m": 0.25,
+      "ground_slope_deg": 10.4
+    },
+    {
+      "name": "Rock_18",
+      "x": 7.3,
+      "y": 0.08,
+      "radius_m": 0.48,
+      "exposed_m": 0.15,
+      "ground_slope_deg": 10.4
+    },
+    {
+      "name": "Rock_19",
+      "x": 6.05,
+      "y": -7.61,
+      "radius_m": 0.39,
+      "exposed_m": 0.15,
+      "ground_slope_deg": 8.7
+    },
+    {
+      "name": "Rock_20",
+      "x": 8.53,
+      "y": -8.8,
+      "radius_m": 0.37,
+      "exposed_m": 0.06,
+      "ground_slope_deg": 8.1
+    },
+    {
+      "name": "Rock_21",
+      "x": 2.07,
+      "y": -4.79,
+      "radius_m": 0.24,
+      "exposed_m": 0.08,
+      "ground_slope_deg": 12.2
+    }
+  ]
+}

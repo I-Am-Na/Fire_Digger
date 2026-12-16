@@ -1,7 +1,7 @@
 """Isaac Sim 5.1 Spot 보행과 후진 견인 굴착 브리지. 경사면에서는 월드 수직 하강 목표를 차체 자세로 역변환한다.
-일반 PostFire는 험지 RL, Smooth는 평지 정책과 지형별 스폰·낙엽 처리를 사용한다. 접촉력은 센서 크기와 충격량 방향으로 계산한다.
+일반 PostFire와 Smooth 모두 curriculum_phase5_best.pt로 보행한다. Smooth는 지형별 스폰·낙엽 처리를 사용한다. 직접 연 effects_litter 장면에도 LitterRake를 연결한다. 발은 둔덕 아래 지면을 밟고 갈퀴는 낙엽을 걷는다. 접촉력은 센서 크기와 충격량 방향으로 계산한다.
 /cmd_vel과 /excavate/arm_command는 프레임별 횟수·시간을 제한해 처리한다. 단독 시연도 /excavate/arm_status를 발행한다.
-runtime/setup_sensor_graph.py가 /odom과 /tf를 발행한다. Stop 시 팔과 주행을 초기화하고 Pause 시 자세를 유지한다. 하강 중 접지 실패는 OBSTRUCTED로 보고한다.
+runtime/setup_sensor_graph.py가 /odom과 /tf를 발행한다. Stop 시 팔과 주행, 낙엽과 매립 잔불을 초기화하고 Pause 시 자세와 굴착 결과를 유지한다. 하강 중 접지 실패는 OBSTRUCTED로 보고한다.
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ import importlib
 import json
 import math
 import os
+import runpy
 import sys
 import time
 from pathlib import Path
@@ -182,7 +183,8 @@ class TerrainHeight:
             return (float(sp[0]), float(sp[1]), float(sp[2]) + SPAWN_Z_CLEARANCE_M)
         return DEFAULT_SPAWN_XYZ
 
-    def _raycast(self, x: float, y: float, ignore_keys: tuple = GROUND_IGNORE_PATH_KEYS) -> float | None:
+    @staticmethod
+    def _raycast(x: float, y: float, ignore_keys: tuple = GROUND_IGNORE_PATH_KEYS) -> float | None:
         try:
             from omni.physx import get_physx_scene_query_interface
         except ImportError:
@@ -236,6 +238,25 @@ def carb_float3(x: float, y: float, z: float):
     return carb.Float3(float(x), float(y), float(z))
 
 
+def _use_ground_below_litter(stage) -> None:
+    """보행 지면은 유지하고 현재 세션에서 낙엽 더미의 Base 충돌만 끈다."""
+    terrain = stage.GetPrimAtPath("/World/PostFireWorld/Terrain")
+    if not (terrain and terrain.HasAPI(UsdPhysics.CollisionAPI)
+            and UsdPhysics.CollisionAPI(terrain).GetCollisionEnabledAttr().Get()):
+        print("[arm_bridge] 지면 충돌 미확인 · 낙엽 둔덕 충돌 유지", flush=True)
+        return
+    # PhysX에서 강성 0은 스프링 접촉을 끄고 일반 강체 접촉을 사용한다.
+    # 발이 지면까지 내려가려면 재질 변경 대신 둔덕의 충돌 자체를 꺼야 한다.
+    count = 0
+    with Usd.EditContext(stage, stage.GetSessionLayer()):
+        for pile in stage.GetPrimAtPath("/World/PostFireWorld/Litter").GetChildren():
+            base = pile.GetChild("Base")
+            if base and base.HasAPI(UsdPhysics.CollisionAPI):
+                UsdPhysics.CollisionAPI(base).CreateCollisionEnabledAttr().Set(False)
+                count += 1
+    print(f"[arm_bridge] 낙엽 둔덕 {count}개 충돌 해제 · 지면 보행", flush=True)
+
+
 def _create_rake_kinematic_collider(stage) -> tuple:
     """Articulation 바깥의 독립 Kinematic 복합 충돌체 생성 (갈퀴 mount·bar·4발 tooth 실제 형상 1:1 반영)."""
     col_path = RAKE_COLLIDER_PATH
@@ -258,6 +279,16 @@ def _create_rake_kinematic_collider(stage) -> tuple:
         fp = UsdPhysics.FilteredPairsAPI.Apply(root_prim)
         fp.CreateFilteredPairsRel().AddTarget(spot_prim.GetPath())
 
+    # 충돌이 활성화된 경우에만 정적 둔덕은 발을 계속 받친다. 낙엽 이동은 LitterRake가 처리하고 지면 접촉은 유지한다.
+    litter = stage.GetPrimAtPath("/World/PostFireWorld/Litter")
+    bases = []
+    if litter:
+        for pile in litter.GetChildren():
+            base = pile.GetChild("Base")
+            if (base and base.HasAPI(UsdPhysics.CollisionAPI)
+                    and UsdPhysics.CollisionAPI(base).GetCollisionEnabledAttr().Get()):
+                bases.append(base.GetPath())
+
     for name, center, size in RAKE_PARTS:
         if name == "mount":
             # mount 막대는 Spot 앞다리/몸체와 겹치기 쉬우므로 시각 전용으로 두고, bar + 4발 tooth만 물리 충돌체 생성
@@ -267,9 +298,15 @@ def _create_rake_kinematic_collider(stage) -> tuple:
         part.AddTranslateOp().Set(Gf.Vec3d(*center))
         part.AddScaleOp().Set(Gf.Vec3f(*size))
         UsdPhysics.CollisionAPI.Apply(part.GetPrim())
+        if bases:
+            pairs = UsdPhysics.FilteredPairsAPI.Apply(part.GetPrim()).CreateFilteredPairsRel()
+            for base_path in bases:
+                pairs.AddTarget(base_path)
         part.CreatePurposeAttr(UsdGeom.Tokens.guide)
         part.MakeInvisible()
 
+    if bases:
+        print(f"[arm_bridge] 갈퀴와 낙엽 둔덕 {len(bases)}개 사이 충돌 제외", flush=True)
     return col_path, t_op, o_op
 
 
@@ -481,7 +518,7 @@ class SpotArmExcavateBridge:
     """험지 RL(또는 평지) 보행 Spot 12축 + 계층형 Spot Arm & 갈퀴 굴착 브리지."""
 
     def __init__(self, terrain_dir=None, spawn_xy=None, spawn_yaw=0.) -> None:
-        self.physics_dt = 1.0 / 500.0 if terrain_dir is not None else PHYSICS_DT
+        self.physics_dt = PHYSICS_DT
         self.spawn_yaw = spawn_yaw
         self.spawn_q = np.array([math.cos(spawn_yaw/2), 0., 0., math.sin(spawn_yaw/2)])
         self.surface = _smooth_height(terrain_dir) if terrain_dir is not None else None
@@ -497,7 +534,7 @@ class SpotArmExcavateBridge:
         self.init_fail = 0
         self.init_failed = False
         self.joint_ops: dict[str, tuple] = {}
-        self.litter_rake = None  # litter-arm에서만 갈퀴 궤적을 낙엽에 반영한다.
+        self.litter_rake = None  # 기존에는 litter-arm에서만 갈퀴 궤적을 낙엽에 반영한다. 이제 직접 실행 시에도 자동 연결한다.
         self.rake_root_path: str = ""
         self.rake_col_ops = None           # (col_path, translate_op, orient_op)
         self.rake_contact_sensor = None
@@ -887,6 +924,8 @@ class SpotArmExcavateBridge:
                 if subscription is not None:
                     self.node.destroy_subscription(subscription)
         self._arm_sub = self._vel_sub = None
+        if self.litter_rake is not None:
+            self.litter_rake.reset()
         self._apply_arm_angles()
         self._sync_rake_collider()
 
@@ -914,8 +953,10 @@ class SpotArmExcavateBridge:
         robot.set_angular_velocity(np.zeros(3))
         robot.set_joint_positions(rest)
         robot.set_joint_velocities(zero)
-        self.spot._previous_action.fill(0)
-        self.spot._policy_counter = 0
+        # RL 정책은 post_reset()에서 이전 행동과 추론 주기를 초기화한다.
+        if LOCOMOTION == "flat":
+            self.spot._previous_action.fill(0)
+            self.spot._policy_counter = 0
         self.spot.forward(self.physics_dt, np.zeros(3))
         actual, _ = robot.get_world_pose()
         if not np.isfinite(actual).all() or abs(actual[2] - xyz[2]) > .05:
@@ -1129,9 +1170,14 @@ class SpotArmExcavateBridge:
             self.odom_pub.publish(odom)
 
     def _create_locomotion(self, spawn_xyz):
+        spawn_options = {}
+        if self.surface is not None:
+            local_usd = Path.home() / "rokey3_ws/Fire_Digger/isaac_sim/rl/.assets/spot.usd"
+            spawn_options = dict(orientation=self.spawn_q.copy(),
+                                 usd_path=str(local_usd) if local_usd.is_file() else None)
         if LOCOMOTION == "flat":
             from isaacsim.robot.policy.examples.robots import SpotFlatTerrainPolicy
-            return SpotFlatTerrainPolicy(prim_path=SPOT_PATH, name="Spot", position=np.array(spawn_xyz))
+            return SpotFlatTerrainPolicy(prim_path=SPOT_PATH, name="Spot", position=np.array(spawn_xyz), **spawn_options)
 
         src_dir = next((d for d in ISAAC_SIM_DIR_CANDIDATES if (d / "spot_rl_policy.py").is_file()), None)
         if src_dir is None:
@@ -1147,9 +1193,11 @@ class SpotArmExcavateBridge:
                 "험지 RL 체크포인트(curriculum_phase5_best.pt) 없음 → isaac_sim/rl/checkpoints/ 에 두거나 "
                 f"FIRE_DIGGER_RL_CKPT 로 지정. 탐색: {RL_CHECKPOINT_CANDIDATES}"
             )
+        # Smooth 장면의 스캔 실패 지점은 현재 장면의 높이맵으로 보완한다.
+        raycast = TerrainHeight._raycast if self.surface is not None else self.terrain.raycast
         ground_z_many = spot_rl_policy.make_ground_z_many(
-            lambda x, y: self.terrain.raycast(x, y, spot_rl_policy.SCAN_IGNORE_PATH_KEYS),
-            self.terrain.heightmap,
+            lambda x, y: raycast(x, y, spot_rl_policy.SCAN_IGNORE_PATH_KEYS),
+            self.surface if self.surface is not None else self.terrain.heightmap,
         )
         return spot_rl_policy.SpotRLLocomotion(
             prim_path=SPOT_PATH,
@@ -1157,7 +1205,28 @@ class SpotArmExcavateBridge:
             checkpoint=ckpt,
             ground_z_many=ground_z_many,
             stowed_usd=spot_rl_policy.find_file(RL_STOWED_USD_CANDIDATES),
+            **spawn_options,
         )
+
+    def _connect_litter_rake(self, stage) -> None:
+        """현재 장면의 낙엽 레이어를 사용하고 통합 실행기가 연결한 객체는 유지한다."""
+        if self.litter_rake is not None or self.surface is None:
+            return
+        litter = stage.GetPrimAtPath("/World/PostFireWorld/Litter")
+        if not litter:
+            return
+        for spec in litter.GetPrimStack():
+            folder = Path(spec.layer.realPath).parent
+            if folder.name != "effects_litter":
+                continue
+            scripts = [p / "runtime/litter_rake.py" for p in ISAAC_SIM_DIR_CANDIDATES]
+            script = next((p for p in scripts if p.is_file()), None)
+            if script is None:
+                raise FileNotFoundError(f"낙엽 처리 스크립트 누락: {scripts}")
+            tools = runpy.run_path(str(script))
+            self.litter_rake = tools["LitterRake"](stage, folder, self.surface)
+            print(f"[arm_bridge] LitterRake 연결 완료 · 낙엽 더미 {len(self.litter_rake.piles)}개", flush=True)
+            return
 
     async def setup(self) -> None:
         import rclpy
@@ -1169,6 +1238,9 @@ class SpotArmExcavateBridge:
         stage = omni.usd.get_context().get_stage()
         if not omni.timeline.get_timeline_interface().is_stopped():
             raise RuntimeError("Stop 후 굴착 브리지를 실행하세요.")
+        self._connect_litter_rake(stage)
+        if self.litter_rake is not None:
+            _use_ground_below_litter(stage)
         phase5 = getattr(builtins, "_fire_digger_phase5_drive", None)
         if phase5 is not None:
             phase5.cleanup()
@@ -1195,22 +1267,16 @@ class SpotArmExcavateBridge:
             light = UsdLux.DomeLight.Define(stage, "/World/DefaultDomeLight")
             light.CreateIntensityAttr(1000.0)
 
+        if self.surface is None:
+            self.spawn = self.terrain.spawn_xyz()
+        self.spot = self._create_locomotion(self.spawn)
+        print(f"[arm_bridge] Spot 스폰 위치: {self.spawn} (보행={LOCOMOTION})", flush=True)
         if self.surface:
-            from isaacsim.robot.policy.examples.robots import SpotFlatTerrainPolicy
-            local_usd = Path.home() / "rokey3_ws/Fire_Digger/isaac_sim/rl/.assets/spot.usd"
-            self.spot = SpotFlatTerrainPolicy(
-                prim_path=SPOT_PATH, name="Spot", position=np.array(self.spawn), orientation=self.spawn_q.copy(),
-                usd_path=str(local_usd) if local_usd.is_file() else None,
-            )
             root = stage.GetPrimAtPath(SPOT_PATH)
             if not root or not root.HasAPI(UsdPhysics.ArticulationRootAPI):
                 raise RuntimeError(f"{SPOT_PATH}에 Spot 물리 관절 루트가 없습니다.")
             print(f"[arm_bridge] Spot 물리 루트 확인 · 시작 위치 {self.spawn}", flush=True)
             _bind_foot_material(stage)
-        else:
-            self.spawn = self.terrain.spawn_xyz()
-            self.spot = self._create_locomotion(self.spawn)
-            print(f"[arm_bridge] Spot 스폰 위치: {self.spawn} (보행={LOCOMOTION})", flush=True)
         # /World/Spot/body 위에 Spot Arm + 4발 갈퀴 부착
         body_path = _find_body_path(stage, SPOT_PATH)
         self.joint_ops = _build_arm_and_rake_rig(stage, body_path)
