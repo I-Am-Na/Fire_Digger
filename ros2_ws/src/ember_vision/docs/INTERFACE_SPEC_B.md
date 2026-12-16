@@ -120,7 +120,7 @@ FSM 의 VERIFY 단계와 맞물립니다. **[합의 필요: C]**
  "urls": {"compare.png": "http://<PC_B>:8081/<세션>/suspect_003_143015/compare.png", "...": "..."}}
 ```
 
-- `verdict`: `confirmed`(잔불) | `cleared`(해제) | `inconclusive`(목표를 화면에서 못 잡아 비교 불가, 지점은 다시 `suspect` 로 돌아감 → FSM 이 재측정). 웹의 FALSE_POSITIVE 표시는 "처음에 의심이었다가 cleared" 로 매핑하면 됩니다. **[합의 필요: D]**
+- `verdict`: `confirmed`(잔불) | `cleared`(해제) | `inconclusive`(판정 보류: 목표를 화면에서 못 잡아 비교 불가이거나, 연기를 보고 찾았는데 파 보니 열이 없음. 지점은 다시 `suspect` 로 돌아감 → FSM 이 재측정. 깊은 잔불은 계속 보류될 수 있으니 FSM 에서 재시도 횟수를 제한해야 함). 웹의 FALSE_POSITIVE 표시는 "처음에 의심이었다가 cleared" 로 매핑하면 됩니다. **[합의 필요: D]**
 - 사진은 B 의 PC 에서 HTTP(포트 8081)로 제공. `snapshot_url_base:=http://<PC_B 주소>:8081` 로 실행해야 URL 이 채워집니다.
 - 마커: `/hotspot/markers`, `/inspection/markers` (MarkerArray, 노랑 의심 / 주황 확인 중 / 빨강 잔불 / 초록 해제).
 

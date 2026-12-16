@@ -179,7 +179,8 @@ ros2 launch ember_vision vision.launch.py snapshot_http:=true snapshot_url_base:
 - `min_hits` (3), `merge_radius_m` (0.5): 여러 프레임에서 같은 자리면 하나의 의심 지점으로.
 - `reject_cut_off` (true): 화면 끝이나 능선·물체 윤곽에 걸려 잘린 열은 의심 지점으로 등록하지 않음. 열원은 안 보이고 번진 열만 보일 때 엉뚱한 자리를 잔불로 확인하는 것을 막습니다. `/hotspot/detections` 에는 `suspect_id: null` 로 남고, 열원이 온전히 보이면 그때 등록합니다. 연기와 열이 함께 잡힌 탐지는 거르지 않습니다.
 - 연기만 보이고 열은 안 보일 때, 연기 밑동이 능선·물체에 가렸거나 연기가 화면 옆에서 잘렸으면 위치를 정하지 않습니다(`p_map: null`, 등록 안 함). 능선 앞 땅을 열원 자리로 잘못 잡는 것을 막습니다. 이 동작은 항상 켜져 있습니다.
-- `rise_threshold_k` (5.0): 굴착 후 최고 온도가 이만큼 오르면 잔불 확인.
+- 연기만 보고 잡은 위치는 멀수록 크게 틀려서, 가장 가까이서 잰 위치를 씁니다. 더 멀리서 본 값은 위치에 반영하지 않습니다. 이미 찾은 지점과 합치는 반경도 연기만 본 관측에서는 거리 × 0.3(최대 1 m)까지 넓혀, 같은 열원이 두 지점으로 등록되는 것을 막습니다.
+- `rise_threshold_k` (5.0): 굴착 후 최고 온도가 이만큼 오르면 잔불 확인. 연기를 보고 찾은 곳은 열이 없어도 `cleared` 대신 `inconclusive`(판정 보류)로 남깁니다. 불씨가 굴착 깊이보다 깊거나 판 자리가 빗나갔을 수 있기 때문입니다.
 - `time_of_day`: `day` 면 바위 오탐이 생겨 KPI-2(오탐률) 실험에 씀.
 - `algorithm`: `threshold`(기본) / `yolo`. 실행 중 `ros2 param set /hotspot_detector_node algorithm <이름>` 으로 바꿈.
 - `yolo_model` (빈 값 = 패키지의 `best.pt`), `yolo_conf` (0.35), `yolo_device` (`"0"` = GPU).
@@ -262,6 +263,6 @@ tools/   isaac_export_ground_truth.py (Isaac 안에서 실행), check_lan.sh, tr
 docs/    INTERFACE_SPEC_B.md, LAN_DDS_SETUP.md, YOLO_TRAINING.md, sample_compare_rock.png
 launch/  vision.launch.py, fake_test.launch.py, record_dataset.launch.py
 config/  vision.yaml, fake_ground_truth.yaml
-test/    test_core.py, test_cut_off_heat.py, test_heat_peaks.py, test_heat_rise.py, test_heat_spread.py, test_review_fixes.py, test_spec_adapter.py, test_thermal_overlay.py, test_yolo_dataset.py, test_yolo_smoke.py (ROS 없이 실행), test_detector_node.py (ROS 2 필요, 없으면 건너뜀)
+test/    test_core.py, test_cut_off_heat.py, test_heat_peaks.py, test_heat_rise.py, test_heat_spread.py, test_review_fixes.py, test_smoke_only.py, test_spec_adapter.py, test_thermal_overlay.py, test_yolo_dataset.py, test_yolo_smoke.py (ROS 없이 실행), test_detector_node.py, test_inspection_node.py (ROS 2 필요, 없으면 건너뜀)
 best.pt  연기 YOLO 가중치 (Git 제외, 직접 복사)
 ```

@@ -103,6 +103,7 @@ web/backend/data/
 web/backend/storage/
 web/backend/snapshots/
 web/backend/static/snapshots/
+web/backend/static/maps/
 web/backend/uploads/
 
 # ------------------------------------------------------------------------------
@@ -120,3 +121,5 @@ npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
+
+*.mp4

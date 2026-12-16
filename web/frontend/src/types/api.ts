@@ -7,6 +7,7 @@ export type MissionStatus = "RUNNING" | "COMPLETED" | "STOPPED" | "FAILED";
 export type MissionState = "IDLE" | "PATROL" | "APPROACH" | "EXCAVATE" | "VERIFY";
 export type MissionEndReason = "COMPLETED" | "STOPPED" | "FAILED" | null;
 export type VisionAlgorithm = "opencv" | "yolo";
+export type EmberStage = "suspect" | "confirmed";
 
 export interface Waypoint {
   x: number;
@@ -41,6 +42,7 @@ export interface Mission {
 export interface Ember {
   id: number;
   mission_id: string;
+  stage?: EmberStage;
   x: number;
   y: number;
   z: number;
@@ -138,6 +140,7 @@ export type ClientWsMessage =
       };
     }
   | { type: "ember_confirmed"; timestamp: string; payload: Ember }
+  | { type: "ember_recorded"; timestamp: string; payload: Ember }
   | { type: "suspect_detected"; timestamp: string; payload: SuspectPoint }
   | {
       type: "algorithm_changed";

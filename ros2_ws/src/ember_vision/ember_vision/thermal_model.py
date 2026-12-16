@@ -127,6 +127,11 @@ def normalize_label(label):
     m = _CLASS_TOKEN_RE.search(text)
     if m:
         text = m.group(1)
+    else:
+        # "exposed_ember temperature:314": class 값 뒤에 다른 semantic type 이 "k:v" 로 붙어 온다
+        bare = [t for t in re.split(r'[\s;]+', text) if t and ':' not in t]
+        if bare:
+            text = bare[0]
     return text.split(',')[0].strip().lower()
 
 

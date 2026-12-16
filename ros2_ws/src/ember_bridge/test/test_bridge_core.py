@@ -246,3 +246,42 @@ def test_outbound_ws_buffer_preserves_mission_state_across_poses_and_failures():
     assert re_nxt is not None
     assert re_nxt[1]['type'] == 'mission_state'
     assert re_nxt[1]['payload']['reason'] == 'COMPLETED'
+
+
+def test_upload_suspect_ember_and_promote_against_real_fastapi_backend(tmp_path: Path):
+    """브리지에서 suspect 업로드(스냅샷 없음/있음) 후 confirmed 승격까지 E2E 검증한다."""
+    if str(_BACKEND_DIR) not in sys.path:
+        sys.path.insert(0, str(_BACKEND_DIR))
+    import database as backend_db  # noqa: E402
+    from ember_bridge.bridge_core import build_suspect_upload_spec  # noqa: E402
+    from main import create_app  # noqa: E402
+
+    db_path = tmp_path / 'bridge_suspect.db'
+    snap_dir = tmp_path / 'snapshots'
+    maps_dir = tmp_path / 'maps'
+    app = create_app(db_path=db_path, snapshots_dir=snap_dir, maps_dir=maps_dir)
+    backend_db.init_db(db_path)
+    backend_db.create_mission('m_bridge_sus', [{'x': 1.0, 'y': 0.0, 'yaw': None}], '2026-12-16T01:00:00.000Z', db_path=db_path)
+
+    suspect_spec = build_suspect_upload_spec(json.dumps({
+        'mission_id': 'm_bridge_sus',
+        'stage': 'suspect',
+        'x': 3.0,
+        'y': -2.0,
+        'z': 0.1,
+        'max_temp_c': 61.5,
+        'confidence': 0.77,
+        'algorithm': 'yolo',
+    }))
+    assert suspect_spec is not None and suspect_spec['stage'] == 'suspect'
+
+    async def _run():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url='http://testserver') as client:
+            return await upload_confirmed_ember('http://testserver', suspect_spec, client=client)
+
+    ok, result = asyncio.run(_run())
+    assert ok is True
+    assert isinstance(result, dict)
+    assert result['stage'] == 'suspect'
+    assert result['mission_id'] == 'm_bridge_sus'

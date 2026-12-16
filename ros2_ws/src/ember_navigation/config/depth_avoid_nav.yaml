@@ -66,7 +66,7 @@ depth_avoid_nav_node:
     # ---------------- depth 전처리 / 바닥 제거
     min_depth: 0.15
     max_depth: 15.0                  # = 히스토그램 max_range
-    obstacle_min_height: 0.1         # 지면 기준 장애물 높이 범위 (m)
+    obstacle_min_height: 0.25        # 지면(heightmap) 기준 장애물 최소 높이 (m, 낮은 돌·요철은 RL 보행, 나무·큰 그루터기만 회피)
     obstacle_max_height: 1.5
     ground_z: 0.0                    # ground_reference=fixed 일 때만 쓰는 odom 좌표계 지면 높이
     ground_reference: heightmap      # fixed: ground_z 고정(평지) | robot: odom z - base_height | heightmap: 지형 높이맵(맵 밖은 robot)

@@ -59,16 +59,17 @@ export function buildMjpegStreamUrl(
   cacheBust?: number,
   qosProfile?: string
 ): string {
-  const params = new URLSearchParams({
-    topic,
-    type: "mjpeg",
-    quality: String(quality),
-  });
+  // web_video_server(C++)는 topic 값의 %2F 인코딩을 디코딩하지 못할 수 있으므로 슬래시(/)를 유지한다.
+  const parts = [
+    `topic=${topic}`,
+    "type=mjpeg",
+    `quality=${encodeURIComponent(String(quality))}`,
+  ];
   if (qosProfile) {
-    params.set("qos_profile", qosProfile);
+    parts.push(`qos_profile=${encodeURIComponent(qosProfile)}`);
   }
   if (cacheBust !== undefined) {
-    params.set("_t", String(cacheBust));
+    parts.push(`_t=${encodeURIComponent(String(cacheBust))}`);
   }
-  return `${MJPEG_BASE_URL}/stream?${params.toString()}`;
+  return `${MJPEG_BASE_URL}/stream?${parts.join("&")}`;
 }

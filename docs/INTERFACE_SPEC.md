@@ -429,26 +429,28 @@ string message                      # 상세 로그 또는 실패 사유
 
 ### 4.3 REST 업로드: `POST /api/embers` (`multipart/form-data`)
 
-`api_bridge_node`가 `/ember/detected` (`stage == "confirmed"`)를 수신하면 로컬 경로의 JPEG 파일을 읽어 아래 폼 필드로 업로드합니다.
+`api_bridge_node`가 `/ember/detected` (`stage == "confirmed"` 또는 `"suspect"`)를 수신하면 메타데이터와 로컬 JPEG 파일(있는 경우)을 읽어 아래 폼 필드로 업로드합니다. (`suspect`는 재발화 방지용 사후 재확인 기록을 위해 DB에 `stage="suspect"`로 저장되며, 이후 같은 지점 반경 `0.8 m` 이내에서 `confirmed`가 업로드되면 기존 레코드를 `confirmed`로 승격합니다.)
 
 | 필드명 | 타입 | 필수 | 설명 |
 | :--- | :--- | :---: | :--- |
 | `mission_id` | `string` (Form) | O | 소속 미션 ID |
 | `x`, `y`, `z` | `float` (Form) | O | World 3D 좌표 (m) |
 | `max_temp_c` | `float` (Form) | O | 추정 최고 온도 (°C) |
+| `stage` | `EmberStage` (Form) | X | `"confirmed"` \| `"suspect"` (기본값 `"confirmed"`, 하위 호환) |
 | `confidence` | `float` (Form) | X | 탐지 신뢰도 (기본값 `1.0`) |
 | `algorithm` | `VisionAlgorithm` (Form) | X | `"opencv"` \| `"yolo"` (기본값 `"opencv"`) |
 | `detected_at` | `string` (Form, ISO 8601) | X | 미전달 시 서버 시각 사용 |
-| `rgb_file` | `UploadFile` (`image/jpeg`) | O | 확정 시점(2차는 굴착 후) RGB 이미지 |
-| `thermal_file` | `UploadFile` (`image/jpeg`) | O | 확정 시점(2차는 굴착 후) 열화상 이미지 |
+| `rgb_file` | `UploadFile` (`image/jpeg`) | `confirmed` 시 O<br>`suspect` 시 X | 탐지/확정 시점(2차는 굴착 후) RGB 이미지 |
+| `thermal_file` | `UploadFile` (`image/jpeg`) | `confirmed` 시 O<br>`suspect` 시 X | 탐지/확정 시점(2차는 굴착 후) 열화상 이미지 |
 | `before_rgb_file` | `UploadFile` (`image/jpeg`) | X (2차) | 굴착 전 RGB 이미지 |
 | `before_thermal_file` | `UploadFile` (`image/jpeg`) | X (2차) | 굴착 전 열화상 이미지 |
 
-- **성공 응답 (`201 Created`):** Backend는 DB + 로컬 파일 저장 완료 후 아래 객체를 반환하고, 동일 객체로 `/ws/client`에 `ember_confirmed`를 브로드캐스트합니다.
+- **성공 응답 (`201 Created`):** Backend는 DB + 로컬 파일 저장(또는 기존 `suspect` 승격) 완료 후 아래 객체를 반환하고, `/ws/client`에 `stage == "confirmed"`이면 `ember_confirmed`, `stage == "suspect"`이면 `ember_recorded`를 브로드캐스트합니다.
   ```json
   {
     "id": 7,
     "mission_id": "m_20261210_214500_a1b2",
+    "stage": "confirmed",
     "x": 12.45,
     "y": -3.20,
     "z": 0.12,
@@ -646,8 +648,9 @@ string message                      # 상세 로그 또는 실패 사유
 | 1차 | `ros_status` | `{ "ros_connected": bool }` |
 | 1차 | `robot_pose` | `{ "x": float, "y": float, "yaw": float }` |
 | 1차 | `mission_state` | `{ "mission_id": string \| null, "state": MissionState, "reason": MissionEndReason, "current_waypoint_index": int, "total_waypoints": int }` |
-| 1차 | `ember_confirmed` | `4.3` `POST /api/embers` 응답 객체와 동일 (`id`, `mission_id`, `x`, `y`, `z`, `max_temp_c`, `confidence`, `algorithm`, `rgb_url`, `thermal_url`, `before_rgb_url`, `before_thermal_url`, `detected_at`) |
+| 1차 | `ember_confirmed` | `4.3` `POST /api/embers` 응답 객체와 동일 (`id`, `mission_id`, `stage`, `x`, `y`, `z`, `max_temp_c`, `confidence`, `algorithm`, `rgb_url`, `thermal_url`, `before_rgb_url`, `before_thermal_url`, `detected_at`) |
 | 2차 | `suspect_detected` | `{ "mission_id": string, "x": float, "y": float, "z": float, "max_temp_c": float, "confidence": float }` |
+| 2차 확장 | `ember_recorded` | `4.3` `POST /api/embers` 응답 객체 (`stage == "suspect"` DB 저장 시 푸시, 재발화 방지용 사후 확인 마커/로그 반영) |
 | 2차 | `algorithm_changed` | `{ "algorithm": VisionAlgorithm, "ready": bool, "message": string }` |
 | 2차 확장 | `map_updated` | `MapMeta` (`image_url`, `width_px`, `height_px`, `resolution`, `origin_x`, `origin_y`) |
 | 2차 확장 | `visited_cleared` | `{ "cleared": true }` |
@@ -676,14 +679,15 @@ CREATE TABLE IF NOT EXISTS missions (
 CREATE TABLE IF NOT EXISTS embers (
     id                  INTEGER PRIMARY KEY AUTOINCREMENT,
     mission_id          TEXT NOT NULL,
+    stage               TEXT NOT NULL DEFAULT 'confirmed' CHECK (stage IN ('suspect', 'confirmed')),
     x                   REAL NOT NULL,              -- World X (m)
     y                   REAL NOT NULL,              -- World Y (m)
     z                   REAL NOT NULL,              -- World Z (m)
     max_temp_c          REAL NOT NULL,              -- 추정 최고 온도 (°C)
     confidence          REAL NOT NULL DEFAULT 1.0,  -- 탐지 신뢰도 (0.0 ~ 1.0)
     algorithm           TEXT NOT NULL DEFAULT 'opencv' CHECK (algorithm IN ('opencv', 'yolo')),
-    rgb_url             TEXT NOT NULL,              -- /static/snapshots/..._rgb.jpg
-    thermal_url         TEXT NOT NULL,              -- /static/snapshots/..._thermal.jpg
+    rgb_url             TEXT NOT NULL DEFAULT '',   -- /static/snapshots/..._rgb.jpg (스냅샷 없는 suspect는 '')
+    thermal_url         TEXT NOT NULL DEFAULT '',   -- /static/snapshots/..._thermal.jpg (스냅샷 없는 suspect는 '')
     before_rgb_url      TEXT,                       -- [2차] 굴착 전 RGB (1차 NULL)
     before_thermal_url  TEXT,                       -- [2차] 굴착 전 열화상 (1차 NULL)
     detected_at         TEXT NOT NULL,              -- ISO 8601 UTC
@@ -711,6 +715,7 @@ export type MissionStatus = "RUNNING" | "COMPLETED" | "STOPPED" | "FAILED";
 export type MissionState = "IDLE" | "PATROL" | "APPROACH" | "EXCAVATE" | "VERIFY";
 export type MissionEndReason = "COMPLETED" | "STOPPED" | "FAILED" | null;
 export type VisionAlgorithm = "opencv" | "yolo";
+export type EmberStage = "suspect" | "confirmed";
 
 export interface Waypoint {
   x: number;
@@ -745,6 +750,7 @@ export interface Mission {
 export interface Ember {
   id: number;
   mission_id: string;
+  stage?: EmberStage;
   x: number;
   y: number;
   z: number;
@@ -784,6 +790,7 @@ export type ClientWsMessage =
       };
     }
   | { type: "ember_confirmed"; timestamp: string; payload: Ember }
+  | { type: "ember_recorded"; timestamp: string; payload: Ember }
   | {
       type: "suspect_detected";
       timestamp: string;
@@ -835,3 +842,4 @@ export type ClientWsMessage =
 | v1.0 | 2026-12-10 | 최초 동결 | — |
 | v1.1 | 2026-12-15 | 2차 통합 동기화: ① `/excavate_ember` 서버를 PC B `excavate_ember_server`로 명시(이름·타입 불변) ② `/excavate/arm_command`·`/excavate/arm_status` 토픽 신설(1.4절) ③ `/navigate_to_pose` 서버를 `depth_avoid_nav`로 명시 ④ `/cmd_vel` 단일 발행자 규약 추가 ⑤ 체크리스트 2차 항목 추가 | 하위 호환 (기존 이름·필드 변경 없음) |
 | v1.2 | 2026-12-16 | 지중 잔불 굴착 흐름을 '굴착 → 관측 포즈(1.5 m) 후퇴 → 굴착 후 촬영' 반복(최대 3회)으로 변경, 2차 통합에서 `BEFORE_EXCAVATE` 미호출(`before_*_path` = `null`) 명시 (2.4절) | 하위 호환 (srv 정의·mode 값 불변) |
+| v1.3 | 2026-12-16 | 재발화 방지용 의심 구역(`suspect`) DB 영구 보관 확장: `embers.stage` (`'confirmed'\|'suspect'`, 기본 `'confirmed'`) 컬럼 추가, `POST /api/embers`의 optional `stage` 및 `suspect` 스냅샷 선택 허용·동일 지점 `confirmed` 승격(Upsert), `/ws/client` `ember_recorded` 이벤트 추가 | 하위 호환 (기존 필드·기본값 `'confirmed'` 유지) |
