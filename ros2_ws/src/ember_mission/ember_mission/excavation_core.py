@@ -22,8 +22,8 @@ class ExcavationConfig:
     default_drag_distance_m: float = 0.50
     default_timeout_sec: float = 15.0
     drag_speed_mps: float = 0.15
-    reach_min_m: float = 0.65
-    reach_max_m: float = 0.95
+    reach_min_m: float = 0.52               # = (approach_standoff 0.65 - fine_pos_tolerance 0.12)·cos(8°)
+    reach_max_m: float = 0.77               # = approach_standoff 0.65 + fine_pos_tolerance 0.12
     lateral_max_m: float = 0.35
     back_clear_margin_m: float = 0.30
     back_stop_dist_m: float = 0.35
@@ -392,6 +392,9 @@ class ExcavationFSM:
                 arm_cmd = "RETRACT"
                 self.retract_cmd_sent = True
 
+            # TODO(예외처리, 후속 작업): retract_timeout_sec 초과 시 팔 STOWED 를 확인하지 못했는데도
+            #   _pending_fail_code 가 없으면 success=True 로 끝난다 (주 원인: /excavate/arm_status 수신 끊김).
+            #   후보안: RETRACT 1회 재시도 → 실패 시 success=False(TIMEOUT, "RETRACT_TIMEOUT: ...") + 미션 FAILED 정지.
             if (self.retract_cmd_sent and snap.arm_state == "STOWED") or (
                 self.retract_elapsed_sec >= self.cfg.retract_timeout_sec
             ):
