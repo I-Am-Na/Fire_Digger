@@ -250,3 +250,128 @@ def test_coverage_rejects_huge_coords_and_excessive_lanes(tmp_path: Path):
             },
         )
         assert res_many.status_code == 422
+
+
+def test_suspect_ember_persisted_and_promoted_to_confirmed(tmp_path: Path):
+    """의심(suspect) 구역 DB 저장 → 미확정 유지 + 동일 지점 confirmed 승격(중복 없음) 검증."""
+    import database as db_mod
+
+    with _make_client(tmp_path) as client:
+        with client.websocket_connect("/ws/client") as cli_ws, client.websocket_connect("/ws/ros") as ros_ws:
+            assert cli_ws.receive_json()["payload"]["ros_connected"] is True  # ros_status
+            m_res = client.post("/api/missions", json={"waypoints": [{"x": 1.0, "y": 2.0, "yaw": None}]})
+            assert m_res.status_code == 201
+            mission_id = m_res.json()["id"]
+            _ = ros_ws.receive_json()  # mission_start
+
+            # 1) 스냅샷 없는 suspect 저장 (재발화 방지용 재확인 기록)
+            s1 = client.post(
+                "/api/embers",
+                data={
+                    "mission_id": mission_id,
+                    "stage": "suspect",
+                    "x": 2.0,
+                    "y": 3.0,
+                    "z": 0.1,
+                    "max_temp_c": 52.0,
+                    "confidence": 0.72,
+                    "algorithm": "yolo",
+                },
+            )
+            assert s1.status_code == 201
+            b1 = s1.json()
+            assert b1["stage"] == "suspect"
+            assert b1["rgb_url"] == ""
+            assert b1["thermal_url"] == ""
+            ev1 = cli_ws.receive_json()
+            assert ev1["type"] == "ember_recorded"
+            assert ev1["payload"]["id"] == b1["id"]
+
+            # 2) 다른 지점에 스냅샷 있는 suspect 저장 후 같은 지점 confirmed 승격 확인
+            s2 = client.post(
+                "/api/embers",
+                data={
+                    "mission_id": mission_id,
+                    "stage": "suspect",
+                    "x": 6.0,
+                    "y": 1.0,
+                    "z": 0.2,
+                    "max_temp_c": 68.0,
+                    "confidence": 0.80,
+                    "algorithm": "yolo",
+                },
+                files={
+                    "rgb_file": ("before_r.jpg", b"FAKE_SUSPECT_RGB", "image/jpeg"),
+                    "thermal_file": ("before_t.jpg", b"FAKE_SUSPECT_TH", "image/jpeg"),
+                },
+            )
+            assert s2.status_code == 201
+            b2 = s2.json()
+            assert b2["stage"] == "suspect"
+            assert b2["rgb_url"].endswith("_rgb.jpg")
+            _ = cli_ws.receive_json()  # ember_recorded
+
+            # 같은 지점(0.2m 오차) confirmed 업로드 → 동일 ID 승격 + 기존 suspect 스냅샷이 before_*로 보존
+            c2 = client.post(
+                "/api/embers",
+                data={
+                    "mission_id": mission_id,
+                    "stage": "confirmed",
+                    "x": 6.15,
+                    "y": 1.10,
+                    "z": 0.2,
+                    "max_temp_c": 295.0,
+                    "confidence": 0.96,
+                    "algorithm": "yolo",
+                },
+                files={
+                    "rgb_file": ("after_r.jpg", b"FAKE_CONF_RGB", "image/jpeg"),
+                    "thermal_file": ("after_t.jpg", b"FAKE_CONF_TH", "image/jpeg"),
+                },
+            )
+            assert c2.status_code == 201
+            bc2 = c2.json()
+            assert bc2["id"] == b2["id"]
+            assert bc2["stage"] == "confirmed"
+            assert bc2["max_temp_c"] == 295.0
+            assert bc2["before_rgb_url"] is not None
+            assert bc2["before_thermal_url"] is not None
+            ev2 = cli_ws.receive_json()
+            assert ev2["type"] == "ember_confirmed"
+            assert ev2["payload"]["id"] == b2["id"]
+
+            # 미션 열원 조회 시 총 2건 (1건 suspect 유지 + 1건 confirmed 승격)
+            listed = client.get(f"/api/missions/{mission_id}/embers").json()["embers"]
+            assert len(listed) == 2
+            stages_by_id = {e["id"]: e["stage"] for e in listed}
+            assert stages_by_id == {b1["id"]: "suspect", b2["id"]: "confirmed"}
+
+            # confirmed인데 스냅샷 누락 시 여전히 422 거부 (기존 계약 유지)
+            bad_conf = client.post(
+                "/api/embers",
+                data={
+                    "mission_id": mission_id,
+                    "stage": "confirmed",
+                    "x": 9.0,
+                    "y": 9.0,
+                    "z": 0.0,
+                    "max_temp_c": 240.0,
+                },
+            )
+            assert bad_conf.status_code == 422
+
+    # 기존 DB(stage 컬럼 없는 레거시 스키마) 자동 마이그레이션 검증
+    legacy_db = tmp_path / "legacy.db"
+    import sqlite3
+    with sqlite3.connect(str(legacy_db)) as conn:
+        conn.executescript(
+            """
+            CREATE TABLE missions (id TEXT PRIMARY KEY, status TEXT NOT NULL, waypoints_json TEXT NOT NULL, created_at TEXT NOT NULL, ended_at TEXT);
+            CREATE TABLE embers (id INTEGER PRIMARY KEY AUTOINCREMENT, mission_id TEXT NOT NULL, x REAL NOT NULL, y REAL NOT NULL, z REAL NOT NULL, max_temp_c REAL NOT NULL, confidence REAL NOT NULL DEFAULT 1.0, algorithm TEXT NOT NULL DEFAULT 'opencv', rgb_url TEXT NOT NULL, thermal_url TEXT NOT NULL, before_rgb_url TEXT, before_thermal_url TEXT, detected_at TEXT NOT NULL);
+            INSERT INTO missions VALUES ('m_old', 'COMPLETED', '[]', '2026-12-10T00:00:00Z', '2026-12-10T00:05:00Z');
+            INSERT INTO embers (mission_id, x, y, z, max_temp_c, rgb_url, thermal_url, detected_at) VALUES ('m_old', 1.0, 2.0, 0.0, 250.0, '/a.jpg', '/b.jpg', '2026-12-10T00:01:00Z');
+            """
+        )
+    db_mod.init_db(legacy_db)
+    migrated = db_mod.list_embers_by_mission("m_old", db_path=legacy_db)
+    assert len(migrated) == 1 and migrated[0]["stage"] == "confirmed"

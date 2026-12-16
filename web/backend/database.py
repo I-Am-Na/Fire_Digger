@@ -7,11 +7,15 @@ docs/INTERFACE_SPEC.md 6.1절 DDL 규약(PRAGMA foreign_keys = ON, 인덱스 포
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 from pathlib import Path
 from typing import Any, Optional
 
 from config import DB_PATH, SNAPSHOTS_DIR, ensure_directories
+
+SUSPECT_DEDUP_RADIUS_M = 0.5
+SUSPECT_PROMOTE_RADIUS_M = 0.8
 
 SCHEMA_SQL = """
 PRAGMA foreign_keys = ON;
@@ -27,14 +31,15 @@ CREATE TABLE IF NOT EXISTS missions (
 CREATE TABLE IF NOT EXISTS embers (
     id                  INTEGER PRIMARY KEY AUTOINCREMENT,
     mission_id          TEXT NOT NULL,
+    stage               TEXT NOT NULL DEFAULT 'confirmed' CHECK (stage IN ('suspect', 'confirmed')),
     x                   REAL NOT NULL,
     y                   REAL NOT NULL,
     z                   REAL NOT NULL,
     max_temp_c          REAL NOT NULL,
     confidence          REAL NOT NULL DEFAULT 1.0,
     algorithm           TEXT NOT NULL DEFAULT 'opencv' CHECK (algorithm IN ('opencv', 'yolo')),
-    rgb_url             TEXT NOT NULL,
-    thermal_url         TEXT NOT NULL,
+    rgb_url             TEXT NOT NULL DEFAULT '',
+    thermal_url         TEXT NOT NULL DEFAULT '',
     before_rgb_url      TEXT,
     before_thermal_url  TEXT,
     detected_at         TEXT NOT NULL,
@@ -56,11 +61,16 @@ def get_connection(db_path: Path | None = None) -> sqlite3.Connection:
 
 
 def init_db(db_path: Path | None = None) -> None:
-    """DB 디렉터리 생성 후 missions, embers 테이블과 인덱스를 초기화한다."""
+    """DB 디렉터리 생성 후 missions, embers 테이블·인덱스 초기화 및 stage 컬럼 마이그레이션을 수행한다."""
     target = db_path or DB_PATH
     ensure_directories(target)
     with get_connection(target) as conn:
         conn.executescript(SCHEMA_SQL)
+        cols = {row["name"] for row in conn.execute("PRAGMA table_info(embers)").fetchall()}
+        if "stage" not in cols:
+            conn.execute(
+                "ALTER TABLE embers ADD COLUMN stage TEXT NOT NULL DEFAULT 'confirmed'"
+            )
         conn.commit()
 
 
@@ -78,9 +88,11 @@ def _row_to_mission(row: sqlite3.Row) -> dict[str, Any]:
 
 
 def _row_to_ember(row: sqlite3.Row) -> dict[str, Any]:
+    keys = row.keys()
     return {
         "id": int(row["id"]),
         "mission_id": row["mission_id"],
+        "stage": row["stage"] if "stage" in keys else "confirmed",
         "x": float(row["x"]),
         "y": float(row["y"]),
         "z": float(row["z"]),
@@ -204,12 +216,12 @@ def list_embers_by_mission(
     mission_id: str,
     db_path: Path | None = None,
 ) -> list[dict[str, Any]]:
-    """특정 미션에 속한 확정 열원 목록을 ID 오름차순으로 조회한다."""
+    """특정 미션에 속한 열원(확정·의심) 목록을 ID 오름차순으로 조회한다."""
     with get_connection(db_path) as conn:
         rows = conn.execute(
             """
             SELECT
-                id, mission_id, x, y, z, max_temp_c, confidence, algorithm,
+                id, mission_id, stage, x, y, z, max_temp_c, confidence, algorithm,
                 rgb_url, thermal_url, before_rgb_url, before_thermal_url, detected_at
             FROM embers
             WHERE mission_id = ?
@@ -218,6 +230,50 @@ def list_embers_by_mission(
             (mission_id,),
         ).fetchall()
     return [_row_to_ember(r) for r in rows]
+
+
+def _find_nearby_ember(
+    conn: sqlite3.Connection,
+    mission_id: str,
+    x: float,
+    y: float,
+    radius_m: float,
+    *,
+    stage_filter: str | None = None,
+) -> Optional[sqlite3.Row]:
+    if stage_filter is not None:
+        rows = conn.execute(
+            """
+            SELECT
+                id, mission_id, stage, x, y, z, max_temp_c, confidence, algorithm,
+                rgb_url, thermal_url, before_rgb_url, before_thermal_url, detected_at
+            FROM embers
+            WHERE mission_id = ? AND stage = ?
+            ORDER BY id ASC
+            """,
+            (mission_id, stage_filter),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            """
+            SELECT
+                id, mission_id, stage, x, y, z, max_temp_c, confidence, algorithm,
+                rgb_url, thermal_url, before_rgb_url, before_thermal_url, detected_at
+            FROM embers
+            WHERE mission_id = ?
+            ORDER BY id ASC
+            """,
+            (mission_id,),
+        ).fetchall()
+
+    best_row: Optional[sqlite3.Row] = None
+    best_dist = radius_m
+    for row in rows:
+        dist = math.hypot(float(row["x"]) - x, float(row["y"]) - y)
+        if dist <= best_dist:
+            best_dist = dist
+            best_row = row
+    return best_row
 
 
 def create_ember_with_snapshots(
@@ -230,46 +286,115 @@ def create_ember_with_snapshots(
     confidence: float,
     algorithm: str,
     detected_at: str,
-    rgb_bytes: bytes,
-    thermal_bytes: bytes,
+    stage: str = "confirmed",
+    rgb_bytes: bytes | None = None,
+    thermal_bytes: bytes | None = None,
     before_rgb_bytes: bytes | None = None,
     before_thermal_bytes: bytes | None = None,
     db_path: Path | None = None,
     snapshots_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """embers 행을 삽입해 ember_id를 확보한 뒤 규칙에 맞게 JPEG를 저장하고 URL을 확정한다."""
+    """embers 행을 삽입(또는 근접 suspect를 confirmed로 승격)하고 JPEG 스냅샷을 저장한다."""
+    norm_stage = stage if stage in ("suspect", "confirmed") else "confirmed"
     target_snap_dir = snapshots_dir or SNAPSHOTS_DIR
     target_snap_dir.mkdir(parents=True, exist_ok=True)
     written_files: list[Path] = []
 
     conn = get_connection(db_path)
     try:
-        cur = conn.execute(
-            """
-            INSERT INTO embers (
-                mission_id, x, y, z, max_temp_c, confidence, algorithm,
-                rgb_url, thermal_url, before_rgb_url, before_thermal_url, detected_at
+        # 1) suspect 중복 저장 방지: 같은 지점 반경 0.5m 이내 이미 기록된 레코드가 있으면 재사용
+        if norm_stage == "suspect":
+            existing = _find_nearby_ember(conn, mission_id, x, y, SUSPECT_DEDUP_RADIUS_M)
+            if existing is not None:
+                if existing["stage"] == "confirmed":
+                    return _row_to_ember(existing)
+                ember_id = int(existing["id"])
+                rgb_url = existing["rgb_url"] or ""
+                thermal_url = existing["thermal_url"] or ""
+                if not rgb_url and rgb_bytes:
+                    rgb_name = f"{mission_id}_{ember_id}_rgb.jpg"
+                    rgb_path = target_snap_dir / rgb_name
+                    rgb_path.write_bytes(rgb_bytes)
+                    written_files.append(rgb_path)
+                    rgb_url = f"/static/snapshots/{rgb_name}"
+                if not thermal_url and thermal_bytes:
+                    thermal_name = f"{mission_id}_{ember_id}_thermal.jpg"
+                    thermal_path = target_snap_dir / thermal_name
+                    thermal_path.write_bytes(thermal_bytes)
+                    written_files.append(thermal_path)
+                    thermal_url = f"/static/snapshots/{thermal_name}"
+                new_temp = max(float(existing["max_temp_c"]), float(max_temp_c))
+                new_conf = max(float(existing["confidence"]), float(confidence))
+                conn.execute(
+                    """
+                    UPDATE embers
+                    SET max_temp_c = ?, confidence = ?, rgb_url = ?, thermal_url = ?
+                    WHERE id = ?
+                    """,
+                    (new_temp, new_conf, rgb_url, thermal_url, ember_id),
+                )
+                conn.commit()
+                updated = conn.execute(
+                    """
+                    SELECT
+                        id, mission_id, stage, x, y, z, max_temp_c, confidence, algorithm,
+                        rgb_url, thermal_url, before_rgb_url, before_thermal_url, detected_at
+                    FROM embers WHERE id = ?
+                    """,
+                    (ember_id,),
+                ).fetchone()
+                return _row_to_ember(updated)
+
+        # 2) confirmed 승격(Upsert): 반경 0.8m 이내 기존 suspect가 있으면 동일 ID로 승격
+        promote_row: Optional[sqlite3.Row] = None
+        if norm_stage == "confirmed":
+            promote_row = _find_nearby_ember(
+                conn, mission_id, x, y, SUSPECT_PROMOTE_RADIUS_M, stage_filter="suspect"
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, '', '', NULL, NULL, ?)
-            """,
-            (mission_id, x, y, z, max_temp_c, confidence, algorithm, detected_at),
-        )
-        ember_id = int(cur.lastrowid)
 
-        rgb_name = f"{mission_id}_{ember_id}_rgb.jpg"
-        thermal_name = f"{mission_id}_{ember_id}_thermal.jpg"
-        rgb_path = target_snap_dir / rgb_name
-        thermal_path = target_snap_dir / thermal_name
+        if promote_row is not None:
+            ember_id = int(promote_row["id"])
+            before_rgb_url: Optional[str] = promote_row["before_rgb_url"]
+            before_thermal_url: Optional[str] = promote_row["before_thermal_url"]
+            # 기존 suspect 시점 스냅샷을 굴착 전(before) 이미지로 자동 보존 (명시적 before_*가 없을 때)
+            if before_rgb_bytes is None and not before_rgb_url and promote_row["rgb_url"]:
+                prev_rgb_path = target_snap_dir / Path(promote_row["rgb_url"]).name
+                if prev_rgb_path.is_file():
+                    before_rgb_bytes = prev_rgb_path.read_bytes()
+            if before_thermal_bytes is None and not before_thermal_url and promote_row["thermal_url"]:
+                prev_th_path = target_snap_dir / Path(promote_row["thermal_url"]).name
+                if prev_th_path.is_file():
+                    before_thermal_bytes = prev_th_path.read_bytes()
+        else:
+            cur = conn.execute(
+                """
+                INSERT INTO embers (
+                    mission_id, stage, x, y, z, max_temp_c, confidence, algorithm,
+                    rgb_url, thermal_url, before_rgb_url, before_thermal_url, detected_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', '', NULL, NULL, ?)
+                """,
+                (mission_id, norm_stage, x, y, z, max_temp_c, confidence, algorithm, detected_at),
+            )
+            ember_id = int(cur.lastrowid)
+            before_rgb_url = None
+            before_thermal_url = None
 
-        rgb_path.write_bytes(rgb_bytes)
-        written_files.append(rgb_path)
-        thermal_path.write_bytes(thermal_bytes)
-        written_files.append(thermal_path)
+        rgb_url = ""
+        thermal_url = ""
+        if rgb_bytes is not None:
+            rgb_name = f"{mission_id}_{ember_id}_rgb.jpg"
+            rgb_path = target_snap_dir / rgb_name
+            rgb_path.write_bytes(rgb_bytes)
+            written_files.append(rgb_path)
+            rgb_url = f"/static/snapshots/{rgb_name}"
 
-        rgb_url = f"/static/snapshots/{rgb_name}"
-        thermal_url = f"/static/snapshots/{thermal_name}"
-        before_rgb_url: Optional[str] = None
-        before_thermal_url: Optional[str] = None
+        if thermal_bytes is not None:
+            thermal_name = f"{mission_id}_{ember_id}_thermal.jpg"
+            thermal_path = target_snap_dir / thermal_name
+            thermal_path.write_bytes(thermal_bytes)
+            written_files.append(thermal_path)
+            thermal_url = f"/static/snapshots/{thermal_name}"
 
         if before_rgb_bytes is not None:
             before_rgb_name = f"{mission_id}_{ember_id}_before_rgb.jpg"
@@ -288,16 +413,22 @@ def create_ember_with_snapshots(
         conn.execute(
             """
             UPDATE embers
-            SET rgb_url = ?, thermal_url = ?, before_rgb_url = ?, before_thermal_url = ?
+            SET stage = ?, x = ?, y = ?, z = ?, max_temp_c = ?, confidence = ?, algorithm = ?,
+                rgb_url = ?, thermal_url = ?, before_rgb_url = ?, before_thermal_url = ?, detected_at = ?
             WHERE id = ?
             """,
-            (rgb_url, thermal_url, before_rgb_url, before_thermal_url, ember_id),
+            (
+                norm_stage, x, y, z, max_temp_c, confidence, algorithm,
+                rgb_url, thermal_url, before_rgb_url, before_thermal_url, detected_at,
+                ember_id,
+            ),
         )
         conn.commit()
 
         return {
             "id": ember_id,
             "mission_id": mission_id,
+            "stage": norm_stage,
             "x": float(x),
             "y": float(y),
             "z": float(z),

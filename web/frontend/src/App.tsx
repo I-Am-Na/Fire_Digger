@@ -319,12 +319,29 @@ export default function App() {
           const ember = msg.payload;
           setSuspectPoint(null);
           setLiveEmbers((prev) => {
-            if (prev.some((e) => e.id === ember.id)) return prev;
+            if (prev.some((e) => e.id === ember.id)) {
+              return prev.map((e) => (e.id === ember.id ? ember : e));
+            }
             return [ember, ...prev];
           });
           appendLog(
             "warn",
             `확정 열원 #${ember.id} 탐지 (${ember.max_temp_c.toFixed(1)}°C @ ${ember.x.toFixed(1)}, ${ember.y.toFixed(1)}m)`
+          );
+          void refreshMissions();
+          break;
+        }
+        case "ember_recorded": {
+          const ember = msg.payload;
+          setLiveEmbers((prev) => {
+            if (prev.some((e) => e.id === ember.id)) {
+              return prev.map((e) => (e.id === ember.id ? ember : e));
+            }
+            return [ember, ...prev];
+          });
+          appendLog(
+            "warn",
+            `의심 열원 #${ember.id} DB 기록 (${ember.max_temp_c.toFixed(1)}°C @ ${ember.x.toFixed(1)}, ${ember.y.toFixed(1)}m) — 재확인 대상`
           );
           void refreshMissions();
           break;

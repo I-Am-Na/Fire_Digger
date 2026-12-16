@@ -282,29 +282,42 @@ export function TopViewMap({
       });
     }
 
-    // 3. 확정 열원 마커 (Embers)
+    // 3. DB 기록 열원 마커 (확정 confirmed: 주황 실선 / 의심 suspect: 노랑 점선)
     embers.forEach((ember) => {
       const { px, py } = worldToImagePx(ember.x, ember.y, mapMeta);
       const isHovered = ember.id === hoveredEmberId;
+      const isSuspect = (ember.stage ?? "confirmed") === "suspect";
 
       ctx.save();
       // 외곽 글로우 링
       ctx.beginPath();
       ctx.arc(px, py, isHovered ? 24 : 20, 0, Math.PI * 2);
-      ctx.fillStyle = isHovered ? "rgba(249, 115, 22, 0.35)" : "rgba(239, 68, 68, 0.24)";
+      ctx.fillStyle = isSuspect
+        ? isHovered
+          ? "rgba(245, 158, 11, 0.35)"
+          : "rgba(250, 204, 21, 0.22)"
+        : isHovered
+          ? "rgba(249, 115, 22, 0.35)"
+          : "rgba(239, 68, 68, 0.24)";
       ctx.fill();
 
       // 중심 열원 원
       ctx.beginPath();
       ctx.arc(px, py, isHovered ? 12 : 10, 0, Math.PI * 2);
-      ctx.fillStyle = "#f97316";
+      ctx.fillStyle = isSuspect ? "#eab308" : "#f97316";
       ctx.fill();
       ctx.lineWidth = 3;
-      ctx.strokeStyle = "#fef08a";
+      if (isSuspect) {
+        ctx.setLineDash([4, 3]);
+      }
+      ctx.strokeStyle = isSuspect ? "#fef9c3" : "#fef08a";
       ctx.stroke();
+      ctx.setLineDash([]);
 
       // 온도 라벨 배지
-      const label = `#${ember.id} ${Math.round(ember.max_temp_c)}°C`;
+      const label = isSuspect
+        ? `? #${ember.id} ${Math.round(ember.max_temp_c)}°C`
+        : `#${ember.id} ${Math.round(ember.max_temp_c)}°C`;
       ctx.font = "bold 13px ui-monospace, SFMono-Regular, monospace";
       const textWidth = ctx.measureText(label).width;
       const boxW = textWidth + 14;
@@ -313,14 +326,14 @@ export function TopViewMap({
       const boxY = py - 38;
 
       ctx.fillStyle = "rgba(15, 23, 42, 0.9)";
-      ctx.strokeStyle = "#fb923c";
+      ctx.strokeStyle = isSuspect ? "#facc15" : "#fb923c";
       ctx.lineWidth = 1.5;
       ctx.beginPath();
       ctx.roundRect(boxX, boxY, boxW, boxH, 6);
       ctx.fill();
       ctx.stroke();
 
-      ctx.fillStyle = "#fed7aa";
+      ctx.fillStyle = isSuspect ? "#fef08a" : "#fed7aa";
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.fillText(label, px, boxY + boxH / 2 + 0.5);

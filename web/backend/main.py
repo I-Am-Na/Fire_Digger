@@ -59,6 +59,7 @@ from schemas import (
     CoverageGenerateRequest,
     EmberListResponse,
     EmberResponse,
+    EmberStage,
     MapMeta,
     MissionCreateRequest,
     MissionListResponse,
@@ -405,15 +406,16 @@ def create_app(
         y: float = Form(...),
         z: float = Form(...),
         max_temp_c: float = Form(...),
+        stage: EmberStage = Form("confirmed"),
         confidence: float = Form(1.0),
         algorithm: VisionAlgorithm = Form("opencv"),
         detected_at: Optional[str] = Form(None),
-        rgb_file: UploadFile = File(...),
-        thermal_file: UploadFile = File(...),
+        rgb_file: Optional[UploadFile] = File(None),
+        thermal_file: Optional[UploadFile] = File(None),
         before_rgb_file: Optional[UploadFile] = File(None),
         before_thermal_file: Optional[UploadFile] = File(None),
     ) -> dict:
-        """확정 열원 좌표·온도와 스냅샷을 저장하고 /ws/client에 ember_confirmed를 푸시한다."""
+        """열원(confirmed/suspect) 좌표·온도·스냅샷을 저장하고 /ws/client에 푸시한다."""
         numeric_fields = {
             "x": x,
             "y": y,
@@ -428,6 +430,12 @@ def create_app(
                     detail=f"Field '{field_name}' must be a finite number",
                 )
 
+        if stage == "confirmed" and (rgb_file is None or thermal_file is None):
+            raise HTTPException(
+                status_code=422,
+                detail="rgb_file and thermal_file are required when stage is 'confirmed'",
+            )
+
         mission = database.get_mission(mission_id, db_path=target_db)
         if mission is None:
             raise HTTPException(
@@ -435,8 +443,8 @@ def create_app(
                 detail=f"Mission '{mission_id}' not found",
             )
 
-        rgb_bytes = await rgb_file.read()
-        thermal_bytes = await thermal_file.read()
+        rgb_bytes = await rgb_file.read() if rgb_file is not None else None
+        thermal_bytes = await thermal_file.read() if thermal_file is not None else None
         before_rgb_bytes = await before_rgb_file.read() if before_rgb_file is not None else None
         before_thermal_bytes = (
             await before_thermal_file.read() if before_thermal_file is not None else None
@@ -444,6 +452,7 @@ def create_app(
 
         ember = database.create_ember_with_snapshots(
             mission_id=mission_id,
+            stage=stage,
             x=x,
             y=y,
             z=z,
@@ -459,7 +468,8 @@ def create_app(
             snapshots_dir=target_snapshots,
         )
 
-        await manager.broadcast_clients("ember_confirmed", ember)
+        ws_event = "ember_confirmed" if ember.get("stage", "confirmed") == "confirmed" else "ember_recorded"
+        await manager.broadcast_clients(ws_event, ember)
         return ember
 
     # ------------------------------------------------------------------
