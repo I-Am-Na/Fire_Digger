@@ -450,7 +450,7 @@ def create_app(
             await before_thermal_file.read() if before_thermal_file is not None else None
         )
 
-        ember = database.create_ember_with_snapshots(
+        ember, should_broadcast = database.create_ember_with_snapshots(
             mission_id=mission_id,
             stage=stage,
             x=x,
@@ -466,10 +466,12 @@ def create_app(
             before_thermal_bytes=before_thermal_bytes,
             db_path=target_db,
             snapshots_dir=target_snapshots,
+            return_meta=True,
         )
 
-        ws_event = "ember_confirmed" if ember.get("stage", "confirmed") == "confirmed" else "ember_recorded"
-        await manager.broadcast_clients(ws_event, ember)
+        if should_broadcast:
+            ws_event = "ember_confirmed" if ember.get("stage", "confirmed") == "confirmed" else "ember_recorded"
+            await manager.broadcast_clients(ws_event, ember)
         return ember
 
     # ------------------------------------------------------------------
