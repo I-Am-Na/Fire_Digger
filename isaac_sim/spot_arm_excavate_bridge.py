@@ -91,7 +91,7 @@ FORCE_LPF_ALPHA = 0.30             # 접촉 반력 저역통과 필터(EMA) 계�
 FORCE_DEADBAND_N = 1.5             # 목표 힘 부근 미세 불감대 (N, 보행 진동 무시)
 FORCE_DRAG_RELIEF_X_N = 75.0       # 수평 저항 과다 시 갈퀴 살짝 들기 시작 기준 (N)
 FORCE_OBSTRUCT_X_N = 115.0         # 고정 장애물(OBSTRUCTED) 판정 수평 저항 (N)
-FORCE_SENSOR_TIMEOUT_S = 10.0       # 하강 시작 후 접지를 확인하지 못하면 실패 처리하는 시간 (s)
+FORCE_SENSOR_TIMEOUT_S = 10.0      # 하강 시작 후 접지를 확인하지 못하면 실패 처리하는 시간 (s, 저배속 3-PC 실시간 환경 고려)
 PLANT_GAP_M = 0.02                 # 힘 미감지 시 허용하는 끝단과 해당 지면 사이의 거리 (m)
 
 # 지형 침투 반력 모델 (Kinematic 갈퀴 ↔ Static 지형 사이에는 PhysX 반력이 없으므로 침투 깊이로 보완)
@@ -883,7 +883,7 @@ class SpotArmExcavateBridge:
         if self.arm_state in ("POSITIONING", "OBSTRUCTED", "RETRACTING"):
             self.cmd_vel.fill(0)
             return
-        self.cmd_vel[0] = max(-0.5, min(0.8, float(msg.linear.x)))
+        self.cmd_vel[0] = max(-0.8, min(0.8, float(msg.linear.x)))
         self.cmd_vel[1] = max(-0.3, min(0.3, float(msg.linear.y)))
         self.cmd_vel[2] = max(-0.8, min(0.8, float(msg.angular.z)))
         self.last_cmd_t = time.monotonic()
@@ -1025,8 +1025,8 @@ class SpotArmExcavateBridge:
         if reached:
             limit = self.descent_offset_m
             if gap is not None and math.isfinite(gap) and gap > PLANT_GAP_M:
-                # 1차 목표 여유(얕은 8cm, 깊은 5.5cm) 안에서만 추가 하강한다.
-                limit = max(self.cur_ground_z - self.plant_world[2], self.descent_offset_m - gap)
+                # 인위적 높이맵 하한을 두지 않고, 힘 접지 또는 실제 끝단 접지까지 기구학 한계 내에서 계속 하강한다.
+                limit = self.descent_offset_m - gap
         self.descent_offset_m = max(limit, self.descent_offset_m - FORCE_DESCEND_RATE_MPS * dt)
         self._set_descent_target(pos, rotation)
         target = self.cur_target_base_xyz
