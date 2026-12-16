@@ -75,6 +75,24 @@ from schemas import (
 )
 from ws_manager import ConnectionManager
 
+def _configure_logging() -> None:
+    """fire_digger.* 로거가 uvicorn 환경에서도 타임스탬프·레벨과 함께 INFO 이상을 출력하도록 설정한다."""
+    pkg_logger = logging.getLogger("fire_digger")
+    if not pkg_logger.handlers:
+        handler = logging.StreamHandler()
+        handler.setFormatter(
+            logging.Formatter(
+                "%(asctime)s.%(msecs)03d [%(levelname)s] %(name)s: %(message)s",
+                datefmt="%Y-%m-%d %H:%M:%S",
+            )
+        )
+        pkg_logger.addHandler(handler)
+    if pkg_logger.level == logging.NOTSET:
+        pkg_logger.setLevel(logging.INFO)
+    pkg_logger.propagate = False
+
+
+_configure_logging()
 logger = logging.getLogger("fire_digger.api")
 
 
@@ -280,6 +298,15 @@ def create_app(
         tmp_meta.replace(target_map_meta)
 
         await manager.broadcast_clients("map_updated", meta)
+        logger.info(
+            "Top-view map updated: %s (%dx%d, res=%.4fm/px, origin=(%.2f, %.2f))",
+            versioned_name,
+            width_px,
+            height_px,
+            resolution,
+            origin_x,
+            origin_y,
+        )
         return meta
 
     @app.post(
@@ -337,6 +364,7 @@ def create_app(
         manager.active_waypoints = waypoints_dicts
         manager.current_waypoint_index = 0
         manager._restored_from_db = False
+        logger.info("Mission created and dispatched: id=%s waypoints=%d", mission_id, len(waypoints_dicts))
         return mission
 
     @app.post(
@@ -372,6 +400,7 @@ def create_app(
                 detail="Failed to dispatch mission_stop to ROS bridge",
             )
 
+        logger.info("Mission stop dispatched: id=%s", mission_id)
         return {"mission_id": mission_id, "requested": True}
 
     @app.get("/api/missions", response_model=MissionListResponse)
@@ -472,6 +501,25 @@ def create_app(
         if should_broadcast:
             ws_event = "ember_confirmed" if ember.get("stage", "confirmed") == "confirmed" else "ember_recorded"
             await manager.broadcast_clients(ws_event, ember)
+            logger.info(
+                "Ember saved & broadcast (%s): id=%s mission=%s stage=%s pos=(%.2f, %.2f, %.2f) temp=%.1fC",
+                ws_event,
+                ember["id"],
+                mission_id,
+                ember.get("stage"),
+                ember["x"],
+                ember["y"],
+                ember["z"],
+                ember["max_temp_c"],
+            )
+        else:
+            logger.info(
+                "Ember deduplicated (skip WS broadcast): req_stage=%s existing_id=%s existing_stage=%s mission=%s",
+                stage,
+                ember["id"],
+                ember.get("stage"),
+                mission_id,
+            )
         return ember
 
     # ------------------------------------------------------------------
@@ -548,6 +596,7 @@ def create_app(
                 detail="Failed to dispatch set_algorithm to ROS bridge",
             )
         manager.algorithm_ready = False
+        logger.info("Vision algorithm switch dispatched: algorithm=%s", body.algorithm)
         return {"algorithm": body.algorithm, "status": "PENDING"}
 
     # ------------------------------------------------------------------
@@ -579,8 +628,8 @@ def create_app(
                 await websocket.receive_text()
         except WebSocketDisconnect:
             pass
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Error on /ws/client: %s", exc)
         finally:
             manager.disconnect_client(websocket)
 

@@ -7,6 +7,7 @@ docs/INTERFACE_SPEC.md 6.1절 DDL 규약(PRAGMA foreign_keys = ON, 인덱스 포
 from __future__ import annotations
 
 import json
+import logging
 import math
 import secrets
 import sqlite3
@@ -16,6 +17,8 @@ from typing import Any, Optional
 from urllib.parse import urlparse
 
 from config import DB_PATH, SNAPSHOTS_DIR, ensure_directories
+
+logger = logging.getLogger("fire_digger.db")
 
 SUSPECT_DEDUP_RADIUS_M = 0.5
 SUSPECT_PROMOTE_RADIUS_M = 0.8
@@ -504,15 +507,23 @@ def create_ember_with_snapshots(
             "detected_at": detected_at,
         }
         return _finish(record, True)
-    except Exception:
+    except Exception as exc:
+        logger.exception(
+            "Rolling back ember DB/snapshot transaction (mission=%s, stage=%s, created=%d, backups=%d): %s",
+            mission_id,
+            norm_stage,
+            len(created_files),
+            len(overwritten_backups),
+            exc,
+        )
         conn.rollback()
         for path in created_files:
             path.unlink(missing_ok=True)
         for path, orig_bytes in overwritten_backups.items():
             try:
                 path.write_bytes(orig_bytes)
-            except OSError:
-                pass
+            except OSError as restore_exc:
+                logger.error("Failed to restore snapshot backup %s: %s", path, restore_exc)
         raise
     finally:
         conn.close()

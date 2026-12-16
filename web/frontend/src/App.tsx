@@ -214,8 +214,8 @@ export default function App() {
         });
         return merged;
       });
-    } catch {
-      // 일시적 조회 실패는 다음 이벤트나 수동 새로고침에서 복구
+    } catch (err) {
+      console.warn(`[App] 활성 미션(${missionId}) 동기화 실패:`, err);
     }
   }, []);
 

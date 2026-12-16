@@ -128,6 +128,10 @@ class ExcavateEmberServerNode(Node):
         try:
             data = json.loads(msg.data)
         except json.JSONDecodeError:
+            self.get_logger().warn(
+                f"[excavate_ember_server] Invalid /excavate/arm_status JSON: {msg.data[:120]}",
+                throttle_duration_sec=5.0,
+            )
             return
         with self._lock:
             self._arm_state = str(data.get("state", self._arm_state))
@@ -188,6 +192,12 @@ class ExcavateEmberServerNode(Node):
                 self.get_logger().warn("[excavate_ember_server] /spot/back/depth not received; proceeding (allow_missing_back_depth=true)")
 
             target_xyz = (float(goal.target_point.x), float(goal.target_point.y), float(goal.target_point.z))
+            self.get_logger().info(
+                f"[excavate_ember_server] Goal accepted: mission={goal.mission_id} "
+                f"target=({target_xyz[0]:.2f}, {target_xyz[1]:.2f}, {target_xyz[2]:.2f}) "
+                f"robot=({snap.x:.2f}, {snap.y:.2f}) depth={float(goal.dig_depth_m):.2f}m "
+                f"drag={float(goal.drag_distance_m):.2f}m"
+            )
             early = fsm.start(
                 target_map_xyz=target_xyz,
                 dig_depth_m=float(goal.dig_depth_m),
@@ -203,6 +213,9 @@ class ExcavateEmberServerNode(Node):
                 result.message = early.message
                 result.elapsed_sec = float(self._sim_now() - t_start)
                 result.dragged_distance_m = 0.0
+                self.get_logger().warn(
+                    f"[excavate_ember_server] Early abort: code={early.error_code} msg={early.message}"
+                )
                 return result
 
             period = 0.05  # 20 Hz (루프 주기는 실제 시간, FSM 시간은 sim time)
@@ -243,12 +256,18 @@ class ExcavateEmberServerNode(Node):
                         "target_base_xyz": list(fsm.target_base_xyz),
                         "dig_depth_m": fsm.dig_depth_m,
                     })
+                    self.get_logger().info(
+                        f"[excavate_ember_server] Phase POSITIONING -> arm POSITION "
+                        f"target_base={[round(v, 3) for v in fsm.target_base_xyz]} depth={fsm.dig_depth_m:.2f}m"
+                    )
                     last_arm_cmd = "POSITION"
                 elif out.arm_cmd == "HOLD" and last_arm_cmd != "HOLD":
                     self._publish_arm_cmd({"cmd": "HOLD"})
+                    self.get_logger().info("[excavate_ember_server] Phase DIGGING -> arm HOLD (dragging backward)")
                     last_arm_cmd = "HOLD"
                 elif out.arm_cmd == "RETRACT" and last_arm_cmd != "RETRACT":
                     self._publish_arm_cmd({"cmd": "RETRACT"})
+                    self.get_logger().info("[excavate_ember_server] Phase RETRACTING -> arm RETRACT")
                     last_arm_cmd = "RETRACT"
 
                 if out.trigger_expose:
@@ -257,6 +276,9 @@ class ExcavateEmberServerNode(Node):
                         "target_map_xyz": list(target_xyz),
                         "dig_depth_m": fsm.dig_depth_m,
                     })
+                    self.get_logger().info(
+                        f"[excavate_ember_server] Triggered EXPOSE at ({target_xyz[0]:.2f}, {target_xyz[1]:.2f}, {target_xyz[2]:.2f})"
+                    )
 
                 # Feedback 발행
                 fb = ExcavateEmber.Feedback()
@@ -271,6 +293,12 @@ class ExcavateEmberServerNode(Node):
                     result.message = str(out.message)
                     result.elapsed_sec = float(self._sim_now() - t_start)
                     result.dragged_distance_m = float(out.dragged_distance_m)
+                    log_fn = self.get_logger().info if out.success else self.get_logger().warn
+                    log_fn(
+                        f"[excavate_ember_server] Finished: success={result.success} "
+                        f"code={result.error_code or 'NONE'} dragged={result.dragged_distance_m:.2f}m "
+                        f"elapsed={result.elapsed_sec:.2f}s msg={result.message}"
+                    )
                     if out.error_code == "CANCELED":
                         goal_handle.canceled()
                     elif out.success:
