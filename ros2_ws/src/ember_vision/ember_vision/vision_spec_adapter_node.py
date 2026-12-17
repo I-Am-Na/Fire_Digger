@@ -38,10 +38,12 @@ VERIFY_ERROR_CODES = {
     'NO_CAMERA': ('camera_info 또는 카메라 프레임 없음', '잠시 후 재시도, 계속되면 포기'),
     'NO_TF': ('map -> 카메라 TF 조회 실패', '잠시 후 재시도, 계속되면 포기'),
     'SNAPSHOT_FAILED': ('스냅샷 저장 실패', '포기'),
-    'BAD_MODE': ('mode 가 BEFORE_EXCAVATE / AFTER_EXCAVATE 가 아님', '포기 (호출 오류)'),
+    'BAD_MODE': ('mode 가 BEFORE_EXCAVATE / AFTER_EXCAVATE / AFTER_SUPPRESS 가 아님', '포기 (호출 오류)'),
     'NOT_PROJECTED': ('목표 투영 없이 잰 값 (내부 오류)', '포기'),
 }
 
+
+VERIFY_MODES = ('BEFORE_EXCAVATE', 'AFTER_EXCAVATE', 'AFTER_SUPPRESS')
 
 SAME_FRAME_DETAIL = 'AFTER_EXCAVATE requires a newer thermal frame than BEFORE_EXCAVATE'
 
@@ -107,7 +109,9 @@ class SpecAdapterCore:
         expose_confirm_temp_c: float = 180.0,
         expose_confirm_dt_k: float = 120.0,
         confirmed_merge_radius_m: float = 0.8,
+        suppressed_max_temp_c: float = 100.0,
     ):
+        self.suppressed_max_temp_c = float(suppressed_max_temp_c)
         self.merge_radius_m = float(merge_radius_m)
         # 백엔드 SUSPECT_PROMOTE_RADIUS_M 과 같은 값: 이 안의 suspect 는 이미 보고한 confirmed 와 같은 열원
         self.confirmed_merge_radius_m = float(confirmed_merge_radius_m)
@@ -329,9 +333,9 @@ class SpecAdapterCore:
         temp_c = round(float(max_temp_c), 2)
         dt_k = float(peak_dt_k)
 
-        if mode_u not in ('BEFORE_EXCAVATE', 'AFTER_EXCAVATE'):
+        if mode_u not in VERIFY_MODES:
             return False, False, verify_error(
-                'BAD_MODE', f"Unsupported mode '{mode}' (expected BEFORE_EXCAVATE or AFTER_EXCAVATE)"), None
+                'BAD_MODE', f"Unsupported mode '{mode}' (expected one of {', '.join(VERIFY_MODES)})"), None
 
         if measurement_method != 'projected':
             return (
@@ -341,6 +345,11 @@ class SpecAdapterCore:
                              f'Target ROI projection required (got method={measurement_method})'),
                 None,
             )
+
+        if mode_u == 'AFTER_SUPPRESS':     # verified = 진압됨. /ember/detected 는 다시 보내지 않는다
+            suppressed = temp_c < self.suppressed_max_temp_c
+            word = 'suppressed' if suppressed else 'still hot'
+            return True, suppressed, f'AFTER_SUPPRESS {word} ({temp_c:.1f}C)', None
 
         if mode_u == 'BEFORE_EXCAVATE':
             self._pending_before = {
@@ -454,6 +463,7 @@ def _create_ros_node_class():
             dp('camera_frame_convention', 'optical')
             dp('roi_radius_m', 0.3)
             dp('expose_confirm_temp_c', 180.0)
+            dp('suppressed_max_temp_c', 100.0)
             dp('expose_confirm_dt_k', 120.0)
             dp('max_frame_age_s', 2.0)
 
@@ -471,6 +481,7 @@ def _create_ros_node_class():
                 require_patrol=bool(g('require_patrol')),
                 default_stage=str(g('default_stage')),
                 expose_confirm_temp_c=float(g('expose_confirm_temp_c')),
+                suppressed_max_temp_c=float(g('suppressed_max_temp_c')),
                 expose_confirm_dt_k=float(g('expose_confirm_dt_k')),
                 confirmed_merge_radius_m=float(g('confirmed_merge_radius_m')),
             )
@@ -675,7 +686,7 @@ def _create_ros_node_class():
             mission_id = str(req.mission_id).strip() or self.core.mission_id or 'standalone'
             suspect_xyz = (float(req.suspect_point.x), float(req.suspect_point.y), float(req.suspect_point.z))
 
-            if mode_u not in ('BEFORE_EXCAVATE', 'AFTER_EXCAVATE'):
+            if mode_u not in VERIFY_MODES:
                 resp.success = False
                 resp.verified = False
                 resp.max_temp_c = 0.0
@@ -709,7 +720,7 @@ def _create_ros_node_class():
                         self.get_logger().warn(f'/vision/capture_verify 거부: {resp.message}')
                         return resp
 
-            tag = 'before' if mode_u == 'BEFORE_EXCAVATE' else 'after'
+            tag = {'BEFORE_EXCAVATE': 'before', 'AFTER_EXCAVATE': 'after', 'AFTER_SUPPRESS': 'suppressed'}[mode_u]
             saved = self._capture_snapshots(mission_id, tag)
             if saved is None:
                 resp.success = False

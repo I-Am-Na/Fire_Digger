@@ -1,7 +1,7 @@
 # INTERFACE SPEC: Fire_Digger 통합 인터페이스 명세서
 
 - **문서 버전:** v1.4 (SSOT — Single Source of Truth)
-- **작성일:** 2026-12-10 · **최종 수정:** 2026-12-16 (굴착 접근-리치 범위 일치, 하단 변경 이력 참조)
+- **작성일:** 2026-12-10 · **최종 수정:** 2026-12-17 (물 분사 진압 추가, 하단 변경 이력 참조)
 - **기준 문서:** [PRD.md](./PRD.md)
 - **목적:** 3-PC 유선 LAN 분산 환경(GPU PC A · GPU PC B · 개인 PC)에서 4인 병렬 개발 시 ROS 2 토픽/액션/서비스, HTTP MJPEG, WebSocket, REST API, SQLite 스키마 및 데이터 타입을 단일 계약으로 동결합니다.
 
@@ -48,7 +48,7 @@ map  ──(static identity: 0 0 0 0 0 0)──▶  odom  ──(Isaac Sim GT)�
 | 타입명 | 허용 값 / 구조 | 설명 |
 | :--- | :--- | :--- |
 | `MissionStatus` | `"RUNNING"` \| `"COMPLETED"` \| `"STOPPED"` \| `"FAILED"` | DB 및 REST 미션 생명주기 상태 |
-| `MissionState` | **1차:** `"IDLE"` \| `"PATROL"`<br>**2차:** `"APPROACH"` \| `"EXCAVATE"` \| `"VERIFY"` | `mission_manager_node` 실시간 FSM 상태 |
+| `MissionState` | **1차:** `"IDLE"` \| `"PATROL"`<br>**2차:** `"APPROACH"` \| `"EXCAVATE"` \| `"VERIFY"` \| `"SPRAY"` | `mission_manager_node` 실시간 FSM 상태 |
 | `MissionEndReason` | `null` \| `"COMPLETED"` \| `"STOPPED"` \| `"FAILED"` | `IDLE` 복귀 시 종료 사유 (진행 중엔 `null`) |
 | `EmberStage` | `"suspect"` \| `"confirmed"` | 1차는 `"confirmed"`만 사용, 2차는 1차 의심(`"suspect"`) → 굴착 후 재검증(`"confirmed"`) |
 | `VisionAlgorithm` | `"opencv"` \| `"yolo"` | 1차 기본값 `"opencv"`, 2차 동적 전환 |
@@ -314,17 +314,42 @@ float32 progress                    # 0.0 ~ 1.0
 ```ros2
 # Request
 string mission_id
-string mode                         # "BEFORE_EXCAVATE" | "AFTER_EXCAVATE"
+string mode                         # "BEFORE_EXCAVATE" | "AFTER_EXCAVATE" | "AFTER_SUPPRESS"
 geometry_msgs/Point suspect_point   # 1차 의심 지점 World 좌표 (m)
 ---
 # Response
 bool success                        # 서비스 실행 성공 여부
-bool verified                       # AFTER_EXCAVATE 시 노출 잔불 최종 확정 여부 (BEFORE 시 false)
+bool verified                       # AFTER_EXCAVATE: 노출 확정 / AFTER_SUPPRESS: 진압 확인 (BEFORE 시 false)
 float32 max_temp_c                  # 측정 최고 온도 (°C)
 string rgb_path                     # 촬영된 RGB 스냅샷 로컬 경로
 string thermal_path                 # 촬영된 열화상 스냅샷 로컬 경로
 string message                      # 상세 로그 또는 실패 사유
 ```
+
+---
+
+### 2.8 [2차] 물 분사 진압: `/spray/command` · `/spray/status` · `/ember/suppression`
+
+모두 `std_msgs/msg/String`(JSON), `RELIABLE`. `/spray/*`는 PC B `mission_manager` ↔ PC A 굴착 브리지, `/ember/suppression`은 `mission_manager` → `api_bridge_node`.
+
+```json
+// /spray/command   (cmd: "START" | "STOP")
+{"cmd": "START", "request_id": "m_1-1700000000000", "target_map_xyz": [2.1, -3.4, 0.1], "duration_s": 6.0}
+// /spray/status    (state: "AIMING" | "SPRAYING" | "STOWING" | "DONE" | "FAILED", 0.5초마다 반복)
+{"request_id": "m_1-1700000000000", "state": "DONE", "target_map_xyz": [2.1, -3.4, 0.1], "miss_m": 0.012, "message": "분사 완료"}
+// /ember/suppression (status: "SUPPRESSED" | "MANUAL_REQUIRED")
+{"mission_id": "m_1", "status": "SUPPRESSED", "x": 2.1, "y": -3.4, "z": 0.1, "attempts": 1, "max_temp_c": 24.8,
+ "rgb_path": "/tmp/fire_digger_snapshots/..jpg", "thermal_path": "/tmp/fire_digger_snapshots/..jpg", "message": "...", "updated_at": "2026-12-17T00:00:00.000Z"}
+```
+
+- **흐름:** 굴착 후 노출 확정 → `SPRAY` → `state=DONE`이면 `VERIFY`에서 `capture_verify(AFTER_SUPPRESS)` → 실패 시 관측 포즈 재정렬 후 1회 더(`max_spray_attempts` 2) → 그래도 실패하면 `MANUAL_REQUIRED`.
+- **`FAILED` 사유 접두사:** `AIM_FAILED`, `MISSED`, `OUT_OF_RANGE`(수평 2.5 m 초과), `ARM_BUSY`, `BUSY`, `BAD_TARGET`, `UNAVAILABLE`, `CANCELED`.
+- **재분사 전 위치 재측정(PC B):** 첫 분사로 꺼지지 않으면 `mission_manager`가 `/hotspot/detections`(`stamp`, `detections[].p_map`·`peak_c`)를 2초간 모아 처음 좌표 0.5 m 안의 100 °C 이상 열원 위치를 다시 구해 그 좌표로 분사합니다. `/ember/suppression`의 좌표는 처음 열원 좌표를 유지합니다. 이 내부 토픽의 해당 필드를 바꿀 때는 미션 담당과 합의합니다.
+- **착탄 판정(PC A):** 물줄기가 실제로 닿은 점이 잔불 원판(반경 7.5 cm) 안에 1초 이상 머물면 원판을 숨기고 연기 방출구를 끕니다. `/spray/status`의 optional `extinguished`(`[[x,y,z],...]`, 잔불 실제 위치)에 담고, 하나도 못 맞히면 `FAILED` `MISSED`. 장면에 잔불 원판이 없으면 필드를 생략하고 조준 오차로 판정합니다.
+- **열화상 반영:** `thermal_sim_node`는 `extinguished` 지점(필드가 없으면 `DONE`의 목표 좌표) 반경 0.5 m의 열을 끕니다(노드 재기동 시 초기화). 진압 기준은 `suppressed_max_temp_c`(100 °C) 미만.
+- **REST:** `POST /api/embers/suppression` (`multipart/form-data`: `mission_id`, `status`, `x`, `y`, `z`, `attempts`, `max_temp_c?`, `updated_at?`, `rgb_file?`, `thermal_file?`). 0.8 m 안의 `confirmed` 열원을 갱신하고 `200` + Ember 객체, 없으면 `404`.
+- **WS(`/ws/client`):** `ember_suppression` — payload는 Ember 객체.
+- **Ember 추가 필드(모두 nullable):** `suppression_status`, `suppression_attempts`, `suppressed_rgb_url`, `suppressed_thermal_url`, `suppressed_temp_c`, `suppressed_at`. DB `embers`에 같은 이름의 컬럼을 추가합니다(`REAL`: `suppressed_temp_c`, `INTEGER`: `suppression_attempts`, 나머지 `TEXT`). 스냅샷 파일명은 `{mission_id}_{ember_id}_suppressed_{rgb|thermal}.jpg`.
 
 ---
 
@@ -714,7 +739,7 @@ CREATE INDEX IF NOT EXISTS idx_missions_created_at ON missions(created_at DESC);
 
 ```ts
 export type MissionStatus = "RUNNING" | "COMPLETED" | "STOPPED" | "FAILED";
-export type MissionState = "IDLE" | "PATROL" | "APPROACH" | "EXCAVATE" | "VERIFY";
+export type MissionState = "IDLE" | "PATROL" | "APPROACH" | "EXCAVATE" | "VERIFY" | "SPRAY";
 export type MissionEndReason = "COMPLETED" | "STOPPED" | "FAILED" | null;
 export type VisionAlgorithm = "opencv" | "yolo";
 export type EmberStage = "suspect" | "confirmed";
@@ -847,3 +872,4 @@ export type ClientWsMessage =
 | v1.3 | 2026-12-16 | 재발화 방지용 의심 구역(`suspect`) DB 영구 보관 확장: `embers.stage` (`'confirmed'\|'suspect'`, 기본 `'confirmed'`) 컬럼 추가, `POST /api/embers`의 optional `stage` 및 `suspect` 스냅샷 선택 허용·동일 지점 `confirmed` 승격(Upsert), `/ws/client` `ember_recorded` 이벤트 추가 | 하위 호환 (기존 필드·기본값 `'confirmed'` 유지) |
 | v1.4 | 2026-12-16 | 굴착 접근-리치 데드존 해소: `approach_standoff_m` `0.70→0.65 m`, 굴착 서버 리치 `0.65~0.95→0.52~0.77 m`(정밀 정렬 인정 범위 ±0.12 m·±8°와 일치, 1.3절), 2.1절 정밀 정렬 허용 오차 표기 갱신(±0.12 m, ±8°) / 굴착 서버·미션 매니저 타임아웃을 sim time 기준으로 전환, `/clock` 이 실제 3 s(`clock_stall_sec`) 멈추면 굴착은 `TIMEOUT`(message `SIM_CLOCK_STALLED: ...`)으로 중단 | 하위 호환 (토픽·필드·Enum 불변, 파라미터 값·신규 파라미터만 변경) |
 | v1.5 | 2026-12-17 | 구현 동기화(문서를 실제 yaml에 맞춤): ① `approach_standoff_m` `0.65→0.48 m`(내리막에서도 갈퀴 접지 확보), 정밀 정렬 위치 허용 `±0.12→±0.25 m`(`fine_pos_tolerance`, 방향 `±8°` 유지), 굴착 서버 리치 `0.52~0.77→0.22~0.90 m` ② 문서에 누락돼 있던 구현 명시: `DELETE /api/missions`(미션·열원 DB 초기화), `/ws/client` `db_reset` 이벤트, PC B 디버그·내부 토픽(`/avoid/heading`, `/avoid/polar_inflated`, `/hotspot/*`, `/inspection/*`, `/eval/summary`, `/dataset/preview`)은 계약 외 내부용, 굴착 재시도 파라미터(`view_standoff_m`, `max_excavation_attempts`) ③ 1·2차 모두 Nav2 미사용(README·PRD 표기 정정) | 하위 호환 (토픽·필드·Enum 불변, 파라미터 값·확장 항목 문서화) |
+| v1.6 | 2026-12-17 | 물 분사 진압 추가(2.8절): `/spray/command`·`/spray/status`·`/ember/suppression` 토픽, `capture_verify` mode `AFTER_SUPPRESS`, `MissionState` `SPRAY`, `POST /api/embers/suppression`, `ember_suppression` 이벤트, `embers` 진압 컬럼 6개 | `MissionState` 값 추가(수신 측 동시 갱신 필요), 나머지는 하위 호환 |

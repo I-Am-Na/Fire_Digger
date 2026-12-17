@@ -82,6 +82,17 @@ export function EmberLogPanel({ embers, missionId, onSelectEmber }: EmberLogPane
                           {isSuspect ? "의심" : "확정"} #{ember.id} · {ember.max_temp_c.toFixed(1)} °C
                         </span>
                         <div className="flex items-center gap-1">
+                          {ember.suppression_status && (
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                                ember.suppression_status === "SUPPRESSED"
+                                  ? "bg-emerald-500/20 text-emerald-200"
+                                  : "bg-fuchsia-500/25 text-fuchsia-200"
+                              }`}
+                            >
+                              {ember.suppression_status === "SUPPRESSED" ? "진압 완료" : "직접 확인 필요"}
+                            </span>
+                          )}
                           {isSuspect && (
                             <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-200">
                               재확인

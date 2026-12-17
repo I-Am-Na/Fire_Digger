@@ -31,7 +31,18 @@ class MockCaptureVerifyNode(Node):
         reliable_qos = QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE)
         self._detected_pub = self.create_publisher(String, "/ember/detected", reliable_qos)
         self.create_service(CaptureVerify, "/vision/capture_verify", self._on_verify)
+        # Isaac 없이 분사 단계를 확인하기 위한 가짜 분사기 (실제 PC A 와 함께 쓰지 않는다)
+        self._spray_pub = self.create_publisher(String, "/spray/status", reliable_qos)
+        self.create_subscription(String, "/spray/command", self._on_spray, reliable_qos)
         self.get_logger().info(f"[mock_capture_verify] Ready (scenario={self._scenario})")
+
+    def _on_spray(self, msg: String) -> None:
+        cmd = json.loads(msg.data)
+        if cmd.get("cmd") != "START":
+            return
+        status = {"request_id": cmd["request_id"], "state": "DONE",
+                  "target_map_xyz": cmd["target_map_xyz"], "miss_m": 0.0, "message": "mock spray"}
+        self._spray_pub.publish(String(data=json.dumps(status)))
 
     def _on_verify(self, req: CaptureVerify.Request, res: CaptureVerify.Response) -> CaptureVerify.Response:
         res.success = True
@@ -39,6 +50,12 @@ class MockCaptureVerifyNode(Node):
             res.verified = False
             res.max_temp_c = 72.0
             res.message = "Mock BEFORE_EXCAVATE captured"
+            return res
+
+        if req.mode == "AFTER_SUPPRESS":
+            res.verified = True
+            res.max_temp_c = 25.0
+            res.message = "Mock AFTER_SUPPRESS suppressed"
             return res
 
         # AFTER_EXCAVATE: 의심 지점이 바뀌면 굴착 횟수를 새로 센다

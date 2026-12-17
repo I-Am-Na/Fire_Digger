@@ -3,6 +3,7 @@
 구독
   seg_topic          (sensor_msgs/Image, 32SC1 등 정수 ID)   Isaac Camera Helper semantic_segmentation
   labels_topic       (std_msgs/String, JSON)                Isaac semantic_labels
+  /spray/status      (std_msgs/String, JSON)                state=DONE 지점의 열을 끈다
   depth_topic        (sensor_msgs/Image, 32FC1, 선택)        하늘 등 무효 픽셀 마스킹, 열 확산용 픽셀 좌표
   camera_info_topic  (sensor_msgs/CameraInfo)               그대로 thermal_info_topic 로 재발행
   TF target_frame <- 카메라                                  heat_spread.enabled 일 때 픽셀 월드 좌표 계산
@@ -90,6 +91,7 @@ class ThermalSimNode(Node):
         self.sim = ThermalSimulator(self._make_params())
         self.heat_clock = HeatClock()
         self.id_to_label = {}
+        self.extinguished = []          # /spray/status DONE 으로 받은 진압 지점 (map x, y, z)
         self.last_depth = None
         self.add_on_set_parameters_callback(self._on_params)
 
@@ -103,6 +105,7 @@ class ThermalSimNode(Node):
         self.create_subscription(CameraInfo, g('camera_info_topic'), self._on_info,
                                  qos_profile_sensor_data)
         self.create_subscription(Image, g('depth_topic'), self._on_depth, qos_profile_sensor_data)
+        self.create_subscription(String, '/spray/status', self._on_spray_status, 10)
         self.create_service(SetBool, '~/set_dug', self._on_set_dug)
         self.get_logger().info(
             f"thermal_sim 시작: {g('seg_topic')} -> {g('thermal_topic')} "
@@ -187,6 +190,18 @@ class ThermalSimNode(Node):
         return res
 
     @guarded
+    def _on_spray_status(self, msg):
+        """꺼진 잔불은 이후 열화상에서 식은 것으로 그린다 (노드를 다시 띄우면 초기화)."""
+        try:
+            targets = extinguished_points(json.loads(msg.data))
+        except (json.JSONDecodeError, AttributeError, KeyError, TypeError, ValueError):
+            return
+        for target in targets:
+            if target not in self.extinguished:
+                self.extinguished.append(target)
+                self.get_logger().info(f'진압 지점 반영: {target}')
+
+    @guarded
     def _on_labels(self, msg):
         try:
             self.id_to_label = parse_semantic_labels(json.loads(msg.data))
@@ -260,11 +275,16 @@ class ThermalSimNode(Node):
                 valid = np.isfinite(d) & (d > 0)
         points = gts = None
         hs = self.sim.p.heat_spread
-        if hs.enabled:
+        extinguished = None
+        if hs.enabled or self.extinguished:
             points, gts = self._world_points(msg, seg.shape)
+            # TF 가 없으면 좌표가 카메라 기준이라 map 의 진압 지점과 비교할 수 없다
+            if self.extinguished and self.last_depth is not None \
+                    and self._camera_pose(self.last_depth.header) is not None:
+                extinguished = self.extinguished
         elapsed = self.heat_clock.elapsed(Time.from_msg(msg.header.stamp).nanoseconds * 1e-9,
                                           hs.enabled and hs.time_constant_s > 0)
-        temps = self.sim.render(seg, self.id_to_label, valid, points, gts, elapsed)
+        temps = self.sim.render(seg, self.id_to_label, valid, points, gts, elapsed, extinguished)
         self.pub_t.publish(numpy_to_imgmsg(temps, '32FC1', msg.header))
         if self.pub_c.get_subscription_count() > 0:
             if self.get_parameter('color_mode').value == 'linear':
@@ -276,6 +296,15 @@ class ThermalSimNode(Node):
             detector = ThresholdDetector(self.get_parameter('label_min_dt_k').value)
             draw_temperatures(color, detector.detect(temps, valid)[2])
             self.pub_c.publish(numpy_to_imgmsg(color, 'bgr8', msg.header))
+
+
+def extinguished_points(status):
+    """/spray/status 에서 꺼진 지점들. 착탄 판정 결과(extinguished)가 없으면 DONE 의 목표 좌표를 쓴다."""
+    if 'extinguished' in status:
+        found = status['extinguished']
+    else:
+        found = [status['target_map_xyz']] if status.get('state') == 'DONE' else []
+    return [tuple(float(v) for v in p) for p in found if len(p) == 3]
 
 
 def main(args=None):

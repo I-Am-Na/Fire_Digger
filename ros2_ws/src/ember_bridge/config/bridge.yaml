@@ -21,5 +21,6 @@ api_bridge_node:
     mission_state_topic: /mission/state
     mission_command_topic: /mission/command
     ember_detected_topic: /ember/detected
+    ember_suppression_topic: /ember/suppression
     set_algorithm_topic: /vision/set_algorithm
     algorithm_status_topic: /vision/algorithm_status

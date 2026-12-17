@@ -15,3 +15,12 @@ mission_manager:
     clock_stall_sec: 3.0          # 대기 타임아웃은 sim time 기준. 실제 시간으로 이만큼 /clock 정지 시 타임아웃 처리
     excavate_cancel_wait_sec: 10.0 # STOP·타임아웃 시 굴착 취소 후 팔 접기(RETRACTING) 완료까지 대기 상한
     use_navigate_to_pose: true
+    enable_suppression: true       # 노출 확인 뒤 물 분사 진압
+    max_spray_attempts: 2          # 실패 시 한 번 더, 그래도 실패하면 MANUAL_REQUIRED
+    spray_duration_sec: 6.0
+    spray_accept_timeout_sec: 5.0  # /spray/status 응답 대기 (sim time)
+    spray_timeout_sec: 40.0        # 조준·분사·팔 접기 상한 (sim time)
+    relocate_window_sec: 2.0       # 재분사 전 열원 위치를 다시 재는 시간 (/hotspot/detections)
+    relocate_radius_m: 0.5         # 처음 좌표에서 이 안의 열만 같은 열원으로 본다
+    relocate_min_temp_c: 100.0     # 이보다 뜨거워야 아직 타는 열원
+    relocate_min_frames: 3

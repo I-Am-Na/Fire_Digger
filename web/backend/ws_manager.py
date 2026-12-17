@@ -20,7 +20,7 @@ from config import HEARTBEAT_CHECK_INTERVAL_SEC, HEARTBEAT_TIMEOUT_SEC, utc_now_
 
 logger = logging.getLogger("fire_digger.ws")
 
-VALID_FSM_STATES = {"IDLE", "PATROL", "APPROACH", "EXCAVATE", "VERIFY"}
+VALID_FSM_STATES = {"IDLE", "PATROL", "APPROACH", "EXCAVATE", "VERIFY", "SPRAY"}
 VALID_END_REASONS = {"COMPLETED", "STOPPED", "FAILED"}
 VALID_ALGORITHMS = {"opencv", "yolo"}
 

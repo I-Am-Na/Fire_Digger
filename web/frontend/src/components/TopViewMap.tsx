@@ -282,6 +282,7 @@ export function TopViewMap({
       const isSuspect = (ember.stage ?? "confirmed") === "suspect";
 
       ctx.save();
+      const suppression = ember.suppression_status;
       // 외곽 글로우 링
       ctx.beginPath();
       ctx.arc(px, py, isHovered ? 24 : 20, 0, Math.PI * 2);
@@ -292,12 +293,18 @@ export function TopViewMap({
         : isHovered
           ? "rgba(249, 115, 22, 0.35)"
           : "rgba(239, 68, 68, 0.24)";
+      if (suppression) {
+        ctx.fillStyle = suppression === "SUPPRESSED" ? "rgba(16, 185, 129, 0.28)" : "rgba(217, 70, 239, 0.38)";
+      }
       ctx.fill();
 
       // 중심 열원 원
       ctx.beginPath();
       ctx.arc(px, py, isHovered ? 12 : 10, 0, Math.PI * 2);
       ctx.fillStyle = isSuspect ? "#eab308" : "#f97316";
+      if (suppression) {
+        ctx.fillStyle = suppression === "SUPPRESSED" ? "#10b981" : "#d946ef";
+      }
       ctx.fill();
       ctx.lineWidth = 3;
       if (isSuspect) {
@@ -308,9 +315,12 @@ export function TopViewMap({
       ctx.setLineDash([]);
 
       // 온도 라벨 배지
-      const label = isSuspect
+      let label = isSuspect
         ? `? #${ember.id} ${Math.round(ember.max_temp_c)}°C`
         : `#${ember.id} ${Math.round(ember.max_temp_c)}°C`;
+      if (suppression) {
+        label = `#${ember.id} ${suppression === "SUPPRESSED" ? "진압 완료" : "직접 확인 필요"}`;
+      }
       ctx.font = "bold 13px ui-monospace, SFMono-Regular, monospace";
       const textWidth = ctx.measureText(label).width;
       const boxW = textWidth + 14;

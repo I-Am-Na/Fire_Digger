@@ -1,5 +1,6 @@
 """Isaac Sim 5.1 Spot 보행과 후진 견인 굴착 브리지. 경사면에서는 월드 수직 하강 목표를 차체 자세로 역변환한다.
 일반 PostFire와 Smooth 모두 curriculum_phase5_best.pt로 보행한다. Smooth는 지형별 스폰·낙엽 처리를 사용한다. 직접 연 effects_litter 장면에도 LitterRake를 연결한다. 발은 둔덕 아래 지면을 밟고 갈퀴는 낙엽을 걷는다. 접촉력은 센서 크기와 충격량 방향으로 계산한다.
+/spray/command를 받으면 spray_controller가 팔을 조준해 분사하고 /spray/status를 발행한다.
 /cmd_vel과 /excavate/arm_command는 프레임별 횟수·시간을 제한해 처리한다. 단독 시연도 /excavate/arm_status를 발행한다.
 rl/.assets/suppression의 소화 킷(탱크·노즐·호스)은 외형만 붙인다. 충돌은 끄고, 호스는 팔이 움직일 때만 갱신한다.
 runtime/setup_sensor_graph.py가 /odom과 /tf를 발행한다. Stop 시 팔과 주행, 낙엽과 매립 잔불을 초기화하고 Pause 시 자세와 굴착 결과를 유지한다. 하강 중 접지 실패는 OBSTRUCTED로 보고한다.
@@ -583,6 +584,9 @@ class SpotArmExcavateBridge:
         self._command_received = False
         self._arm_sub = None
         self._vel_sub = None
+        self._spray_sub = None
+        self.spray_status_pub = None
+        self.spray_ctl = None
         self.local_demo = None
 
         self.terrain = TerrainHeight() if self.surface is None else None
@@ -596,6 +600,8 @@ class SpotArmExcavateBridge:
         if self.local_demo is not None:
             self.local_demo.reset()
         self.last_cmd_t = 0.0
+        if self.spray_ctl is not None:
+            self.spray_ctl.reset()
         self.arm_state = "STOWED"
         self.arm_cur = np.array([STOW_RAD[k] for k in ARM_KEYS], dtype=np.float32)
         self.phase_waypoints: list[np.ndarray] = []
@@ -841,8 +847,47 @@ class SpotArmExcavateBridge:
 
         return in_contact, fz, fx
 
+    def _spraying(self) -> bool:
+        return self.spray_ctl is not None and self.spray_ctl.active
+
+    def _on_spray_cmd(self, msg) -> None:
+        self._command_received = True
+        try:
+            data = json.loads(msg.data)
+        except json.JSONDecodeError:
+            data = None
+        if not isinstance(data, dict) or self.spray_ctl is None:
+            print(f"[arm_bridge] /spray/command 무시: {str(msg.data)[:120]}", flush=True)
+            return
+        self.spray_ctl.on_command(data, self.arm_state)
+        if self.spray_ctl.active:
+            self.cmd_vel.fill(0)
+
+    def _publish_spray_status(self, payload) -> None:
+        from std_msgs.msg import String
+        self.spray_status_pub.publish(String(data=json.dumps(payload, ensure_ascii=False)))
+
+    def _connect_spray(self, stage, body_path) -> None:
+        """분사 상태 기계를 만든다. 소화 킷이나 Flow가 없으면 명령에 FAILED로 답한다."""
+        tools = {name: runpy.run_path(str(Path(__file__).resolve().parent / f"{name}.py"))
+                 for name in ("water_spray", "spray_controller")}
+        aim = spray = None
+        try:
+            aim = tools["water_spray"]["NozzleAim"].from_stage(stage, body_path, self.joint_ops)
+            spray = tools["water_spray"]["WaterSpray"](stage)
+        except Exception as exc:
+            print(f"[arm_bridge] 분사 준비 실패: {type(exc).__name__}: {exc}", flush=True)
+        ready = tools["spray_controller"]["READY_DEG"]
+        self.spray_ctl = tools["spray_controller"]["SprayController"](
+            aim, spray, self._dict_to_vec(STOW_RAD),
+            np.array([math.radians(ready[k]) for k in ARM_KEYS]), self._publish_spray_status,
+            tools["spray_controller"]["EmberField"](stage))
+
     def _on_arm_cmd(self, msg) -> None:
         self._command_received = True
+        if self._spraying():
+            print("[arm_bridge] 분사 중이라 /excavate/arm_command 무시", flush=True)
+            return
         try:
             data = json.loads(msg.data)
         except json.JSONDecodeError as exc:
@@ -930,7 +975,7 @@ class SpotArmExcavateBridge:
 
     def _on_cmd_vel(self, msg) -> None:
         self._command_received = True
-        if self.arm_state in ("POSITIONING", "OBSTRUCTED", "RETRACTING"):
+        if self._spraying() or self.arm_state in ("POSITIONING", "OBSTRUCTED", "RETRACTING"):
             self.cmd_vel.fill(0)
             return
         self.cmd_vel[0] = max(-0.8, min(0.8, float(msg.linear.x)))
@@ -958,6 +1003,10 @@ class SpotArmExcavateBridge:
             self._arm_sub = self.node.create_subscription(
                 String, "/excavate/arm_command", self._on_arm_cmd, self._command_qos
             )
+        if self._spray_sub is None:
+            self._spray_sub = self.node.create_subscription(
+                String, "/spray/command", self._on_spray_cmd, self._command_qos
+            )
         if self._vel_sub is None:
             self._vel_sub = self.node.create_subscription(
                 Twist, "/cmd_vel", self._on_cmd_vel, self._command_qos
@@ -970,10 +1019,10 @@ class SpotArmExcavateBridge:
         self._reset_control()
         # 구독 큐에 남은 이전 굴착·후진 명령까지 버리고 기립 후 다시 구독한다.
         if self.node is not None:
-            for subscription in (self._arm_sub, self._vel_sub):
+            for subscription in (self._arm_sub, self._vel_sub, self._spray_sub):
                 if subscription is not None:
                     self.node.destroy_subscription(subscription)
-        self._arm_sub = self._vel_sub = None
+        self._arm_sub = self._vel_sub = self._spray_sub = None
         if self.litter_rake is not None:
             self.litter_rake.reset()
         self._apply_arm_angles()
@@ -1182,6 +1231,8 @@ class SpotArmExcavateBridge:
                 self._apply_arm_angles()
 
         # 매 프레임 갈퀴 물리 충돌체를 시각 갈퀴 위치에 동기화 (후진 견인 중 낙엽을 실제로 긁어냄)
+        if self.spray_ctl is not None:
+            self.spray_ctl.step(self, dt)
         self._sync_rake_collider()
         self._update_hose(dt)
 
@@ -1351,9 +1402,12 @@ class SpotArmExcavateBridge:
         if not rclpy.ok():
             rclpy.init()
         self.node = rclpy.create_node("spot_arm_excavate_bridge")
+        if self.local_demo is None:
+            self._connect_spray(stage, body_path)
         reliable = QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE)
         self._command_qos = reliable
         self.arm_status_pub = self.node.create_publisher(String, "/excavate/arm_status", reliable)
+        self.spray_status_pub = self.node.create_publisher(String, "/spray/status", reliable)
         if self.publish_odom:
             self.odom_pub = self.node.create_publisher(Odometry, "/odom", qos_profile_sensor_data)
 
@@ -1389,7 +1443,7 @@ class SpotArmExcavateBridge:
             except Exception:
                 pass
             self.node = None
-        self._arm_sub = self._vel_sub = None
+        self._arm_sub = self._vel_sub = self._spray_sub = None
 
 
 def main() -> None:
