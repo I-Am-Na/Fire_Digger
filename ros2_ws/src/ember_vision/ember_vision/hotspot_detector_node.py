@@ -48,7 +48,7 @@ from std_msgs.msg import String
 from tf2_ros import Buffer, TransformException, TransformListener
 from visualization_msgs.msg import Marker, MarkerArray
 
-from .detection import available_detectors, depth_edges, is_cut_off, make_detector
+from .detection import available_detectors, is_cut_off, make_detector, occluder_edges
 from .geometry import (Intrinsics, apply_rt, backproject, optical_to_frame_rotation,
                        robust_depth, transform_to_rt)
 from .image_utils import (SPEC_TICKS, colorize_spec_thermal, draw_color_bar, draw_label, dumps_safe,
@@ -332,7 +332,7 @@ class HotspotDetectorNode(Node):
         frame = self._p('camera_frame') or thermal_msg.header.frame_id
         rt = self._lookup(frame, thermal_msg.header.stamp)
         now = Time.from_msg(thermal_msg.header.stamp).nanoseconds * 1e-9
-        edges = depth_edges(depth) if blobs and self._p('reject_cut_off') else None
+        edges = occluder_edges(depth) if blobs and self._p('reject_cut_off') else None
         out = []
         for b in blobs:
             z = robust_depth(depth, b.core_mask, self._p('min_depth_m'), self._p('max_depth_m'))

@@ -22,7 +22,7 @@ import re
 import cv2
 import numpy as np
 
-from .detection import Blob, ThresholdDetector, depth_edges, estimate_ambient, register_detector
+from .detection import Blob, ThresholdDetector, estimate_ambient, occluder_edges, register_detector
 from .thermal_model import ThermalParams, normalize_label
 
 CLASS_NAMES = ['hotspot', 'false_positive']
@@ -216,7 +216,7 @@ def _plume_base_pixel(box, depth, fx):
 
 
 def _is_base_hidden(box, base, edges):
-    """연기 밑동이 능선·물체 뒤에 가렸거나 연기가 화면 옆에서 잘렸는지. edges 는 depth_edges 결과다.
+    """연기 밑동이 능선·물체 뒤에 가렸거나 연기가 화면 옆에서 잘렸는지. edges 는 occluder_edges 결과다.
 
     그러면 _plume_base_pixel 이 고른 자리는 연기 앞을 가린 땅이거나 기둥의 한쪽 끝이라 믿을 수 없다.
     옆에 선 물체의 윤곽에 걸리지 않게 박스 가운데 절반에서, 밑동과 그 조금 위까지만 본다.
@@ -263,7 +263,7 @@ def smoke_boxes_to_blobs(temps, dt, boxes, smoke_classes, depth, fx, hot_blobs):
             source = 'smoke'
             core = np.zeros((h, w), bool)
             if base is not None:             # 없거나 가렸으면 빈 마스크 -> 깊이·3D 위치 없음
-                edges = depth_edges(depth) if edges is None else edges
+                edges = occluder_edges(depth) if edges is None else edges
                 core[base[1], base[0]] = not _is_base_hidden((x1, y1, x2, y2), base, edges)
         # 온도를 잴 곳: 열원 > 밑동 깊이로 거른 영역 > (밑동이 능선 뒤라 다 빠졌으면) 박스 아래 절반
         measured = core if core.any() else region if region.any() else lower

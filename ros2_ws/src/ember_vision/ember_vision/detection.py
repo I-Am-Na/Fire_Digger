@@ -22,6 +22,7 @@ EDGE_PX = 7                    # 반 해상도에서 화면 끝으로 치는 폭
 # 잘린 열(열원은 안 보이고 번진 열만 보임)을 가리는 기준
 DEPTH_JUMP = 0.06              # 역깊이가 평면에서 이 비율 넘게 벗어나면 깊이가 끊긴 곳
 CUT_TOP = 0.9                  # 최고 온도차의 이 비율 이상인 곳을 덩어리의 꼭대기로 본다
+OCCLUDER_STEP_M = 0.3          # 이웃 깊이 차가 이보다 커야 가리는 끊김 (낙엽·자갈 요철은 무시)
 CUT_FRAC = 0.1                 # 꼭대기와 그 둘레에서 깊이가 끊긴 픽셀이 이 비율을 넘으면 잘린 것
 CUT_BORDER_PX = 3              # 꼭대기가 화면 끝에 이만큼 붙어도 잘린 것
 
@@ -115,11 +116,18 @@ def depth_edges(depth):
     return edges
 
 
+def occluder_edges(depth):
+    """depth_edges 중 깊이 차가 큰 곳만 남긴다. 낙엽처럼 자잘한 요철은 열원이나 연기 밑동을 가린 것이 아니다."""
+    z = np.nan_to_num(np.asarray(depth, np.float32), nan=0.0, posinf=0.0, neginf=0.0)
+    kernel = np.ones((5, 5), np.uint8)
+    return depth_edges(z) & (cv2.dilate(z, kernel) - cv2.erode(z, kernel) > OCCLUDER_STEP_M)
+
+
 def is_cut_off(blob, dt, edges):
     """가장 뜨거운 자리가 화면 끝이나 깊이가 끊긴 곳에 걸렸는지.
 
     그러면 진짜 열원은 화면 밖이나 능선·물체 뒤에 있고 번진 열만 보이는 것일 수 있어, 위치를 믿을 수
-    없다. edges 는 같은 프레임의 depth_edges 결과다.
+    없다. edges 는 같은 프레임의 occluder_edges 결과다.
     """
     core = blob.core_mask
     if core is None or not core.any():

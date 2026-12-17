@@ -355,11 +355,17 @@ ros2 launch ember_navigation depth_avoid_nav.launch.py use_sim_time:=true
 ### 3-2. [터미널 2] 비전·가상 열화상·잔불 탐지·MJPEG 스트리밍 (`ember_vision`)
 
 ```bash
-ros2 launch ember_vision vision.launch.py use_sim_time:=true
+ros2 launch ember_vision vision.launch.py use_sim_time:=true \
+  ground_truth_file:=$HOME/Fire_Digger/isaac_sim/postfire_world_refined_smooth_v2_low/effects_litter/embers_gt.json
 ```
 
+> **정답 위치 파일(`ground_truth_file`)은 2차 통합에서 필수입니다.**
+> - 지중 잔불(`buried_ember_zone`)은 `soil_cover`·낙엽에 덮여 카메라에 hot 라벨이 보이지 않습니다. 파일 없이 실행하면 그 자리에 열이 생성되지 않아 **열화상으로는 `suspect`를 탐지할 수 없습니다.**
+> - 이 파일은 가상 열화상 센서(`thermal_sim_node`)의 열원 위치와 평가에만 쓰이며, 탐지 노드(`hotspot_detector_node`)에는 전달되지 않습니다.
+> - **PC A에서 실행 중인 씬과 같은 배치의 파일**을 써야 합니다. 이 폴더는 Git에서 제외되어 있으므로, 처음 설정하거나 PC A에서 잔불 배치를 다시 만들었다면 `embers_gt.json`을 PC B의 같은 경로로 직접 복사합니다. 다른 씬의 파일(예: `isaac_sim/embers_gt.json`)을 쓰면 잔불이 없는 자리에 열이 생깁니다.
+> - 확인: 비전 터미널의 `thermal_sim 시작: ... 정답 N개` 로그에서 `N`이 0이 아니어야 합니다.
+>
 > **선택 옵션:**
-> - 열 확산에 정답 위치 파일이 필요하면: `ground_truth_file:=~/Fire_Digger/isaac_sim/embers_gt.json` 추가
 > - 낮 시간대(바위 오탐 테스트)로 바꾸려면: `time_of_day:=day` 추가
 
 #### 역할 및 내부 로직 (런치 파일이 아래 5개 노드를 함께 기동)
