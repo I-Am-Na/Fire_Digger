@@ -6,7 +6,7 @@ detection 의 depth_edges, is_cut_off 가 대상이다. 기울어진 지면·벽
 import numpy as np
 import pytest
 
-from ember_vision.detection import ThresholdDetector, depth_edges, is_cut_off
+from ember_vision.detection import ThresholdDetector, depth_edges, is_cut_off, occluder_edges
 from ember_vision.fake_scene import make_intrinsics
 from ember_vision.geometry import depth_to_points, look_down_camera_rotation
 
@@ -30,7 +30,7 @@ def detect(depth, source, peak=265.0, length=0.3):
     r = np.linalg.norm(pts - np.array([*source, 0.0]), axis=-1)
     dt = np.nan_to_num(peak * np.exp(-r / length)).astype(np.float32)
     _, dt, blobs = ThresholdDetector().detect(20.0 + dt, depth > 0)
-    edges = depth_edges(depth)
+    edges = occluder_edges(depth)
     return [(b, is_cut_off(b, dt, edges)) for b in blobs]
 
 
@@ -46,7 +46,7 @@ def test_hotspot_half_outside_the_frame_is_cut_off(u, cut):
     vv, uu = np.mgrid[:K.height, :K.width]
     temps = 20.0 + 60.0 * np.exp(-((uu - u) ** 2 + (vv - 300) ** 2) / 200.0).astype(np.float32)
     _, dt, blobs = ThresholdDetector().detect(temps, depth > 0)
-    assert len(blobs) == 1 and is_cut_off(blobs[0], dt, depth_edges(depth)) is cut
+    assert len(blobs) == 1 and is_cut_off(blobs[0], dt, occluder_edges(depth)) is cut
 
 
 def test_heat_around_an_object_that_hides_the_source_is_cut_off():
@@ -84,3 +84,14 @@ def test_smoke_only_blob_without_position_is_not_judged():
     blob = found[0][0]
     blob.core_mask = np.zeros_like(blob.core_mask)
     assert is_cut_off(blob, np.zeros((K.height, K.width), np.float32), depth_edges(ground())) is False
+
+
+def test_source_under_leaf_litter_is_not_cut_off():
+    """낙엽 때문에 깊이가 몇 cm 씩 들쭉날쭉해도 열원을 가려진 것으로 보지 않는다."""
+    rng = np.random.default_rng(0)
+    leaves = np.kron(rng.uniform(-0.08, 0.08, (K.height // 4, K.width // 4)), np.ones((4, 4)))
+    depth = ground()
+    depth = np.where(depth > 0, depth + leaves, 0.0).astype(np.float32)
+    found = detect(depth, (1.8, 0.0))
+    assert found and any(not cut for _, cut in found)
+    assert depth_edges(depth).mean() > occluder_edges(depth).mean()

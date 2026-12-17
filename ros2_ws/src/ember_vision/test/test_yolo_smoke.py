@@ -3,9 +3,11 @@
 RGB 입력 전달, 연기 기둥 밑동의 3D 위치, 열화상 근거(source) 구분, 모델 경로·클래스 확인을 검증한다.
 가짜 모델은 정해진 박스를 돌려주고, 깊이·좌표 계산은 fake_scene 의 실제 장면으로 한다.
 """
+import cv2
 import numpy as np
 import pytest
 
+from ember_vision.detection import depth_edges
 from ember_vision import yolo_utils
 from ember_vision.detection import make_detector
 from ember_vision.fake_scene import make_intrinsics, render_scene
@@ -221,3 +223,15 @@ def test_packaged_best_pt_is_a_smoke_model():
         pytest.skip('best.pt 없음')
     det = make_detector('yolo', yolo_model=path, yolo_device='cpu')
     assert det.needs_rgb and list(det.model.names.values()) == ['smoke']
+
+
+def test_smoke_over_leaf_litter_keeps_its_position(monkeypatch, tmp_path):
+    """낙엽 때문에 깊이가 몇 cm 씩 들쭉날쭉해도 밑동을 가려진 것으로 보지 않는다."""
+    K, sc, box = scene_with_plume(1.5, 0.0)
+    rng = np.random.default_rng(0)
+    leaves = cv2.resize(rng.uniform(-0.08, 0.08, (120, 160)).astype(np.float32), (640, 480),
+                        interpolation=cv2.INTER_NEAREST)
+    sc['depth'] = np.where(sc['depth'] > 0, sc['depth'] + leaves, sc['depth']).astype(np.float32)
+    assert depth_edges(sc['depth']).any()
+    blob = smoke_only(monkeypatch, tmp_path, K, sc, box)
+    assert np.linalg.norm(locate(blob, K, sc)[:2] - [1.5, 0.0]) < 0.2
