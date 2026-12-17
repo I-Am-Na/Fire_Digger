@@ -23,7 +23,7 @@ depth_avoid_nav_node:
     stop_on_failure: true            # Nav2 기본 동작과 동일: 웨이포인트 하나 실패 시 액션 abort
     enable_pose_action: true
     pose_action_name: navigate_to_pose
-    fine_pos_tolerance: 0.25         # 정밀 접근 위치 허용 오차 (m, standoff 0.58 ± 0.25 = 0.33~0.83 m, 팔 리치 내)
+    fine_pos_tolerance: 0.25         # 정밀 접근 위치 허용 오차 (m, standoff 0.48 ± 0.25 = 0.23~0.73 m, 팔 리치 내)
     fine_yaw_tolerance: 0.1396       # 정밀 접근 방향 허용 오차 (rad, ~8°)
     fine_direct_dock_dist: 0.35      # 목표 0.35m 앞까지 COARSE 정면 전진 후 FINE 정렬 (긴 횡이동 방지)
     fine_timeout_sec: 15.0

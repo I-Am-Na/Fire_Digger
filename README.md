@@ -2,7 +2,7 @@
 
 ### 산불 지중 잔불 탐지·굴착 4족 보행 로봇 시스템
 
-**NVIDIA Isaac Sim + ROS 2 Jazzy + Nav2 + FastAPI + React (Vite)** 기반의 3-PC 유선 LAN 분산 자율 순찰 및 잔불 관제 시스템입니다.
+**NVIDIA Isaac Sim + ROS 2 Jazzy + FastAPI + React (Vite)** 기반의 3-PC 유선 LAN 분산 자율 순찰 및 잔불 관제 시스템입니다.
 오픈소스를 최대한 활용해 빠르게 검증하는 **1차 MVP(평지 자율주행·지상 고열 탐지)**와, 실제 산불 현장 시나리오를 구현하는 **2차 고도화(험지 RL·지중 잔불 굴착·동적 알고리즘 전환)**의 2단계로 개발합니다.
 
 ---
@@ -13,7 +13,7 @@
 | :------------------- | :--------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | **지형 및 씬** | 평지 + 나무 장애물 + **지상 노출 고열 라벨**                                             | **산악 험지** + **열원 근처 에셋 온도 라벨 변화** 기반 지중 잔불 (2단계 라벨) + 고정 장애물(돌·뿌리)                                                          |
 | **보행 제어**  | 공식 오픈소스 RL 보행 정책 (Unitree Go2 / Spot)                                                | **Isaac Lab PPO 험지 RL 파인튜닝 (`isaac_sim/rl/checkpoints/curriculum_phase5_best.pt`)** *(갈퀴 선부착 + 3차 소화 탱크 대비 `base` 질량/CoM DR 포함, 2차 통합 필수)* |
-| **주행·회피** | Ground-Truth `/odom`·`/tf` + **사방 Depth 국소 회피** (`depth_avoid_nav_node`, `/follow_waypoints`) | Nav2 순찰 + 의심 지점 정밀 접근(`NavigateToPose`, 열원 정면 0.70~0.85 m)                                                                                     |
+| **주행·회피** | Ground-Truth `/odom`·`/tf` + **사방 Depth 국소 회피** (`depth_avoid_nav_node`, `/follow_waypoints`) | 동일 Depth 회피 노드 + 의심 지점 정밀 접근(`/navigate_to_pose`, 열원 정면 0.48 m, Nav2 미사용)                                                                                   |
 | **잔불 탐지**  | OpenCV 컨투어 기반 노출 고열 탐지 + 3D 좌표 산출                                               | 1차(주변 에셋 온도 변화) → 2차(굴착 후 노출 재검증), **프론트엔드 탐지 알고리즘 동적 전환(OpenCV/YOLO)**                                                      |
 | **굴착 동작**  | 생략 *(탐지 및 관제 연동 집중)*                                                              | **Spot Arm 끝단 볼트 체결형 갈퀴(Bolt-on Rake)** `/excavate_ember` 갈퀴 접지·고정 + **본체 저속 후진 2단계 긁기**(표층 낙엽 `0.05 m` / 부엽토 `0.15 m`) + 장애물 안전 중단 *(보행 베이스 ↔ 로봇암 역할·순서 조율)* |
 | **웹 관제 UI** | 2D 맵 클릭 경로 지정, 로봇 위치·열원 마커, 듀얼 MJPEG 영상, 로그                              | **TSP 최단 경로 / ㄹ자 커버리지 경로 추천**, 알고리즘 전환 UI, **굴착 전/후 스냅샷 비교**                                                                     |
@@ -73,7 +73,7 @@
 ## 5. 기술 스택
 
 - **Simulation:** NVIDIA Isaac Sim, OmniGraph ROS 2 Bridge *(Phase 2: Isaac Lab `rsl_rl` PPO)*
-- **Robotics:** ROS 2 Jazzy, Fast DDS, Nav2, `depthimage_to_laserscan`, `web_video_server`
+- **Robotics:** ROS 2 Jazzy, Fast DDS, `nav2_msgs` 액션 타입(Nav2 본체 미사용), `depthimage_to_laserscan`, `web_video_server`
 - **Vision & AI:** Python, OpenCV *(Phase 2: Ultralytics YOLO v8n/11n)*
 - **Web & Data:** FastAPI, SQLite, React (Vite + TypeScript), Tailwind CSS
 

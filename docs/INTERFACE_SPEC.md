@@ -125,10 +125,10 @@ map  ──(static identity: 0 0 0 0 0 0)──▶  odom  ──(Isaac Sim GT)�
 패키지 위치: `ros2_ws/src/ember_interfaces/action/ExcavateEmber.action`
 
 - **배치 구조 (PC B 서버 + PC A 팔 브리지):** `/excavate_ember` Action 서버는 **PC B의 `excavate_ember_server`(`ember_mission/excavate_ember_server_node.py`)** 가 제공합니다. 서버가 굴착 FSM(20Hz)을 구동하며 본체 후진 견인은 `/cmd_vel`로, 팔·갈퀴 동작은 `/excavate/arm_command`로 PC A의 Isaac Sim 팔 브리지(`isaac_sim/spot_arm_excavate_bridge.py`)에 지시하고, `/excavate/arm_status`·`/odom`·`/spot/back/depth`로 안전 조건을 감시합니다. (1.4절 참조)
-- **리치 판정:** 서버는 `base_link` 기준 목표점의 전방 거리 `0.52 ~ 0.77 m`, 횡방향 `|y| ≤ 0.35 m`를 벗어나면 `OUT_OF_REACH`로 거절합니다. (`APPROACH` 정지 인정 범위와 일치: 접근 거리 `0.65 m` ± 정밀 정렬 위치 오차 `0.12 m`, 방향 오차 `±8°` 포함 시 전방 최소 `(0.65-0.12)·cos8° ≈ 0.525 m`. `excavate_ember.yaml`의 `reach_min_m`·`reach_max_m`·`lateral_max_m`)
+- **리치 판정:** 서버는 `base_link` 기준 목표점의 전방 거리 `0.22 ~ 0.90 m`, 횡방향 `|y| ≤ 0.35 m`를 벗어나면 `OUT_OF_REACH`로 거절합니다. (`APPROACH` 정지 인정 범위를 포함: 접근 거리 `0.48 m` ± 정밀 정렬 위치 오차 `0.25 m` → 약 `0.23 ~ 0.73 m`이며, 내리막 경사 대응을 위해 하한을 `0.22 m`, 상한을 `0.90 m`로 넓게 설정. `excavate_ember.yaml`의 `reach_min_m`·`reach_max_m`·`lateral_max_m`)
 
 - **기구 및 동작 규약 (Spot Arm 볼트 체결형 갈퀴 · 본체 후진 견인 굴착):**
-  - `APPROACH` 완료 시 로봇은 의심 열원 정면 **`0.65 m`(± `0.12 m`, 즉 `0.53 ~ 0.77 m`)** 거리(Spot Arm 갈퀴 유효 리치, 갈퀴 접지점은 목표 너머 `+0.14 m`)에 정지하며, 주행 중 팔은 `Stow` 잠금 상태를 유지합니다.
+  - `APPROACH` 완료 시 로봇은 의심 열원 정면 **`0.48 m`(± `0.25 m`, 즉 `0.23 ~ 0.73 m`)** 거리(Spot Arm 갈퀴 유효 리치, 갈퀴 접지점은 목표 너머 `+0.14 m`)에 정지하며, 주행 중 팔은 `Stow` 잠금 상태를 유지합니다.
   - **굴착 시 보행 베이스 ↔ 로봇암 조율 규약:** 팔 단독 토크 한계(~50 N)를 보완하기 위해, `POSITIONING` 단계에서 정지 상태로 팔을 내려 갈퀴를 지면에 접지·고정하고, `DIGGING` 단계에서 팔을 버팀 자세로 유지한 채 **로봇 본체가 저속 후진(`/cmd_vel`, `linear.x < 0`)하며 갈퀴를 끌어 굴착**합니다. `RETRACTING` 단계에서는 본체 정지 후 팔을 들어 올려 `Stow` 자세로 복귀합니다.
   - **`dig_depth_m` 2단계 긁기 규약:** `0.05` = 1차 표층 낙엽·재 얕은 쓸기, `0.15` = 2차 미탐지 시 부엽토(5~10 cm) 깊은 긁기.
   - **장애물 예외 처리 규약:** 고정 장애물(돌·굵은 뿌리) 걸림으로 팔 관절 추종 오차가 임계치를 초과하거나 후진 중 본체 정체가 감지되면 전복 전에 즉시 후진을 중단하고 팔을 복귀시킨 뒤 `success: false`, `message: "OBSTRUCTION: <상세 사유>"`로 반환합니다.
@@ -207,7 +207,7 @@ float32 progress                    # 0.0 ~ 1.0
 | 2차 | 탐지 알고리즘 런타임 전환 요청 | `bridge` → `detector` | Topic | `/vision/set_algorithm` | `std_msgs/msg/String` (JSON) | `RELIABLE` |
 | 2차 | 탐지 알고리즘 전환 완료 피드백 | `detector` → `bridge` | Topic | `/vision/algorithm_status` | `std_msgs/msg/String` (JSON) | `RELIABLE` + `TRANSIENT_LOCAL` |
 
-*(참고: 1·2차 모두 Nav2 대신 사방 Depth 기반 국소 회피 노드(`depth_avoid_nav_node`)가 `/follow_waypoints`·`/navigate_to_pose` 액션 서버와 `/cmd_vel`을 직접 제공합니다. `/navigate_to_pose`는 Coarse 회피 주행 후 Fine 3자유도 정밀 정렬(위치 `±0.12 m`, 방향 `±8°`)로 동작하며, 접근 포즈(의심 지점 정면 `approach_standoff_m`, 기본 `0.65 m`)는 `mission_manager`가 계산해 Goal로 전달합니다. 추후 Nav2로 교체하더라도 Global Costmap `rolling_window: true` 또는 `map_server` `/map`을 추가하며 상위 액션 계약은 동일하게 유지합니다.)*
+*(참고: 1·2차 모두 Nav2 대신 사방 Depth 기반 국소 회피 노드(`depth_avoid_nav_node`)가 `/follow_waypoints`·`/navigate_to_pose` 액션 서버와 `/cmd_vel`을 직접 제공합니다. `/navigate_to_pose`는 Coarse 회피 주행 후 Fine 3자유도 정밀 정렬(위치 `±0.25 m`, 방향 `±8°`; yaml `fine_pos_tolerance`)로 동작하며, 접근 포즈(의심 지점 정면 `approach_standoff_m`, 기본 `0.48 m`)는 `mission_manager`가 계산해 Goal로 전달합니다. 추후 Nav2로 교체하더라도 Global Costmap `rolling_window: true` 또는 `map_server` `/map`을 추가하며 상위 액션 계약은 동일하게 유지합니다.)*
 
 ### 2.2 가상 열화상 및 온도 산출 규약 (`thermal_sim_node` → `hotspot_detector_node`)
 
@@ -306,7 +306,7 @@ float32 progress                    # 0.0 ~ 1.0
 
 - **흐름 규약 (역할 분리):**
   - **지상 노출 잔불(`stage: "confirmed"`):** 순찰 중 탐지 시점 스냅샷으로 `detector`가 즉시 `/ember/detected`를 발행하며 이 서비스를 호출하지 않습니다.
-  - **지중 잔불(`stage: "suspect"`) 반복 굴착:** `mission_manager`가 `[굴착 포즈(0.8 m)에서 EXCAVATE → 같은 굴착 라인의 관측 포즈(목표 정면 1.5 m)로 후퇴 → mode="AFTER_EXCAVATE" 호출]`을 노출 확인 또는 최대 횟수(`max_excavation_attempts`, 기본 3)까지 반복합니다. 1회차는 `dig_depth_m=0.05`, 이후 `0.15`.
+  - **지중 잔불(`stage: "suspect"`) 반복 굴착:** `mission_manager`가 `[굴착 포즈(목표 정면 `approach_standoff_m` 0.48 m)에서 EXCAVATE → 같은 굴착 라인의 관측 포즈(목표 정면 1.5 m)로 후퇴 → mode="AFTER_EXCAVATE" 호출]`을 노출 확인 또는 최대 횟수(`max_excavation_attempts`, 기본 3)까지 반복합니다. 1회차는 `dig_depth_m=0.05`, 이후 `0.15`.
   1. *(선택)* `mode="BEFORE_EXCAVATE"`: 굴착 전 스냅샷을 `before_*_path`로 저장. **2차 통합에서는 호출하지 않습니다** — 굴착 포즈(0.8 m)에서는 목표가 수평 전방 카메라 시야(수직 ±33°) 아래로 벗어나기 때문입니다. 이 경우 `before_*_path`는 `null`입니다.
   2. `mode="AFTER_EXCAVATE"`: `detector`가 노출 고열 재검증 + 굴착 후 스냅샷 저장 → **`verified == true`이면 `detector`가 굴착 후 `rgb_path`/`thermal_path`(및 BEFORE 기록이 있으면 `before_*_path`)를 묶어 `/ember/detected` (`stage: "confirmed"`) 토픽으로 발행**합니다.
   3. 이를 통해 `api_bridge_node`는 1차/2차 구분 없이 `/ember/detected` 구독만으로 Backend 업로드를 일원화합니다.
@@ -485,6 +485,7 @@ string message                      # 상세 로그 또는 실패 사유
 | 2차 | 다중 지점 TSP 최단 순회 경로 계산 | Front → Back | REST | `POST /api/path/optimize-tsp` |
 | 2차 | 드래그 구역 ㄹ자(Boustrophedon) 경로 생성 | Front → Back | REST | `POST /api/path/generate-coverage` |
 | 2차 | 탐지 알고리즘 전환 요청 (`opencv`/`yolo`) | Front → Back | REST | `POST /api/vision/algorithm` |
+| 2차 확장 | 전체 미션·열원 DB 초기화 | Front → Back | REST | `DELETE /api/missions` |
 | 2차 | 의심 지점 임시 마커·알고리즘 전환 완료 푸시 | Back → Front | WS | `ws://<WEB_IP>:8000/ws/client` (`suspect_detected`, `algorithm_changed`) |
 
 ### 5.2 REST API 상세 스키마
@@ -654,6 +655,7 @@ string message                      # 상세 로그 또는 실패 사유
 | 2차 | `algorithm_changed` | `{ "algorithm": VisionAlgorithm, "ready": bool, "message": string }` |
 | 2차 확장 | `map_updated` | `MapMeta` (`image_url`, `width_px`, `height_px`, `resolution`, `origin_x`, `origin_y`) |
 | 2차 확장 | `visited_cleared` | `{ "cleared": true }` |
+| 2차 확장 | `db_reset` | `DELETE /api/missions` 응답 요약 객체 (미션·열원 DB 초기화 완료 알림) |
 
 - *(2차 UI 규약)* 프론트엔드는 `ember_confirmed` 수신 또는 `mission_state`가 `"PATROL"` / `"IDLE"`로 복귀 시 현재 표시 중인 임시 의심 마커(`suspect_detected`)를 해제합니다.
 
@@ -844,3 +846,4 @@ export type ClientWsMessage =
 | v1.2 | 2026-12-16 | 지중 잔불 굴착 흐름을 '굴착 → 관측 포즈(1.5 m) 후퇴 → 굴착 후 촬영' 반복(최대 3회)으로 변경, 2차 통합에서 `BEFORE_EXCAVATE` 미호출(`before_*_path` = `null`) 명시 (2.4절) | 하위 호환 (srv 정의·mode 값 불변) |
 | v1.3 | 2026-12-16 | 재발화 방지용 의심 구역(`suspect`) DB 영구 보관 확장: `embers.stage` (`'confirmed'\|'suspect'`, 기본 `'confirmed'`) 컬럼 추가, `POST /api/embers`의 optional `stage` 및 `suspect` 스냅샷 선택 허용·동일 지점 `confirmed` 승격(Upsert), `/ws/client` `ember_recorded` 이벤트 추가 | 하위 호환 (기존 필드·기본값 `'confirmed'` 유지) |
 | v1.4 | 2026-12-16 | 굴착 접근-리치 데드존 해소: `approach_standoff_m` `0.70→0.65 m`, 굴착 서버 리치 `0.65~0.95→0.52~0.77 m`(정밀 정렬 인정 범위 ±0.12 m·±8°와 일치, 1.3절), 2.1절 정밀 정렬 허용 오차 표기 갱신(±0.12 m, ±8°) / 굴착 서버·미션 매니저 타임아웃을 sim time 기준으로 전환, `/clock` 이 실제 3 s(`clock_stall_sec`) 멈추면 굴착은 `TIMEOUT`(message `SIM_CLOCK_STALLED: ...`)으로 중단 | 하위 호환 (토픽·필드·Enum 불변, 파라미터 값·신규 파라미터만 변경) |
+| v1.5 | 2026-12-17 | 구현 동기화(문서를 실제 yaml에 맞춤): ① `approach_standoff_m` `0.65→0.48 m`(내리막에서도 갈퀴 접지 확보), 정밀 정렬 위치 허용 `±0.12→±0.25 m`(`fine_pos_tolerance`, 방향 `±8°` 유지), 굴착 서버 리치 `0.52~0.77→0.22~0.90 m` ② 문서에 누락돼 있던 구현 명시: `DELETE /api/missions`(미션·열원 DB 초기화), `/ws/client` `db_reset` 이벤트, PC B 디버그·내부 토픽(`/avoid/heading`, `/avoid/polar_inflated`, `/hotspot/*`, `/inspection/*`, `/eval/summary`, `/dataset/preview`)은 계약 외 내부용, 굴착 재시도 파라미터(`view_standoff_m`, `max_excavation_attempts`) ③ 1·2차 모두 Nav2 미사용(README·PRD 표기 정정) | 하위 호환 (토픽·필드·Enum 불변, 파라미터 값·확장 항목 문서화) |

@@ -19,7 +19,7 @@ VALID_END_REASONS = (None, "COMPLETED", "STOPPED", "FAILED")
 
 @dataclass
 class MissionConfig:
-    approach_standoff_m: float = 0.65        # INTERFACE_SPEC 1.3절: 0.65 ± 0.12 m 정지 = 굴착 서버 리치 0.52~0.77 m
+    approach_standoff_m: float = 0.65        # INTERFACE_SPEC 1.3절: yaml 기본 0.48 ± 0.25 m 정지 = 굴착 서버 리치 0.22~0.90 m 이내
     view_standoff_m: float = 1.50            # 굴착 후 촬영 관측 거리: 전방 카메라(수평, 수직 FOV ±33°)에 목표가 들어오는 거리
     shallow_dig_depth_m: float = 0.05        # 1회차: 표층 낙엽·재 얕은 쓸기
     deep_dig_depth_m: float = 0.15           # 2회차 이후: 힘 더 실어 부엽토 깊은 파기
@@ -43,7 +43,7 @@ def compute_approach_pose(
     suspect_xyz: tuple[float, float, float],
     standoff_m: float = 0.80,
 ) -> tuple[float, float, float]:
-    """로봇 위치에서 의심 열원 정면 standoff_m 거리(기본 0.65 m)의 접근 포즈 (x, y, yaw) 계산."""
+    """로봇 위치에서 의심 열원 정면 standoff_m 거리(yaml 기본 0.48 m)의 접근 포즈 (x, y, yaw) 계산."""
     dx = suspect_xyz[0] - robot_xy[0]
     dy = suspect_xyz[1] - robot_xy[1]
     dist = math.hypot(dx, dy)
