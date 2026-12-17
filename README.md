@@ -125,3 +125,34 @@
 | **월 (11일차)** | 발표 | 최종 발표 및 라이브 시연 |
 
 ![개발 일정 타임라인](docs/images/개발_일정_타임라인.png)
+
+---
+
+## 9. 2차 통합 실행 명령어
+
+### PC A:
+
+
+### PC B:
+
+```bash
+cd ~/Fire_Digger/ros2_ws
+source /opt/ros/jazzy/setup.bash
+source install/setup.bash
+ros2 launch pc_b_bringup.launch.py web_ip:=<WEB_IP>
+```
+
+### 웹 PC:
+
+```bash
+# 터미널 1: Backend
+cd ~/Fire_Digger/web/backend
+source .venv/bin/activate
+uvicorn main:app --host 0.0.0.0 --port 8000
+```
+
+```bash
+# 터미널 2: Frontend
+cd ~/Fire_Digger/web/frontend
+npm run dev
+```
