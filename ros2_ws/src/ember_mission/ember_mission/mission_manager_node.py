@@ -1,9 +1,10 @@
 """2차 미션 매니저 ROS 2 노드 (/mission/command → 순찰 → 지중 잔불 반복 굴착·촬영 → /mission/state).
 역할: /mission/command를 받아 /follow_waypoints 순찰을 수행하고, /ember/detected(stage='suspect', 지중 잔불) 수신 시
       [접근(0.65 m) → 굴착 → 관측 포즈(1.5 m)로 후퇴 → 굴착 후 촬영·재검증]을 노출 확인 또는 최대 횟수까지 반복한다.
+      노출이 확인되면 그 자리에서 분사 → 재촬영으로 진압을 확인하고, 2회 실패하면 사람 확인 필요로 보고한다.
       지상 노출 잔불(stage='confirmed')은 탐지 시점 스냅샷으로 비전이 바로 보고하므로 여기서 처리하지 않는다.
 연동: /mission/command, /mission/state, /ember/detected, /odom, /follow_waypoints,
-      /navigate_to_pose, /excavate_ember, /vision/capture_verify.
+      /navigate_to_pose, /excavate_ember, /vision/capture_verify, /spray/command, /spray/status, /ember/suppression.
 대기 타임아웃은 sim time 기준이며, /clock 이 실제 시간 clock_stall_sec 동안 멈추면 타임아웃으로 처리한다.
 STOP·타임아웃 시 굴착 취소 결과(팔 Stow 완료)를 받은 뒤에 IDLE 을 발행하고, 미션 활성 여부는 _mission_active 로 원자적으로 관리한다.
 """
@@ -35,6 +36,9 @@ from .sim_clock import ClockStallMonitor
 from .mission_core import (
     MissionConfig,
     build_mission_state_payload,
+    build_suppression_payload,
+    pick_relocated_target,
+    parse_spray_status,
     classify_verify_error,
     compute_approach_pose,
     compute_view_pose,
@@ -73,6 +77,15 @@ class MissionManagerNode(Node):
             excavate_cancel_wait_sec=float(dp("excavate_cancel_wait_sec", 10.0).value),
             clock_stall_sec=float(dp("clock_stall_sec", 3.0).value),
             use_navigate_to_pose=bool(dp("use_navigate_to_pose", True).value),
+            enable_suppression=bool(dp("enable_suppression", True).value),
+            max_spray_attempts=max(1, int(dp("max_spray_attempts", 2).value)),
+            spray_duration_sec=float(dp("spray_duration_sec", 6.0).value),
+            spray_accept_timeout_sec=float(dp("spray_accept_timeout_sec", 5.0).value),
+            spray_timeout_sec=float(dp("spray_timeout_sec", 40.0).value),
+            relocate_window_sec=float(dp("relocate_window_sec", 2.0).value),
+            relocate_radius_m=float(dp("relocate_radius_m", 0.5).value),
+            relocate_min_temp_c=float(dp("relocate_min_temp_c", 100.0).value),
+            relocate_min_frames=max(1, int(dp("relocate_min_frames", 3).value)),
         )
 
         self._mission_id: Optional[str] = None
@@ -88,6 +101,8 @@ class MissionManagerNode(Node):
         self._approach_send_future = None
         self._approach_goal_handle = None
         self._robot_xy: tuple[float, float] = (0.0, 0.0)
+        self._spray_request_id = ""
+        self._spray_status: Optional[dict[str, Any]] = None
 
         reliable_qos = QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE)
         state_qos = QoSProfile(
@@ -100,6 +115,14 @@ class MissionManagerNode(Node):
         self.create_subscription(String, "/mission/command", self._on_command, reliable_qos, callback_group=self._cb_group)
         self.create_subscription(String, "/ember/detected", self._on_detected, reliable_qos, callback_group=self._cb_group)
         self.create_subscription(Odometry, "/odom", self._on_odom, qos_profile_sensor_data, callback_group=self._cb_group)
+
+        self._spray_pub = self.create_publisher(String, "/spray/command", reliable_qos)
+        self._suppression_pub = self.create_publisher(String, "/ember/suppression", reliable_qos)
+        self.create_subscription(String, "/spray/status", self._on_spray_status, reliable_qos, callback_group=self._cb_group)
+        self._reloc_frames: Optional[list] = None      # 재분사 전 위치를 다시 잴 때만 모은다
+        self._reloc_since = 0.0
+        self.create_subscription(String, "/hotspot/detections", self._on_hotspot_detections, 10,
+                                 callback_group=self._cb_group)
 
         self._follow_client = ActionClient(self, FollowWaypoints, "/follow_waypoints", callback_group=self._cb_group)
         self._nav_pose_client = ActionClient(self, NavigateToPose, "/navigate_to_pose", callback_group=self._cb_group)
@@ -186,6 +209,146 @@ class MissionManagerNode(Node):
         )
         if gh is not None:
             gh.cancel_goal_async()
+
+    def _on_spray_status(self, msg: String) -> None:
+        status = parse_spray_status(msg.data, self._spray_request_id)
+        if status is not None:
+            self._spray_status = status
+
+    def _wait_spray(self, accept_timeout_sec: float, timeout_sec: float, interruptible: bool) -> Optional[dict[str, Any]]:
+        """분사가 DONE/FAILED 가 될 때까지 sim time 으로 대기. 응답 없음·시간 초과·STOP 이면 None."""
+        start = self._sim_now()
+        stall = ClockStallMonitor(self.cfg.clock_stall_sec)
+        stall.reset(start)
+        while rclpy.ok() and not (interruptible and self._stop_requested):
+            status = self._spray_status
+            if status is not None and status["state"] in ("DONE", "FAILED"):
+                return status
+            now = self._sim_now()
+            if now - start >= (timeout_sec if status is not None else accept_timeout_sec) or stall.update(now):
+                return None
+            time.sleep(0.02)
+        return None
+
+    def _call_spray(self, suspect_pt: Point) -> tuple[Optional[dict[str, Any]], bool]:
+        """분사 1회. (최종 상태 | None, 팔이 접혔는지 확인하지 못한 치명적 실패)."""
+        self._spray_status = None
+        self._spray_request_id = f"{self._mission_id}-{int(time.time() * 1000)}"
+        command = {
+            "cmd": "START",
+            "request_id": self._spray_request_id,
+            "target_map_xyz": [suspect_pt.x, suspect_pt.y, suspect_pt.z],
+            "duration_s": self.cfg.spray_duration_sec,
+        }
+        self._spray_pub.publish(String(data=json.dumps(command)))
+        status = self._wait_spray(self.cfg.spray_accept_timeout_sec, self.cfg.spray_timeout_sec, True)
+        if status is not None:
+            return status, False
+        accepted = self._spray_status is not None
+        self._spray_pub.publish(String(data=json.dumps({"cmd": "STOP", "request_id": self._spray_request_id})))
+        if not accepted:
+            return None, False
+        status = self._wait_spray(3.0, self.cfg.excavate_cancel_wait_sec, False)
+        return None, status is None
+
+    def _on_hotspot_detections(self, msg: String) -> None:
+        frames = self._reloc_frames
+        if frames is None:
+            return
+        try:
+            data = json.loads(msg.data)
+            if float(data["stamp"]) >= self._reloc_since:
+                frames.append(list(data["detections"]))
+        except (ValueError, KeyError, TypeError):
+            pass
+
+    def _relocate_target(self, old: Point) -> Optional[Point]:
+        """카메라에 지금 보이는 열원 위치를 다시 잰다. 못 찾으면 None."""
+        self._reloc_since = self._sim_now()
+        frames: list = []
+        self._reloc_frames = frames
+        self._sleep_interruptible(self.cfg.relocate_window_sec)
+        self._reloc_frames = None
+        found = pick_relocated_target(
+            frames, (old.x, old.y, old.z), self.cfg.relocate_radius_m,
+            self.cfg.relocate_min_temp_c, self.cfg.relocate_min_frames)
+        if found is None:
+            return None
+        return Point(x=found[0], y=found[1], z=found[2])
+
+    def _run_suppression(
+        self,
+        suspect: dict[str, Any],
+        suspect_pt: Point,
+        view_pose: tuple[float, float, float],
+        total_wps: int,
+    ) -> bool:
+        """노출 확인 지점에 분사 → 재촬영 확인. 실패하면 한 번 더, 그래도 안 되면 MANUAL_REQUIRED.
+
+        Returns: False 면 팔 미복귀로 미션을 중단해야 한다.
+        """
+        max_attempts = self.cfg.max_spray_attempts
+        suppressed, after, reason = False, None, ""
+        target, missed, attempts = suspect_pt, False, 0
+        for attempt in range(1, max_attempts + 1):
+            if attempt > 1:
+                self._publish_state(self._mission_id, "APPROACH", None, self._wp_index, total_wps)
+                if self._run_approach(suspect, target_pose=view_pose) is None:
+                    self.get_logger().warn("[mission_manager] Re-align before spray failed; spraying from here")
+            if self._stop_requested:
+                return True
+            if attempt > 1:
+                # 안 꺼졌으면 같은 곳에 다시 쏘지 않고 열원 위치를 새로 잰다
+                found = self._relocate_target(target)
+                if self._stop_requested:
+                    return True
+                if found is not None:
+                    self.get_logger().info(
+                        f"[mission_manager] Re-measured ember ({target.x:.3f}, {target.y:.3f}) → "
+                        f"({found.x:.3f}, {found.y:.3f})")
+                    target = found
+                elif missed:
+                    reason = f"{reason} / RELOCATE_FAILED: 열원 위치를 다시 찾지 못했습니다"
+                    break
+            attempts = attempt
+            self._publish_state(self._mission_id, "SPRAY", None, self._wp_index, total_wps)
+            status, arm_lost = self._call_spray(target)
+            if self._stop_requested:
+                return True
+            if arm_lost:
+                self.get_logger().error("[mission_manager] Spray arm did not return → aborting mission as FAILED")
+                return False
+            if status is None or status["state"] != "DONE":
+                reason = str(status.get("message", "")) if status else "NO_RESPONSE: /spray/status 응답 없음"
+                missed = reason.startswith("MISSED")
+                self.get_logger().warn(f"[mission_manager] Spray #{attempt}/{max_attempts} failed: {reason}")
+                continue
+            self._publish_state(self._mission_id, "VERIFY", None, self._wp_index, total_wps)
+            if not self._sleep_interruptible(1.0):     # 분사 뒤의 새 열화상 프레임을 기다린다
+                return True
+            after = self._capture_verify_with_retry(suspect, target, view_pose, attempt, "AFTER_SUPPRESS")
+            if self._stop_requested:
+                return True
+            suppressed = after is not None and after.success and bool(after.verified)
+            reason = getattr(after, "message", "VERIFY_TIMEOUT")
+            self.get_logger().info(f"[mission_manager] Spray #{attempt}/{max_attempts} verify: {reason}")
+            if suppressed:
+                break
+            missed = True      # 분사는 끝났는데 아직 뜨겁다
+
+        measured = after is not None and after.success
+        payload = build_suppression_payload(
+            self._mission_id, suppressed, (suspect_pt.x, suspect_pt.y, suspect_pt.z), attempts,
+            max_temp_c=after.max_temp_c if measured else None,
+            rgb_path=after.rgb_path if measured else "",
+            thermal_path=after.thermal_path if measured else "",
+            message=reason,
+        )
+        self._suppression_pub.publish(String(data=json.dumps(payload)))
+        if not suppressed:
+            self.get_logger().error(
+                f"[mission_manager] Suppression failed at ({suspect_pt.x:.2f}, {suspect_pt.y:.2f}) → MANUAL_REQUIRED")
+        return True
 
     def _sim_now(self) -> float:
         """노드 시계(use_sim_time=true 이면 /clock) 현재 시각 [s]."""
@@ -421,11 +584,12 @@ class MissionManagerNode(Node):
         suspect_pt: Point,
         view_pose: tuple[float, float, float],
         attempt: int,
+        mode: str = "AFTER_EXCAVATE",
     ) -> Optional[CaptureVerify.Response]:
         """/vision/capture_verify 호출 + 에러 코드(VERIFY_ERROR_CODES)별 재시도."""
         realigned = False
         max_retries = self.cfg.verify_max_retries
-        after = self._call_capture_verify("AFTER_EXCAVATE", suspect_pt)
+        after = self._call_capture_verify(mode, suspect_pt)
         for retry in range(1, max_retries + 1):
             if after is None or after.success or self._stop_requested:
                 return after
@@ -447,7 +611,7 @@ class MissionManagerNode(Node):
                     return after
             else:
                 return after
-            after = self._call_capture_verify("AFTER_EXCAVATE", suspect_pt)
+            after = self._call_capture_verify(mode, suspect_pt)
         return after
 
     def _run_excavate_and_verify(self, suspect: dict[str, Any], total_wps: int) -> bool:
@@ -520,6 +684,8 @@ class MissionManagerNode(Node):
                 f"[mission_manager] Excavation #{attempt} (depth={depth:.2f}m, {after.max_temp_c:.1f}C) "
                 f"→ {decision}: {reason_msg}"
             )
+            if decision == "CONFIRMED" and self.cfg.enable_suppression:
+                return self._run_suppression(suspect, suspect_pt, view_pose, total_wps)
             if decision != "RETRY":
                 return True
         return True

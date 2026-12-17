@@ -285,3 +285,11 @@ def test_upload_suspect_ember_and_promote_against_real_fastapi_backend(tmp_path:
     assert isinstance(result, dict)
     assert result['stage'] == 'suspect'
     assert result['mission_id'] == 'm_bridge_sus'
+
+
+def test_suppression_upload_spec():
+    from ember_bridge.bridge_core import build_suppression_upload_spec
+    raw = '{"mission_id": "m", "status": "SUPPRESSED", "x": 1, "y": 2, "z": 0, "attempts": 1}'
+    assert build_suppression_upload_spec(raw)['kind'] == 'suppression'
+    assert build_suppression_upload_spec(raw.replace('SUPPRESSED', 'OTHER')) is None
+    assert build_suppression_upload_spec('{}') is None

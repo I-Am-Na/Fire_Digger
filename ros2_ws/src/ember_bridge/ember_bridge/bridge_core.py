@@ -19,7 +19,7 @@ from typing import Any
 
 logger = logging.getLogger('ember_bridge.core')
 
-VALID_FSM_STATES = {'IDLE', 'PATROL', 'APPROACH', 'EXCAVATE', 'VERIFY'}
+VALID_FSM_STATES = {'IDLE', 'PATROL', 'APPROACH', 'EXCAVATE', 'VERIFY', 'SPRAY'}
 VALID_END_REASONS = {'COMPLETED', 'STOPPED', 'FAILED'}
 VALID_ALGORITHMS = {'opencv', 'yolo'}
 
@@ -307,6 +307,76 @@ def build_suspect_upload_spec(raw_json: str) -> dict[str, Any] | None:
         'before_rgb_path': None,
         'before_thermal_path': None,
     }
+
+
+def build_suppression_upload_spec(raw_json: str) -> dict[str, Any] | None:
+    """/ember/suppression JSON을 검증해 POST /api/embers/suppression 업로드 스펙으로 만든다."""
+    try:
+        data = json.loads(raw_json)
+        x, y, z = float(data['x']), float(data['y']), float(data['z'])
+        attempts = int(data['attempts'])
+        mission_id, status = data['mission_id'], data['status']
+        max_temp = data.get('max_temp_c')
+        max_temp = None if max_temp is None else float(max_temp)
+    except (json.JSONDecodeError, KeyError, TypeError, ValueError):
+        return None
+    if not isinstance(mission_id, str) or not mission_id or status not in ('SUPPRESSED', 'MANUAL_REQUIRED'):
+        return None
+    if not all(math.isfinite(v) for v in (x, y, z)):
+        return None
+    return {
+        'kind': 'suppression', 'mission_id': mission_id, 'status': status,
+        'x': x, 'y': y, 'z': z, 'attempts': attempts, 'max_temp_c': max_temp,
+        'rgb_path': data.get('rgb_path') or None, 'thermal_path': data.get('thermal_path') or None,
+        'updated_at': data.get('updated_at') or utc_now_iso(),
+    }
+
+
+async def upload_suppression(
+    http_base_url: str,
+    spec: dict[str, Any],
+    *,
+    timeout_sec: float = 10.0,
+    retries: int = 3,
+    client: Any = None,
+) -> tuple[bool, dict[str, Any] | str]:
+    """진압 결과와 스냅샷을 업로드한다. 같은 열원을 갱신하는 요청이라 실패하면 다시 보내도 안전하다."""
+    import httpx
+
+    form = {k: str(spec[k]) for k in ('mission_id', 'status', 'x', 'y', 'z', 'attempts', 'updated_at')}
+    if spec.get('max_temp_c') is not None:
+        form['max_temp_c'] = str(spec['max_temp_c'])
+    files = {}
+    try:
+        for field, key in (('rgb_file', 'rgb_path'), ('thermal_file', 'thermal_path')):
+            path = Path(spec[key]) if spec.get(key) else None
+            if path is not None and path.is_file():
+                files[field] = (path.name, path.read_bytes(), 'image/jpeg')
+    except OSError as exc:
+        return False, f'Failed to read snapshot file: {exc}'
+
+    url = f"{http_base_url.rstrip('/')}/api/embers/suppression"
+    http_client = client or httpx.AsyncClient(timeout=timeout_sec)
+    last_err = ''
+    attempts = max(1, int(retries))
+    try:
+        for attempt in range(1, attempts + 1):
+            try:
+                resp = await http_client.post(url, data=form, files=files or None)
+                if resp.status_code == 200:
+                    return True, resp.json()
+                last_err = f'HTTP {resp.status_code}: {resp.text}'
+                # 404 는 확정 열원 업로드가 아직 처리되지 않은 경우일 수 있다
+                if resp.status_code not in (404, 502, 503, 504):
+                    break
+            except Exception as exc:  # noqa: BLE001
+                last_err = str(exc)
+            if attempt < attempts:
+                await asyncio.sleep(min(2.0 * attempt, 5.0))
+    finally:
+        if client is None:
+            await http_client.aclose()
+    return False, last_err
 
 
 def translate_ws_to_ros(envelope: dict[str, Any]) -> tuple[str, str] | None:

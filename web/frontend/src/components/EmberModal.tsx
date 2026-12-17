@@ -182,6 +182,29 @@ export function EmberModal({ ember, onClose }: EmberModalProps) {
           </div>
         )}
 
+        {/* 진압 결과 */}
+        {ember.suppression_status && (
+          <div className="space-y-2 border-t border-slate-800 p-5">
+            <div
+              className={`rounded-lg border px-3 py-2 text-xs font-semibold ${
+                ember.suppression_status === "SUPPRESSED"
+                  ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-200"
+                  : "border-fuchsia-500/50 bg-fuchsia-500/10 text-fuchsia-200"
+              }`}
+            >
+              {ember.suppression_status === "SUPPRESSED"
+                ? "진압 완료"
+                : "진압 실패 — 사람이 직접 확인해야 하는 지역"}
+              {` · 분사 ${ember.suppression_attempts}회`}
+              {ember.suppressed_temp_c != null && ` · 분사 후 ${ember.suppressed_temp_c.toFixed(1)} °C`}
+            </div>
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+              <SnapshotFrame label="분사 후 RGB 스냅샷" url={ember.suppressed_rgb_url ?? ""} />
+              <SnapshotFrame label="분사 후 열화상 스냅샷" url={ember.suppressed_thermal_url ?? ""} />
+            </div>
+          </div>
+        )}
+
         {/* 메타데이터 요약 */}
         <div className="grid grid-cols-2 gap-3 border-t border-slate-800 bg-slate-950/60 px-5 py-4 text-xs sm:grid-cols-4">
           <div className="rounded-lg border border-slate-800 bg-slate-900/80 p-2.5">

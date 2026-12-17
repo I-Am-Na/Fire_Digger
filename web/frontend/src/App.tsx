@@ -64,6 +64,10 @@ function pickPreferredEmber(fetched: Ember, existing: Ember): Ember {
   if (fetchedRank !== existingRank) {
     return fetchedRank > existingRank ? fetched : existing;
   }
+  // 진압 결과는 뒤에만 붙으므로, 결과가 있거나 더 새로운 쪽을 유지한다.
+  if ((existing.suppressed_at ?? "") > (fetched.suppressed_at ?? "")) {
+    return existing;
+  }
   // 동일 stage에서는 기본적으로 DB 조회(fetched)를 신뢰하되,
   // 조회 직후 WS로 도착한 더 최신 레코드(스냅샷 보강·더 높은 온도·최신 시각)만 유지한다.
   if (existing.detected_at > fetched.detected_at) {
@@ -428,6 +432,25 @@ export default function App() {
             `의심 열원 #${ember.id} DB 기록 (${ember.max_temp_c.toFixed(1)}°C @ ${ember.x.toFixed(1)}, ${ember.y.toFixed(1)}m) — 재확인 대상`
           );
           void refreshMissions();
+          break;
+        }
+        case "ember_suppression": {
+          const ember = msg.payload;
+          if (ember.mission_id === activeMissionIdRef.current) {
+            setLiveEmbers((prev) => upsertEmber(prev, ember));
+          }
+          if (ember.mission_id === viewingMissionIdRef.current) {
+            setViewingEmbers((prev) => upsertEmber(prev, ember));
+          }
+          setSelectedEmber((prev) => (prev && prev.id === ember.id ? ember : prev));
+          if (ember.suppression_status === "SUPPRESSED") {
+            appendLog("success", `열원 #${ember.id} 진압 확인 (${ember.suppression_attempts}회 분사)`);
+          } else {
+            appendLog(
+              "error",
+              `열원 #${ember.id} 진압 실패 — 사람이 직접 확인해야 합니다 (${ember.x.toFixed(1)}, ${ember.y.toFixed(1)}m)`
+            );
+          }
           break;
         }
         case "suspect_detected": {

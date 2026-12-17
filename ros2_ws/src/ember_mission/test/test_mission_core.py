@@ -7,6 +7,7 @@ import json
 import math
 
 from ember_mission.mission_core import (
+    pick_relocated_target,
     MissionConfig,
     build_mission_state_payload,
     classify_verify_error,
@@ -104,3 +105,21 @@ def test_classify_verify_error_codes():
     assert classify_verify_error("SNAPSHOT_FAILED: Failed to save") == "GIVE_UP"
     assert classify_verify_error("BAD_MODE: Unsupported mode") == "GIVE_UP"
     assert classify_verify_error("") == "GIVE_UP"
+
+
+def test_spray_status_and_suppression_payload():
+    from ember_mission.mission_core import build_suppression_payload, parse_spray_status
+    assert parse_spray_status('{"request_id": "a", "state": "DONE"}', "a")["state"] == "DONE"
+    assert parse_spray_status('{"request_id": "b", "state": "DONE"}', "a") is None
+    assert parse_spray_status("[1]", "a") is None
+    payload = build_suppression_payload("m", False, (1, 2, 0), 2)
+    assert payload["status"] == "MANUAL_REQUIRED" and payload["attempts"] == 2
+
+
+def test_pick_relocated_target_uses_hottest_near_detection():
+    def det(x, y, peak):
+        return {"p_map": [x, y, -0.6], "peak_c": peak}
+    frames = [[det(0.75, -7.45, 285.0), det(0.9, -7.3, 120.0), det(3.0, -8.0, 300.0)]] * 3 + [[det(0.8, -7.4, 80.0)]]
+    assert pick_relocated_target(frames, (0.79, -7.36, -0.6), 0.5, 100.0, 3) == (0.75, -7.45, -0.6)
+    assert pick_relocated_target(frames[:2], (0.79, -7.36, -0.6), 0.5, 100.0, 3) is None
+    assert pick_relocated_target([[det(0.8, -7.4, 80.0)]] * 5, (0.79, -7.36, -0.6), 0.5, 100.0, 3) is None

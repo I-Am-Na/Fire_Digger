@@ -11,10 +11,11 @@ from typing import Literal, Optional
 from pydantic import BaseModel, Field, FiniteFloat
 
 MissionStatus = Literal["RUNNING", "COMPLETED", "STOPPED", "FAILED"]
-MissionState = Literal["IDLE", "PATROL", "APPROACH", "EXCAVATE", "VERIFY"]
+MissionState = Literal["IDLE", "PATROL", "APPROACH", "EXCAVATE", "VERIFY", "SPRAY"]
 MissionEndReason = Optional[Literal["COMPLETED", "STOPPED", "FAILED"]]
 VisionAlgorithm = Literal["opencv", "yolo"]
 EmberStage = Literal["suspect", "confirmed"]
+SuppressionStatus = Literal["SUPPRESSED", "MANUAL_REQUIRED"]
 
 
 class Waypoint(BaseModel):
@@ -83,6 +84,12 @@ class EmberResponse(BaseModel):
     before_rgb_url: Optional[str] = None
     before_thermal_url: Optional[str] = None
     detected_at: str
+    suppression_status: Optional[SuppressionStatus] = None
+    suppression_attempts: Optional[int] = None
+    suppressed_rgb_url: Optional[str] = None
+    suppressed_thermal_url: Optional[str] = None
+    suppressed_temp_c: Optional[float] = None
+    suppressed_at: Optional[str] = None
 
 
 class EmberListResponse(BaseModel):

@@ -82,6 +82,7 @@ vision_spec_adapter_node:
     camera_frame_convention: optical
     roi_radius_m: 0.3
     expose_confirm_temp_c: 180.0      # 노출 잔불 최종 확정 절대 온도 기준 (°C)
+    suppressed_max_temp_c: 100.0      # 분사 후 이 온도 미만이면 진압 확인 (°C)
     expose_confirm_dt_k: 120.0        # 노출 잔불 최종 확정 주변 대비 온도차 기준 (K)
     max_frame_age_s: 2.0              # 열화상 프레임 최대 허용 경과 시간 (s)
     confirmed_merge_radius_m: 1.2     # 보고한 confirmed 의 이 수평 거리 안 suspect 는 보내지 않음 (중복 의심 탐지 차단)

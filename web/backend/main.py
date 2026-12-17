@@ -61,6 +61,7 @@ from schemas import (
     EmberListResponse,
     EmberResponse,
     EmberStage,
+    SuppressionStatus,
     MapMeta,
     MissionCreateRequest,
     MissionListResponse,
@@ -536,6 +537,42 @@ def create_app(
                 ember.get("stage"),
                 mission_id,
             )
+        return ember
+
+    @app.post("/api/embers/suppression", response_model=EmberResponse)
+    async def upload_suppression(
+        mission_id: str = Form(...),
+        x: float = Form(...),
+        y: float = Form(...),
+        z: float = Form(...),
+        status_: SuppressionStatus = Form(..., alias="status"),
+        attempts: int = Form(...),
+        max_temp_c: Optional[float] = Form(None),
+        updated_at: Optional[str] = Form(None),
+        rgb_file: Optional[UploadFile] = File(None),
+        thermal_file: Optional[UploadFile] = File(None),
+    ) -> dict:
+        """확정 열원의 진압 결과·스냅샷을 저장하고 /ws/client에 ember_suppression을 푸시한다."""
+        if not all(math.isfinite(v) for v in (x, y, z)) or (max_temp_c is not None and not math.isfinite(max_temp_c)):
+            raise HTTPException(status_code=422, detail="Numeric fields must be finite")
+        ember = database.record_suppression(
+            mission_id=mission_id,
+            x=x,
+            y=y,
+            status=status_,
+            attempts=attempts,
+            max_temp_c=max_temp_c,
+            updated_at=updated_at or utc_now_iso(),
+            rgb_bytes=await rgb_file.read() if rgb_file is not None else None,
+            thermal_bytes=await thermal_file.read() if thermal_file is not None else None,
+            db_path=target_db,
+            snapshots_dir=target_snapshots,
+        )
+        if ember is None:
+            raise HTTPException(status_code=404, detail="No confirmed ember near the given position")
+        await manager.broadcast_clients("ember_suppression", ember)
+        logger.info("Suppression %s: ember id=%s mission=%s attempts=%d",
+                    status_, ember["id"], mission_id, attempts)
         return ember
 
     # ------------------------------------------------------------------
