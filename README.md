@@ -87,7 +87,7 @@
 | **유성민 (A)**  | 시뮬레이션   | GPU 노트북 1 (PC A) | `isaac_sim/`                                              | 오픈소스 RL 보행 구동, 평지·나무·고열 USD 씬, OmniGraph Bridge, 2D 탑뷰 맵·`rosbag2` 배포                    | 산악 험지, 주변 에셋 온도 라벨링, Spot Arm 갈퀴 부착·후진 견인 2단계 긁기 물리·장애물 예외 처리, 보행-팔 상태 조율, 험지 RL(3차 탱크 대비 질량/CoM DR) |
 | **송세진 (B)**  | 비전 · 탐지 | 일반 노트북         | `ros2_ws/src/ember_vision/`                               | `thermal_sim_node`, `hotspot_detector_node`(OpenCV+3D 좌표), 스냅샷 캡처, `web_video_server`                | 2단계 지중/노출 탐지, YOLO 파인튜닝, 동적 알고리즘 전환                                                                                                  |
 | **이소은 (C)**  | 주행 · 통합 | GPU 노트북 2 (PC B) | `ros2_ws/src/ember_navigation/ros2_ws/src/ember_mission/` | `depth_avoid_nav_node` 사방 Depth 국소 회피 + `/follow_waypoints`, 단순 `mission_manager`, PC B 통합 Launch | `APPROACH·EXCAVATE·VERIFY` FSM, `NavigateToPose` 연동                                                                                              |
-| **나연수 (D)**  | 웹 · 브리지 | 개인 PC             | `ros2_ws/src/ember_bridge/web/backend/``web/frontend/`  | 간단 FastAPI(REST/WS), SQLite + 로컬 스토리지, React UI, `api_bridge_node` + Mock 스크립트                      | TSP·ㄹ자 경로 추천, 알고리즘 전환 UI, 굴착 전/후 스냅샷 뷰어                                                                                            |
+| **나연수 (D)**  | 웹 · 브리지 | 개인 PC             | `ros2_ws/src/ember_bridge/web/backend/``web/frontend/`    | 간단 FastAPI(REST/WS), SQLite + 로컬 스토리지, React UI, `api_bridge_node` + Mock 스크립트                      | TSP·ㄹ자 경로 추천, 알고리즘 전환 UI, 굴착 전/후 스냅샷 뷰어                                                                                            |
 
 ---
 
@@ -148,15 +148,15 @@ cd ~/Fire_Digger   # (또는 작업 디렉터리, 예: ~/rokey3_ws/Fire_Digger)
 - **자동 실행 항목:** Isaac Sim 실행 및 `Smooth_Trees.usda` 로드, ROS 2 Bridge 활성화, 탑뷰 지도 생성 및 웹 업로드, Spot·팔·갈퀴 배치, Phase 5 RL 보행 연결, 전면 카메라 및 사방 Depth 연결, Thermal View 및 YOLO 연결, 3인칭 후방·상공 추적 뷰포트 구성, 자동 Play 및 PC B 명령 대기
 - **실행 옵션:**
 
-| 명령 | 기능 |
-| :--- | :--- |
-| `./run_standalone.sh` | 전체 실행 |
-| `./run_standalone.sh --check` | 필수 파일 검사 |
-| `./run_standalone.sh --no-play` | 수동 Play 대기 |
-| `./run_standalone.sh --no-upload` | 웹 지도 업로드 제외 |
-| `./run_standalone.sh --no-thermal` | 열화상 화면 제외 |
-| `./run_standalone.sh --headless` | GUI 없이 실행 |
-| `./run_standalone.sh --debug` | 상세 로그 |
+| 명령                                 | 기능                |
+| :----------------------------------- | :------------------ |
+| `./run_standalone.sh`              | 전체 실행           |
+| `./run_standalone.sh --check`      | 필수 파일 검사      |
+| `./run_standalone.sh --no-play`    | 수동 Play 대기      |
+| `./run_standalone.sh --no-upload`  | 웹 지도 업로드 제외 |
+| `./run_standalone.sh --no-thermal` | 열화상 화면 제외    |
+| `./run_standalone.sh --headless`   | GUI 없이 실행       |
+| `./run_standalone.sh --debug`      | 상세 로그           |
 
 ### PC B:
 
