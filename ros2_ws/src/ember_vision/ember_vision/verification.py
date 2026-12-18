@@ -49,12 +49,15 @@ class Measurement:
         return out
 
 
-def measure_roi(temps, ambient_c, u, v, radius_px, method='projected'):
+def measure_roi(temps, ambient_c, u, v, radius_px, method='projected', valid=None):
+    """(u, v) 둘레 원형 ROI 의 최고·평균 온도. valid(H×W bool)가 있으면 그 픽셀만 잰다 (깊이 게이트 등)."""
     h, w = temps.shape
     r = max(2.0, float(radius_px))
     yy, xx = np.ogrid[:h, :w]
     roi = (xx - u) ** 2 + (yy - v) ** 2 <= r * r
     roi &= np.isfinite(temps)
+    if valid is not None:
+        roi &= valid
     if not roi.any():
         return None
     vals = temps[roi]

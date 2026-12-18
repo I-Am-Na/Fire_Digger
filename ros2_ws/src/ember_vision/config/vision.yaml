@@ -81,6 +81,8 @@ vision_spec_adapter_node:
     camera_frame: ""
     camera_frame_convention: optical
     roi_radius_m: 0.3
+    depth_topic: /camera/depth
+    roi_depth_gate_m: 0.5             # ROI 안에서 목표 깊이 ±이 값(m) 안의 픽셀만 측정. 뒤쪽 먼 열원 혼입 방지 (0 이하면 끔)
     expose_confirm_temp_c: 180.0      # 노출 잔불 최종 확정 절대 온도 기준 (°C)
     suppressed_max_temp_c: 100.0      # 분사 후 이 온도 미만이면 진압 확인 (°C)
     expose_confirm_dt_k: 120.0        # 노출 잔불 최종 확정 주변 대비 온도차 기준 (K)
