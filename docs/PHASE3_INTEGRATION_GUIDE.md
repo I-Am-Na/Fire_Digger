@@ -38,7 +38,7 @@
 | `isaac_sim/rl/checkpoints/curriculum_phase5_best.pt` | Phase 5 험지 보행 정책 |
 | `ros2_ws/src/ember_vision/` | PC A 열화상 창의 연기 탐지 모델 `model.pt` 또는 `best.pt` |
 
-기본 YOLO Python은 `~/.venvs/fire-digger-yolo/bin/python`입니다. 위치가 다르면 PC A 실행 전에 `YOLO_PYTHON`, `YOLO_MODEL`을 지정합니다. Isaac Sim 설치 위치는 `ISAAC_ROOT`로 지정할 수 있습니다. V3에서는 소화 키트가 필요하므로 `FIRE_DIGGER_SUPPRESSION_KIT=0` 설정을 해제합니다.
+기본 YOLO Python은 `~/.venvs/fire-digger-yolo/bin/python`입니다. 위치가 다르면 PC A 실행 전에 `YOLO_PYTHON`, `YOLO_MODEL`을 지정합니다. Isaac Sim 설치 위치는 `ISAAC_ROOT`로 지정할 수 있습니다(단, 현재 Flow `Fire.usda` 프리셋 검색은 `~/isaacsim/extscache/omni.flowusd-*` 경로를 기준으로 하므로 기본 경로 또는 심볼릭 링크를 유지하세요). V3에서는 소화 키트가 필요하므로 `FIRE_DIGGER_SUPPRESSION_KIT=0` 설정을 해제합니다.
 
 ### PC A와 B의 열원 7개 맞추기
 
@@ -136,6 +136,8 @@ export FIRE_DIGGER_DOMAIN_ID=116
 | `--headless` | GUI와 로컬 열화상 창 없이 실행. `--no-play`와 동시 사용 불가 |
 
 ## 4. PC B 실행
+
+> **주의:** `ros2 launch pc_b_bringup.launch.py`는 기본값으로 V2 `embers_gt.json`(8개)을 사용합니다. V3 통합 시에는 아래 4개 터미널 실행을 사용하거나, `pc_b_bringup.launch.py` 실행 시 반드시 `ground_truth_file:=$HOME/Fire_Digger/isaac_sim/postfire_world_refined_smooth_v2_low/effects_litter/embers_gt_v3.json`을 명시하세요.
 
 터미널 4개를 열고 **각 터미널에서 공통 설정**을 먼저 실행합니다. PC B의 모든 노드는 시뮬레이션 시간을 사용합니다.
 

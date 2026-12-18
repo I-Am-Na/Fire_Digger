@@ -1,7 +1,7 @@
 # INTERFACE SPEC: Fire_Digger 통합 인터페이스 명세서
 
-- **문서 버전:** v1.4 (SSOT — Single Source of Truth)
-- **작성일:** 2026-12-10 · **최종 수정:** 2026-12-17 (물 분사 진압 추가, 하단 변경 이력 참조)
+- **문서 버전:** v1.6 (SSOT — Single Source of Truth)
+- **작성일:** 2026-12-10 · **최종 수정:** 2026-12-18 (v1.6 전 섹션 구현 동기화, 하단 변경 이력 참조)
 - **기준 문서:** [PRD.md](./PRD.md)
 - **목적:** 3-PC 유선 LAN 분산 환경(GPU PC A · GPU PC B · 개인 PC)에서 4인 병렬 개발 시 ROS 2 토픽/액션/서비스, HTTP MJPEG, WebSocket, REST API, SQLite 스키마 및 데이터 타입을 단일 계약으로 동결합니다.
 
@@ -48,9 +48,10 @@ map  ──(static identity: 0 0 0 0 0 0)──▶  odom  ──(Isaac Sim GT)�
 | 타입명 | 허용 값 / 구조 | 설명 |
 | :--- | :--- | :--- |
 | `MissionStatus` | `"RUNNING"` \| `"COMPLETED"` \| `"STOPPED"` \| `"FAILED"` | DB 및 REST 미션 생명주기 상태 |
-| `MissionState` | **1차:** `"IDLE"` \| `"PATROL"`<br>**2차:** `"APPROACH"` \| `"EXCAVATE"` \| `"VERIFY"` \| `"SPRAY"` | `mission_manager_node` 실시간 FSM 상태 |
+| `MissionState` | **1차:** `"IDLE"` \| `"PATROL"`<br>**2차:** `"APPROACH"` \| `"EXCAVATE"` \| `"VERIFY"`<br>**3차:** `"SPRAY"` | `mission_manager` 실시간 FSM 상태 |
 | `MissionEndReason` | `null` \| `"COMPLETED"` \| `"STOPPED"` \| `"FAILED"` | `IDLE` 복귀 시 종료 사유 (진행 중엔 `null`) |
 | `EmberStage` | `"suspect"` \| `"confirmed"` | 1차는 `"confirmed"`만 사용, 2차는 1차 의심(`"suspect"`) → 굴착 후 재검증(`"confirmed"`) |
+| `SuppressionStatus` | `"SUPPRESSED"` \| `"MANUAL_REQUIRED"` | 3차 물 분사 진압 결과 (`null` = 미진압/해당 없음) |
 | `VisionAlgorithm` | `"opencv"` \| `"yolo"` | 1차 기본값 `"opencv"`, 2차 동적 전환 |
 | `MissionCommandType` | `"START"` \| `"STOP"` | `/mission/command` 제어 명령 |
 | `Waypoint` | `{ "x": float, "y": float, "yaw": float \| null }` | `yaw`가 `null`이면 로봇 진행 방향 자동 적용 |
@@ -78,7 +79,7 @@ map  ──(static identity: 0 0 0 0 0 0)──▶  odom  ──(Isaac Sim GT)�
 | 1차 | 전방 RGB 영상 | A → B | Topic | `/camera/rgb` | `sensor_msgs/msg/Image` | 10~15Hz | `BEST_EFFORT` |
 | 1차 | 전방 Depth(거리) 맵 | A → B | Topic | `/camera/depth` | `sensor_msgs/msg/Image` | 10~15Hz | `BEST_EFFORT` |
 | 1차 | 시맨틱 라벨 마스크 (픽셀별 클래스 ID) | A → B | Topic | `/camera/semantic` | `sensor_msgs/msg/Image` | 10~15Hz | `BEST_EFFORT` |
-| 1차 | 시맨틱 클래스 ID ↔ 라벨명 매핑 | A → B | Topic | `/camera/semantic_labels` | `std_msgs/msg/String` (JSON) | 1Hz (또는 Latch) | `RELIABLE` + `TRANSIENT_LOCAL` |
+| 1차 | 시맨틱 클래스 ID ↔ 라벨명 매핑 | A → B | Topic | `/camera/semantic_labels` | `std_msgs/msg/String` (JSON) | 10~15Hz (Latch) | `RELIABLE` + `TRANSIENT_LOCAL` *(PC B 구독은 `BEST_EFFORT` 호환)* |
 | 1차 | 카메라 내부 파라미터 (초점거리 등) | A → B | Topic | `/camera/camera_info` | `sensor_msgs/msg/CameraInfo` | 10~15Hz | `BEST_EFFORT` |
 | 1차 | 사방 회피용 Depth 맵 (`front`/`back`/`left`/`right`) | A → B | Topic | `/spot/<name>/depth` | `sensor_msgs/msg/Image` (`32FC1`, `320×240`) | ~10Hz | `BEST_EFFORT` |
 | 1차 | 사방 회피용 카메라 내부 파라미터 | A → B | Topic | `/spot/<name>/camera_info` | `sensor_msgs/msg/CameraInfo` | ~10Hz | `BEST_EFFORT` |
@@ -87,6 +88,8 @@ map  ──(static identity: 0 0 0 0 0 0)──▶  odom  ──(Isaac Sim GT)�
 | 1차 | 로봇 선속도·각속도 주행 명령 | B → A | Topic | `/cmd_vel` | `geometry_msgs/msg/Twist` | 10~20Hz | `RELIABLE` |
 | 2차 | 굴착 팔·갈퀴 동작 명령 (접지·고정·복귀·토양 제거) | B → A | Topic | `/excavate/arm_command` | `std_msgs/msg/String` (JSON) | 이벤트 (상태 전이 시) | `RELIABLE` |
 | 2차 | 굴착 팔·갈퀴 상태·접촉력 피드백 | A → B | Topic | `/excavate/arm_status` | `std_msgs/msg/String` (JSON) | 20Hz | `RELIABLE` |
+| 3차 | 물 분사 노즐 조준·분사 제어 명령 | B → A | Topic | `/spray/command` | `std_msgs/msg/String` (JSON) | 이벤트 | `RELIABLE` |
+| 3차 | 물 분사 진행 상태·착탄 결과 피드백 | A → B | Topic | `/spray/status` | `std_msgs/msg/String` (JSON) | 2Hz (0.5s) + 상태 전이 | `RELIABLE` |
 
 ### 1.2 센서 인코딩 및 페이로드 상세 규약
 
@@ -95,7 +98,7 @@ map  ──(static identity: 0 0 0 0 0 0)──▶  odom  ──(Isaac Sim GT)�
   - `header.frame_id`: `"camera_optical_frame"`
 - **`/camera/depth`** (`sensor_msgs/msg/Image`)
   - `encoding`: `"32FC1"` (640×480, float32, 단위: **meter**)
-  - 유효 거리 외 픽셀은 `NaN` 또는 `inf`가 포함될 수 있으므로 수신 노드(`hotspot_detector_node`, `depthimage_to_laserscan`)에서 반드시 `np.isfinite` 및 `[0.15, 15.0]` 범위 필터링 수행.
+  - 유효 거리 외 픽셀은 `NaN` 또는 `inf`가 포함될 수 있으므로 수신 노드(`hotspot_detector_node`)에서 반드시 `np.isfinite` 및 유효 거리(`vision.yaml` 기본 `[0.60, 3.0]` m, 코드 기본 `[0.15, 15.0]` m) 필터링 수행.
 - **`/camera/semantic`** (`sensor_msgs/msg/Image`)
   - `encoding`: `"32SC1"` (640×480, int32 — 픽셀별 시맨틱 클래스 ID)
   - *(주의)* Isaac Sim `ROS2CameraHelper` 출력이 `16UC1`인 경우에도 PC B에서 `cv_bridge`로 `int32` 캐스팅하여 호환하되, 기본 규격은 `32SC1`로 고정.
@@ -132,7 +135,7 @@ map  ──(static identity: 0 0 0 0 0 0)──▶  odom  ──(Isaac Sim GT)�
   - **굴착 시 보행 베이스 ↔ 로봇암 조율 규약:** 팔 단독 토크 한계(~50 N)를 보완하기 위해, `POSITIONING` 단계에서 정지 상태로 팔을 내려 갈퀴를 지면에 접지·고정하고, `DIGGING` 단계에서 팔을 버팀 자세로 유지한 채 **로봇 본체가 저속 후진(`/cmd_vel`, `linear.x < 0`)하며 갈퀴를 끌어 굴착**합니다. `RETRACTING` 단계에서는 본체 정지 후 팔을 들어 올려 `Stow` 자세로 복귀합니다.
   - **`dig_depth_m` 2단계 긁기 규약:** `0.05` = 1차 표층 낙엽·재 얕은 쓸기, `0.15` = 2차 미탐지 시 부엽토(5~10 cm) 깊은 긁기.
   - **장애물 예외 처리 규약:** 고정 장애물(돌·굵은 뿌리) 걸림으로 팔 관절 추종 오차가 임계치를 초과하거나 후진 중 본체 정체가 감지되면 전복 전에 즉시 후진을 중단하고 팔을 복귀시킨 뒤 `success: false`, `message: "OBSTRUCTION: <상세 사유>"`로 반환합니다.
-  - *(3차 고도화 예정인 소화 탱크·노즐 제어 Action/토픽은 3차 착수 시 별도 확장하며 2차 계약에는 포함하지 않습니다.)*
+  - *(3차 물 분사 진압 토픽 `/spray/command`, `/spray/status`, `/ember/suppression` 계약은 2.8절 참조)*
 
 ```ros2
 # Goal: 굴착 목표 지점 (map 프레임 기준)
@@ -165,7 +168,7 @@ float32 progress                    # 0.0 ~ 1.0
 | `"POSITION"` | `target_base_xyz: [x, y, z]` (m), `dig_depth_m: float` | 정지 상태에서 팔을 내려 갈퀴를 목표점에 접지·고정 |
 | `"HOLD"` | — | 갈퀴 접지 자세 유지 (본체 후진 견인 중) |
 | `"RETRACT"` | — | 갈퀴를 들어 올려 `Stow` 자세로 복귀 |
-| `"EXPOSE"` | `target_map_xyz: [x, y, z]` (m), `dig_depth_m: float` | 견인 거리 도달 시 목표 지점 `soil_cover` 제거 → 하부 `exposed_ember` 노출 |
+| `"EXPOSE"` | `target_map_xyz: [x, y, z]` (m), `dig_depth_m: float` | 견인 거리 도달 시 노출 진행 알림 (PC A `spot_arm_excavate_bridge`에서는 로그 출력용이며, 실제 낙엽 제거·노출은 `DIGGING` 중 `LitterRake` 물리 쓸기로 자동 수행) |
 
   - *(좌표계 예외)* `target_base_xyz`는 팔 IK 입력을 위한 **`base_link` 기준**(x 전방, y 좌측, z 상방, m) 좌표로, 0.2절·AGENTS.md "모든 좌표는 `map`" 규약의 유일한 예외입니다. `target_map_xyz`는 `map` 좌표입니다.
 
@@ -178,7 +181,7 @@ float32 progress                    # 0.0 ~ 1.0
 | 키 | 타입 | 필수 | 설명 |
 | :--- | :--- | :---: | :--- |
 | `state` | `string` | O | `"STOWED"` \| `"POSITIONING"` \| `"PLANTED"` \| `"RETRACTING"` \| `"OBSTRUCTED"` |
-| `max_joint_error_rad` | `float` | O | 팔 관절 추종 오차 최대값 (rad). 서버는 `arm_error_rad_limit`(기본 `0.25`) 초과 시 `OBSTRUCTION` 중단 |
+| `max_joint_error_rad` | `float` | O | 팔 관절 추종 오차 최대값 (rad). 서버는 `arm_error_rad_limit`(기본 `0.25`) 초과 시 `OBSTRUCTION` 중단 *(키네마틱 PC A 브리지는 상수 `0.01`을 발행하고, 실제 걸림·타임아웃은 `state == "OBSTRUCTED"`로 통지)* |
 | `contact` | `bool` | X | 갈퀴 지면 접촉 여부 (`state == "PLANTED"`) |
 | `force_z_n`, `force_x_n` | `float` | X | 갈퀴 접촉력 수직·견인 방향 성분 (N) |
 | `terrain_z_m`, `rake_tip_z_m` | `float` | X | 목표점 지면 높이 및 갈퀴 끝단 높이 (`map`, m) |
@@ -197,15 +200,16 @@ float32 progress                    # 0.0 ~ 1.0
 | 1차 | `map → odom` 정적 항등 TF | `static_tf` → 주행/비전 | Topic | `/tf_static` | `tf2_msgs/msg/TFMessage` (`0 0 0 0 0 0 map odom`) | `RELIABLE` + `TRANSIENT_LOCAL` |
 | 1차 | 사방 Depth 국소 회피 상태·디버그 | `depth_avoid_nav` → RViz/모니터 | Topic | `/avoid/state`, `/avoid/polar` | `std_msgs/msg/String`, `sensor_msgs/msg/LaserScan` | `RELIABLE` (`/avoid/state`: `TRANSIENT_LOCAL`) |
 | 1차 | 가상 열화상 영상 (`COLORMAP_INFERNO`) | `thermal_sim` → `detector`, `video` | Topic | `/camera/thermal_fake` | `sensor_msgs/msg/Image` (`bgr8`) | `RELIABLE` |
-| 1차 | 탐지 열원 3D 좌표·온도·스냅샷 경로 | `detector` → `mission`, `bridge` | Topic | `/ember/detected` | `std_msgs/msg/String` (JSON) | `RELIABLE` |
+| 1차 | 탐지 열원 3D 좌표·온도·스냅샷 경로 | `vision_spec_adapter` → `mission`, `bridge` | Topic | `/ember/detected` | `std_msgs/msg/String` (JSON) | `RELIABLE` |
 | 1차 | 미션 제어 + 웨이포인트 통합 명령 | `bridge` → `mission` | Topic | `/mission/command` | `std_msgs/msg/String` (JSON) | `RELIABLE` |
-| 1차 | 현재 미션 FSM 상태 + 종료 사유 | `mission` → `bridge`, `detector` | Topic | `/mission/state` | `std_msgs/msg/String` (JSON) | `RELIABLE` + `TRANSIENT_LOCAL` |
+| 1차 | 현재 미션 FSM 상태 + 종료 사유 | `mission` → `bridge`, `vision` | Topic | `/mission/state` | `std_msgs/msg/String` (JSON) | `RELIABLE` + `TRANSIENT_LOCAL` |
 | 1차 | 다중 웨이포인트 자율주행 실행 | `mission` ↔ `depth_avoid_nav` | Action | `/follow_waypoints` | `nav2_msgs/action/FollowWaypoints` | Action Default |
 | 2차 | 의심 지점 전면 정밀 접근 | `mission` ↔ `depth_avoid_nav` | Action | `/navigate_to_pose` | `nav2_msgs/action/NavigateToPose` | Action Default |
 | 2차 | 지중 잔불 토양 굴착 요청·피드백·완료 | `mission` ↔ `excavate_ember_server` | Action | `/excavate_ember` | `ember_interfaces/action/ExcavateEmber` | Action Default (`RELIABLE`) |
-| 2차 | 굴착 전/후 스냅샷 촬영 및 2차 재검증 | `mission` ↔ `detector` | Service | `/vision/capture_verify` | `ember_interfaces/srv/CaptureVerify` | Service Default |
-| 2차 | 탐지 알고리즘 런타임 전환 요청 | `bridge` → `detector` | Topic | `/vision/set_algorithm` | `std_msgs/msg/String` (JSON) | `RELIABLE` |
-| 2차 | 탐지 알고리즘 전환 완료 피드백 | `detector` → `bridge` | Topic | `/vision/algorithm_status` | `std_msgs/msg/String` (JSON) | `RELIABLE` + `TRANSIENT_LOCAL` |
+| 2차 | 굴착 전/후·진압 후 스냅샷 촬영 및 재검증 | `mission` ↔ `vision_spec_adapter` | Service | `/vision/capture_verify` | `ember_interfaces/srv/CaptureVerify` | Service Default |
+| 2차 | 탐지 알고리즘 런타임 전환 요청 | `bridge` → `vision_spec_adapter` | Topic | `/vision/set_algorithm` | `std_msgs/msg/String` (JSON) | `RELIABLE` |
+| 2차 | 탐지 알고리즘 전환 완료 피드백 | `vision_spec_adapter` → `bridge` | Topic | `/vision/algorithm_status` | `std_msgs/msg/String` (JSON) | `RELIABLE` + `TRANSIENT_LOCAL` |
+| 3차 | 물 분사 진압 완료/실패 보고 | `mission` → `bridge` | Topic | `/ember/suppression` | `std_msgs/msg/String` (JSON) | `RELIABLE` |
 
 *(참고: 1·2차 모두 Nav2 대신 사방 Depth 기반 국소 회피 노드(`depth_avoid_nav_node`)가 `/follow_waypoints`·`/navigate_to_pose` 액션 서버와 `/cmd_vel`을 직접 제공합니다. `/navigate_to_pose`는 Coarse 회피 주행 후 Fine 3자유도 정밀 정렬(위치 `±0.25 m`, 방향 `±8°`; yaml `fine_pos_tolerance`)로 동작하며, 접근 포즈(의심 지점 정면 `approach_standoff_m`, 기본 `0.48 m`)는 `mission_manager`가 계산해 Goal로 전달합니다. 추후 Nav2로 교체하더라도 Global Costmap `rolling_window: true` 또는 `map_server` `/map`을 추가하며 상위 액션 계약은 동일하게 유지합니다.)*
 
@@ -222,7 +226,7 @@ float32 progress                    # 0.0 ~ 1.0
 
 #### 1) `/ember/detected` (`detector` → `mission`, `bridge`)
 - **동작 규약:**
-  - `hotspot_detector_node`는 `/mission/state`를 구독하여 `state == "PATROL"`일 때만 자동 탐지를 수행하며, **새로운 `mission_id`로 미션이 시작되면 내부 중복 제거 좌표 캐시를 초기화**합니다.
+  - `vision_spec_adapter_node`는 `/mission/state`를 구독하여 `state == "PATROL"`일 때만 `/ember/detected` 자동 발행을 허용하며(`require_patrol=True`), `hotspot_detector_node`는 **새로운 `mission_id`로 미션이 시작되면 내부 중복 제거 좌표 캐시(`SuspectRegistry`)를 초기화**합니다.
   - 1차 MVP: 지상 노출 고열 탐지 시 `stage: "confirmed"`로 즉시 발행 (`before_*_path`는 `null`).
   - 2차 고도화: 순찰 중 의심 구역 탐지 시 `stage: "suspect"` 발행 → `mission_manager`가 접근·굴착 후 `/vision/capture_verify` 호출 → 재검증 확정 시 `detector`가 `stage: "confirmed"` (`before_rgb_path`/`before_thermal_path` 및 확정 `rgb_path`/`thermal_path` 포함)로 발행.
   - `rgb_path` / `thermal_path`는 PC B 로컬 임시 디렉터리(`/tmp/fire_digger_snapshots/...`) 절대 경로이며, `api_bridge_node`가 이 파일을 읽어 Backend로 멀티파트 업로드합니다.
@@ -307,7 +311,7 @@ float32 progress                    # 0.0 ~ 1.0
 - **흐름 규약 (역할 분리):**
   - **지상 노출 잔불(`stage: "confirmed"`):** 순찰 중 탐지 시점 스냅샷으로 `detector`가 즉시 `/ember/detected`를 발행하며 이 서비스를 호출하지 않습니다.
   - **지중 잔불(`stage: "suspect"`) 반복 굴착:** `mission_manager`가 `[굴착 포즈(목표 정면 `approach_standoff_m` 0.48 m)에서 EXCAVATE → 같은 굴착 라인의 관측 포즈(목표 정면 1.5 m)로 후퇴 → mode="AFTER_EXCAVATE" 호출]`을 노출 확인 또는 최대 횟수(`max_excavation_attempts`, 기본 3)까지 반복합니다. 1회차는 `dig_depth_m=0.05`, 이후 `0.15`.
-  1. *(선택)* `mode="BEFORE_EXCAVATE"`: 굴착 전 스냅샷을 `before_*_path`로 저장. **2차 통합에서는 호출하지 않습니다** — 굴착 포즈(0.8 m)에서는 목표가 수평 전방 카메라 시야(수직 ±33°) 아래로 벗어나기 때문입니다. 이 경우 `before_*_path`는 `null`입니다.
+  1. *(선택)* `mode="BEFORE_EXCAVATE"`: 굴착 전 스냅샷을 `before_*_path`로 저장. **2·3차 통합에서는 호출하지 않습니다** — 굴착 포즈(`0.48 m`)에서는 목표가 수평 전방 카메라 시야(수직 ±33°) 아래로 벗어나기 때문입니다. 이 경우 `before_*_path`는 `null`입니다.
   2. `mode="AFTER_EXCAVATE"`: `detector`가 노출 고열 재검증 + 굴착 후 스냅샷 저장 → **`verified == true`이면 `detector`가 굴착 후 `rgb_path`/`thermal_path`(및 BEFORE 기록이 있으면 `before_*_path`)를 묶어 `/ember/detected` (`stage: "confirmed"`) 토픽으로 발행**합니다.
   3. 이를 통해 `api_bridge_node`는 1차/2차 구분 없이 `/ember/detected` 구독만으로 Backend 업로드를 일원화합니다.
 
@@ -328,7 +332,7 @@ string message                      # 상세 로그 또는 실패 사유
 
 ---
 
-### 2.8 [2차] 물 분사 진압: `/spray/command` · `/spray/status` · `/ember/suppression`
+### 2.8 [3차] 물 분사 진압: `/spray/command` · `/spray/status` · `/ember/suppression`
 
 모두 `std_msgs/msg/String`(JSON), `RELIABLE`. `/spray/*`는 PC B `mission_manager` ↔ PC A 굴착 브리지, `/ember/suppression`은 `mission_manager` → `api_bridge_node`.
 
@@ -379,6 +383,7 @@ string message                      # 상세 로그 또는 실패 사유
 | 2차 | 1차 지중 잔불 의심 지점 임시 마커 알림 | PC B → Back | WS | `ws://<WEB_IP>:8000/ws/ros` (`suspect_detected`) |
 | 2차 | 탐지 알고리즘 전환 명령 (`opencv`/`yolo`) | Back → PC B | WS | `ws://<WEB_IP>:8000/ws/ros` (`set_algorithm`) |
 | 2차 | 탐지 알고리즘 전환 완료 알림 | PC B → Back | WS | `ws://<WEB_IP>:8000/ws/ros` (`algorithm_changed`) |
+| 3차 | 물 분사 진압 결과 + 진압 후 스냅샷 업로드 | PC B → Back | REST | `POST /api/embers/suppression` (`multipart/form-data`, 2.8절) |
 
 ### 4.2 WebSocket 공통 Envelope (`ws://<WEB_IP>:8000/ws/ros`)
 
@@ -486,7 +491,13 @@ string message                      # 상세 로그 또는 실패 사유
     "thermal_url": "/static/snapshots/m_20261210_214500_a1b2_7_thermal.jpg",
     "before_rgb_url": null,
     "before_thermal_url": null,
-    "detected_at": "2026-12-10T12:45:00.123Z"
+    "detected_at": "2026-12-10T12:45:00.123Z",
+    "suppression_status": null,
+    "suppression_attempts": null,
+    "suppressed_rgb_url": null,
+    "suppressed_thermal_url": null,
+    "suppressed_temp_c": null,
+    "suppressed_at": null
   }
   ```
 - **에러 응답:** `404 Not Found` (존재하지 않는 `mission_id`), `422 Unprocessable Entity` (필드 누락/타입 오류).
@@ -504,14 +515,16 @@ string message                      # 상세 로그 또는 실패 사유
 | 1차 | 미션 생성 및 순찰 시작 | Front → Back | REST | `POST /api/missions` |
 | 1차 | 진행 중인 미션 중지 요청 | Front → Back | REST | `POST /api/missions/{mission_id}/stop` |
 | 1차 | 과거 미션 목록 및 상태 조회 | Front → Back | REST | `GET /api/missions` |
-| 1차 | 특정 미션의 확정 열원 목록 조회 | Front → Back | REST | `GET /api/missions/{mission_id}/embers` |
+| 1차 | 특정 미션의 열원(확정·의심) 목록 조회 | Front → Back | REST | `GET /api/missions/{mission_id}/embers` |
 | 1차 | 저장된 스냅샷 이미지 파일 조회 | Front → Back | REST | `GET /static/snapshots/{filename}` |
 | 1차 | 실시간 상태·위치·마커·ROS 연결 여부 푸시 | Back → Front | WS | `ws://<WEB_IP>:8000/ws/client` (`ros_status`, `robot_pose`, `mission_state`, `ember_confirmed`) |
 | 2차 | 다중 지점 TSP 최단 순회 경로 계산 | Front → Back | REST | `POST /api/path/optimize-tsp` |
 | 2차 | 드래그 구역 ㄹ자(Boustrophedon) 경로 생성 | Front → Back | REST | `POST /api/path/generate-coverage` |
 | 2차 | 탐지 알고리즘 전환 요청 (`opencv`/`yolo`) | Front → Back | REST | `POST /api/vision/algorithm` |
+| 2차 확장 | 동적 탑뷰 맵 이미지·메타 업로드 | PC A / Front → Back | REST | `POST /api/map` (`multipart/form-data`) |
+| 2차 확장 | 방문 완료 구역 좌표 조회 / 초기화 | Front → Back | REST | `GET /api/path/visited`, `DELETE /api/path/visited` |
 | 2차 확장 | 전체 미션·열원 DB 초기화 | Front → Back | REST | `DELETE /api/missions` |
-| 2차 | 의심 지점 임시 마커·알고리즘 전환 완료 푸시 | Back → Front | WS | `ws://<WEB_IP>:8000/ws/client` (`suspect_detected`, `algorithm_changed`) |
+| 2차/3차 | 의심·기록·진압·알고리즘·맵·DB 초기화 푸시 | Back → Front | WS | `ws://<WEB_IP>:8000/ws/client` (`suspect_detected`, `ember_recorded`, `ember_suppression`, `algorithm_changed`, `map_updated`, `visited_cleared`, `db_reset`) |
 
 ### 5.2 REST API 상세 스키마
 
@@ -662,8 +675,13 @@ string message                      # 상세 로그 또는 실패 사유
 
 #### 10) [2차 확장] `POST /api/map`
 - **Content-Type:** `multipart/form-data` (`image_file`, `width_px`, `height_px`, `resolution`, `origin_x`, `origin_y`)
-- **동작:** `static/maps/topview_map.png` 및 `map_meta.json` 갱신 저장 후 `/ws/client`로 `map_updated` 브로드캐스트.
-- **Response (`200 OK`):** 갱신된 `MapMeta` (`image_url`에 `?v=<timestamp>` 캐시 버스팅 포함).
+- **동작:** PNG 형식·크기 검증(`400`/`422`) 후 버전 파일명 `static/maps/topview_map_<ms>_<4hex>.png`와 `map_meta.json`을 저장하고 `/ws/client`로 `map_updated` 브로드캐스트.
+- **Response (`200 OK`):** 갱신된 `MapMeta` (`image_url: "/static/maps/topview_map_<ms>_<4hex>.png"`).
+
+#### 11) [2차 확장] `GET /api/path/visited` · `DELETE /api/path/visited` · `DELETE /api/missions`
+- **`GET /api/path/visited`:** 현재까지 누적된 방문 구역 좌표 목록 `{ "points": [{ "x", "y" }, ...] }` 반환.
+- **`DELETE /api/path/visited`:** 방문 구역 이력을 초기화하고 `/ws/client`로 `visited_cleared` 브로드캐스트.
+- **`DELETE /api/missions`:** 전체 미션·열원 DB 및 로컬 스냅샷을 삭제하고 `{ "deleted_missions", "deleted_embers", "deleted_snapshots" }` 반환 및 `db_reset` 브로드캐스트 (`RUNNING` 미션이 있으면 `409 Conflict`).
 
 ### 5.3 WebSocket 푸시 (`ws://<WEB_IP>:8000/ws/client`)
 
@@ -674,13 +692,14 @@ string message                      # 상세 로그 또는 실패 사유
 | 1차 | `ros_status` | `{ "ros_connected": bool }` |
 | 1차 | `robot_pose` | `{ "x": float, "y": float, "yaw": float }` |
 | 1차 | `mission_state` | `{ "mission_id": string \| null, "state": MissionState, "reason": MissionEndReason, "current_waypoint_index": int, "total_waypoints": int }` |
-| 1차 | `ember_confirmed` | `4.3` `POST /api/embers` 응답 객체와 동일 (`id`, `mission_id`, `stage`, `x`, `y`, `z`, `max_temp_c`, `confidence`, `algorithm`, `rgb_url`, `thermal_url`, `before_rgb_url`, `before_thermal_url`, `detected_at`) |
+| 1차 | `ember_confirmed` | `4.3` `POST /api/embers` 응답 객체와 동일 (`Ember`, 3차 진압 필드 6개 포함) |
 | 2차 | `suspect_detected` | `{ "mission_id": string, "x": float, "y": float, "z": float, "max_temp_c": float, "confidence": float }` |
 | 2차 확장 | `ember_recorded` | `4.3` `POST /api/embers` 응답 객체 (`stage == "suspect"` DB 저장 시 푸시, 재발화 방지용 사후 확인 마커/로그 반영) |
+| 3차 | `ember_suppression` | `POST /api/embers/suppression` 응답 객체 (`Ember`, 진압 상태·횟수·온도·스냅샷 URL 갱신 반영) |
 | 2차 | `algorithm_changed` | `{ "algorithm": VisionAlgorithm, "ready": bool, "message": string }` |
 | 2차 확장 | `map_updated` | `MapMeta` (`image_url`, `width_px`, `height_px`, `resolution`, `origin_x`, `origin_y`) |
 | 2차 확장 | `visited_cleared` | `{ "cleared": true }` |
-| 2차 확장 | `db_reset` | `DELETE /api/missions` 응답 요약 객체 (미션·열원 DB 초기화 완료 알림) |
+| 2차 확장 | `db_reset` | `DELETE /api/missions` 응답 요약 객체 (`deleted_missions`, `deleted_embers`, `deleted_snapshots`) |
 
 - *(2차 UI 규약)* 프론트엔드는 `ember_confirmed` 수신 또는 `mission_state`가 `"PATROL"` / `"IDLE"`로 복귀 시 현재 표시 중인 임시 의심 마커(`suspect_detected`)를 해제합니다.
 
@@ -715,9 +734,15 @@ CREATE TABLE IF NOT EXISTS embers (
     algorithm           TEXT NOT NULL DEFAULT 'opencv' CHECK (algorithm IN ('opencv', 'yolo')),
     rgb_url             TEXT NOT NULL DEFAULT '',   -- /static/snapshots/..._rgb.jpg (스냅샷 없는 suspect는 '')
     thermal_url         TEXT NOT NULL DEFAULT '',   -- /static/snapshots/..._thermal.jpg (스냅샷 없는 suspect는 '')
-    before_rgb_url      TEXT,                       -- [2차] 굴착 전 RGB (1차 NULL)
-    before_thermal_url  TEXT,                       -- [2차] 굴착 전 열화상 (1차 NULL)
-    detected_at         TEXT NOT NULL,              -- ISO 8601 UTC
+    before_rgb_url          TEXT,                   -- [2차] 굴착 전 RGB (1차 NULL)
+    before_thermal_url      TEXT,                   -- [2차] 굴착 전 열화상 (1차 NULL)
+    detected_at             TEXT NOT NULL,          -- ISO 8601 UTC
+    suppression_status      TEXT,                   -- [3차] 'SUPPRESSED' | 'MANUAL_REQUIRED' (NULL = 미진압)
+    suppression_attempts    INTEGER,                -- [3차] 물 분사 시도 횟수
+    suppressed_rgb_url      TEXT,                   -- [3차] 진압 후 RGB 스냅샷 URL
+    suppressed_thermal_url  TEXT,                   -- [3차] 진압 후 열화상 스냅샷 URL
+    suppressed_temp_c       REAL,                   -- [3차] 진압 후 측정 최고 온도 (°C)
+    suppressed_at           TEXT,                   -- [3차] 진압 보고 시각 (ISO 8601 UTC)
     FOREIGN KEY (mission_id) REFERENCES missions(id) ON DELETE CASCADE
 );
 
@@ -728,9 +753,9 @@ CREATE INDEX IF NOT EXISTS idx_missions_created_at ON missions(created_at DESC);
 ### 6.2 로컬 파일 저장소 규약
 
 - **스냅샷 저장 디렉터리:** `web/backend/static/snapshots/`
-- **정적 맵 디렉터리:** `web/backend/static/maps/topview_map.png` 및 `web/backend/static/maps/map_meta.json` (PC A `isaac_sim/export_topview_map.py`로 추출해 공유; 메타 파일은 `map_meta.json`으로 배치)
+- **정적 맵 디렉터리:** `web/backend/static/maps/` (`topview_map_<ms>_<4hex>.png` 버전 파일 및 `map_meta.json` — PC A `run_standalone*.py` / `export_topview_map.py` 기동 시 `POST /api/map`으로 자동 업로드)
 - **파일명 규칙:** `{mission_id}_{ember_id}_{type}.jpg`
-  - `type` 값: `rgb` | `thermal` | *(2차)* `before_rgb` | `before_thermal`
+  - `type` 값: `rgb` | `thermal` | *(2차)* `before_rgb` | `before_thermal` | *(3차)* `suppressed_rgb` | `suppressed_thermal`
 - **FastAPI 정적 마운트:** `app.mount("/static", StaticFiles(directory="static"), name="static")`
 
 ---
@@ -743,6 +768,7 @@ export type MissionState = "IDLE" | "PATROL" | "APPROACH" | "EXCAVATE" | "VERIFY
 export type MissionEndReason = "COMPLETED" | "STOPPED" | "FAILED" | null;
 export type VisionAlgorithm = "opencv" | "yolo";
 export type EmberStage = "suspect" | "confirmed";
+export type SuppressionStatus = "SUPPRESSED" | "MANUAL_REQUIRED";
 
 export interface Waypoint {
   x: number;
@@ -789,6 +815,18 @@ export interface Ember {
   before_rgb_url: string | null;
   before_thermal_url: string | null;
   detected_at: string;
+  suppression_status?: SuppressionStatus | null;
+  suppression_attempts?: number | null;
+  suppressed_rgb_url?: string | null;
+  suppressed_thermal_url?: string | null;
+  suppressed_temp_c?: number | null;
+  suppressed_at?: string | null;
+}
+
+export interface DatabaseResetResponse {
+  deleted_missions: number;
+  deleted_embers: number;
+  deleted_snapshots: number;
 }
 
 export interface SystemStatus {
@@ -818,6 +856,7 @@ export type ClientWsMessage =
     }
   | { type: "ember_confirmed"; timestamp: string; payload: Ember }
   | { type: "ember_recorded"; timestamp: string; payload: Ember }
+  | { type: "ember_suppression"; timestamp: string; payload: Ember }
   | {
       type: "suspect_detected";
       timestamp: string;
@@ -834,7 +873,10 @@ export type ClientWsMessage =
       type: "algorithm_changed";
       timestamp: string;
       payload: { algorithm: VisionAlgorithm; ready: boolean; message: string };
-    };
+    }
+  | { type: "map_updated"; timestamp: string; payload: MapMeta }
+  | { type: "visited_cleared"; timestamp: string; payload: { cleared: boolean } }
+  | { type: "db_reset"; timestamp: string; payload: DatabaseResetResponse };
 ```
 
 ---
@@ -845,7 +887,8 @@ export type ClientWsMessage =
   - `/camera/rgb`(`rgb8`), `/camera/depth`(`32FC1`, m), `/camera/semantic`(`32SC1`), `/camera/camera_info` 모두 `frame_id: "camera_optical_frame"`, `640×480 @ 10~15Hz`, `BEST_EFFORT` 확인
   - `/camera/semantic_labels` JSON 발행 및 `"exposed_ember"` 라벨 포함 확인
   - `topview_map.png` + `origin_x`, `origin_y`, `resolution` 메타값 D에게 전달
-  - *(2차)* 팔 브리지가 `/excavate/arm_command` 구독·`/excavate/arm_status` 20Hz 발행(1.4절) 및 `EXPOSE` 시 `soil_cover` 제거 확인
+  - *(2차)* 팔 브리지가 `/excavate/arm_command` 구독·`/excavate/arm_status` 20Hz 발행(1.4절) 및 `DIGGING` 중 `LitterRake` 물리 쓸기·`EXPOSE` 로그 확인
+  - *(3차)* 팔 브리지(`SprayController`)가 `/spray/command` 구독·`/spray/status` 2Hz 발행(2.8절) 및 착탄 시 잔불·연기 소멸 확인
   - *(2차)* 2차 맵 `/camera/semantic_labels`에 `"buried_ember_zone"`, `"soil_cover"` 라벨 포함 확인
 - **[B] 비전 (`ember_vision/`):**
   - `/camera/thermal_fake`를 `RELIABLE` + `bgr8`로 발행하고 `web_video_server`에서 `/camera/rgb`와 함께 정상 송출 확인
