@@ -1,0 +1,173 @@
+#usda 1.0
+(
+    defaultPrim = "spot"
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+
+over "spot" (
+    prepend references = @./spot.usd@</spot>
+)
+{
+    over "body"
+    {
+        point3f physics:centerOfMass = (0.09363215, -0.001131561, 0.08146146)
+        float3 physics:diagonalInertia = (0.35748696, 1.4363091, 1.6666416)
+        float physics:mass = 24.77506
+        quatf physics:principalAxes = (0.70105153, -0.68276006, -0.14616331, -0.14491971)
+
+        def Xform "arm0_link_sh0"
+        {
+            matrix4d xformOp:transform = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0.2919999957084656, 0, 0.18799999356269836, 1) )
+            uniform token[] xformOpOrder = ["xformOp:transform"]
+
+            over "visuals" (
+                prepend references = @./spot_with_arm.usd@</spot/arm0_link_sh0/visuals>
+            )
+            {
+            }
+        }
+
+        def Xform "arm0_link_sh1"
+        {
+            matrix4d xformOp:transform = ( (-0.9396926207859091, 0, 0.342020143325669, 0), (0, 1, 0, 0), (-0.342020143325669, 0, -0.9396926207859091, 0), (0.2919999957084656, 0, 0.18799999356269836, 1) )
+            uniform token[] xformOpOrder = ["xformOp:transform"]
+
+            over "visuals" (
+                prepend references = @./spot_with_arm.usd@</spot/arm0_link_sh1/visuals>
+            )
+            {
+            }
+        }
+
+        def Xform "arm0_link_el0"
+        {
+            matrix4d xformOp:transform = ( (0.9925461516413228, 0, -0.12186934340514732, 0), (0, 1, 0, 0), (0.12186934340514732, 0, 0.9925461516413228, 0), (-0.02608594993039942, 0, 0.3037738097136626, 1) )
+            uniform token[] xformOpOrder = ["xformOp:transform"]
+
+            over "visuals" (
+                prepend references = @./spot_with_arm.usd@</spot/arm0_link_el0/visuals>
+            )
+            {
+            }
+        }
+
+        def Xform "arm0_link_el1"
+        {
+            matrix4d xformOp:transform = ( (0.9925461516413228, 0, -0.12186934340514732, 0), (0, 1, 0, 0), (0.12186934340514732, 0, 0.9925461516413228, 0), (0.3833481015558063, 0, 0.32906486939525864, 1) )
+            uniform token[] xformOpOrder = ["xformOp:transform"]
+
+            over "visuals" (
+                prepend references = @./spot_with_arm.usd@</spot/arm0_link_el1/visuals>
+            )
+            {
+            }
+        }
+
+        def Xform "arm0_link_wr0"
+        {
+            matrix4d xformOp:transform = ( (1.0000000000000007, 0, 2.914335439641036e-16, 0), (0, 1, 0, 0), (-2.914335439641036e-16, 0, 1.0000000000000007, 0), (0.3833481015558063, 0, 0.32906486939525864, 1) )
+            uniform token[] xformOpOrder = ["xformOp:transform"]
+
+            over "visuals" (
+                prepend references = @./spot_with_arm.usd@</spot/arm0_link_wr0/visuals>
+            )
+            {
+            }
+        }
+
+        def Xform "arm0_link_wr1"
+        {
+            matrix4d xformOp:transform = ( (1.0000000000000007, 0, 2.914335439641036e-16, 0), (0, 1, 0, 0), (-2.914335439641036e-16, 0, 1.0000000000000007, 0), (0.3833481015558063, 0, 0.32906486939525864, 1) )
+            uniform token[] xformOpOrder = ["xformOp:transform"]
+
+            over "visuals" (
+                prepend references = @./spot_with_arm.usd@</spot/arm0_link_wr1/visuals>
+            )
+            {
+            }
+
+            def Xform "rake"
+            {
+                def Cube "mount" (
+                    prepend apiSchemas = ["PhysicsCollisionAPI"]
+                )
+                {
+                    color3f[] primvars:displayColor = [(0.24, 0.26, 0.28)]
+                    double size = 1
+                    float3 xformOp:scale = (0.26, 0.04, 0.03)
+                    double3 xformOp:translate = (0.17, 0, -0.055)
+                    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+                }
+
+                def Cube "bar" (
+                    prepend apiSchemas = ["PhysicsCollisionAPI"]
+                )
+                {
+                    color3f[] primvars:displayColor = [(0.24, 0.26, 0.28)]
+                    double size = 1
+                    float3 xformOp:scale = (0.025, 0.24, 0.03)
+                    double3 xformOp:translate = (0.3, 0, -0.055)
+                    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+                }
+
+                def Cube "tooth0" (
+                    prepend apiSchemas = ["PhysicsCollisionAPI"]
+                )
+                {
+                    color3f[] primvars:displayColor = [(0.24, 0.26, 0.28)]
+                    double size = 1
+                    float3 xformOp:scale = (0.02, 0.015, 0.09)
+                    double3 xformOp:translate = (0.3, -0.10500000000000001, -0.1)
+                    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+                }
+
+                def Cube "tooth1" (
+                    prepend apiSchemas = ["PhysicsCollisionAPI"]
+                )
+                {
+                    color3f[] primvars:displayColor = [(0.24, 0.26, 0.28)]
+                    double size = 1
+                    float3 xformOp:scale = (0.02, 0.015, 0.09)
+                    double3 xformOp:translate = (0.3, -0.035, -0.1)
+                    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+                }
+
+                def Cube "tooth2" (
+                    prepend apiSchemas = ["PhysicsCollisionAPI"]
+                )
+                {
+                    color3f[] primvars:displayColor = [(0.24, 0.26, 0.28)]
+                    double size = 1
+                    float3 xformOp:scale = (0.02, 0.015, 0.09)
+                    double3 xformOp:translate = (0.3, 0.035, -0.1)
+                    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+                }
+
+                def Cube "tooth3" (
+                    prepend apiSchemas = ["PhysicsCollisionAPI"]
+                )
+                {
+                    color3f[] primvars:displayColor = [(0.24, 0.26, 0.28)]
+                    double size = 1
+                    float3 xformOp:scale = (0.02, 0.015, 0.09)
+                    double3 xformOp:translate = (0.3, 0.10500000000000001, -0.1)
+                    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+                }
+            }
+        }
+
+        def Xform "arm0_link_fngr"
+        {
+            matrix4d xformOp:transform = ( (1.0000000000000007, 0, 2.914335439641036e-16, 0), (0, 1, 0, 0), (-2.914335439641036e-16, 0, 1.0000000000000007, 0), (0.5007981004113972, 0, 0.3438848695520189, 1) )
+            uniform token[] xformOpOrder = ["xformOp:transform"]
+
+            over "visuals" (
+                prepend references = @./spot_with_arm.usd@</spot/arm0_link_fngr/visuals>
+            )
+            {
+            }
+        }
+    }
+}
+

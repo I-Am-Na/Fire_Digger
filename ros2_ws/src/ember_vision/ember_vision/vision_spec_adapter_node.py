@@ -3,7 +3,8 @@
       stage 판정(default_stage=auto): 노출 확정 온도 미만 열원(지중 잔불)·연기 → suspect, 이상 → confirmed.
       다른 미션의 /hotspot/suspects 와, 백엔드 DB 기준(수평 거리)으로 이미 보고한 열원과 같은 자리는 보내지 않는다.
       /vision/capture_verify 실패 message 는 "<코드>: <상세>" (VERIFY_ERROR_CODES, 굴착 서비스의 OBSTRUCTION 과 같은 방식).
-연동: /ember/detected, /vision/capture_verify, /vision/set_algorithm, /vision/algorithm_status.
+      capture_verify 의 ROI 온도는 /camera/depth 로 목표와 비슷한 깊이의 픽셀만 잰다 (뒤쪽 먼 열원 혼입 방지).
+연동: /ember/detected, /vision/capture_verify, /vision/set_algorithm, /vision/algorithm_status, /camera/depth.
 """
 from __future__ import annotations
 
@@ -38,10 +39,12 @@ VERIFY_ERROR_CODES = {
     'NO_CAMERA': ('camera_info 또는 카메라 프레임 없음', '잠시 후 재시도, 계속되면 포기'),
     'NO_TF': ('map -> 카메라 TF 조회 실패', '잠시 후 재시도, 계속되면 포기'),
     'SNAPSHOT_FAILED': ('스냅샷 저장 실패', '포기'),
-    'BAD_MODE': ('mode 가 BEFORE_EXCAVATE / AFTER_EXCAVATE 가 아님', '포기 (호출 오류)'),
+    'BAD_MODE': ('mode 가 BEFORE_EXCAVATE / AFTER_EXCAVATE / AFTER_SUPPRESS 가 아님', '포기 (호출 오류)'),
     'NOT_PROJECTED': ('목표 투영 없이 잰 값 (내부 오류)', '포기'),
 }
 
+
+VERIFY_MODES = ('BEFORE_EXCAVATE', 'AFTER_EXCAVATE', 'AFTER_SUPPRESS')
 
 SAME_FRAME_DETAIL = 'AFTER_EXCAVATE requires a newer thermal frame than BEFORE_EXCAVATE'
 
@@ -53,11 +56,19 @@ def verify_error(code: str, detail: str) -> str:
     return f'{code}: {detail}'
 
 
-def measure_target(temps, ambient_c, pt_opt, intr, roi_radius_m):
+def depth_gate_mask(depth, target_z, gate_m):
+    """목표 깊이 ±gate_m 안의 픽셀만 True. 깊이가 없는 픽셀(하늘·무효)은 제외한다."""
+    d = np.asarray(depth, np.float32)
+    return np.isfinite(d) & (d > 0.0) & (np.abs(d - float(target_z)) <= float(gate_m))
+
+
+def measure_target(temps, ambient_c, pt_opt, intr, roi_radius_m, depth=None, depth_gate_m=0.0):
     """카메라(optical) 좌표의 목표 지점을 열화상에 투영해 ROI 최고 온도를 잰다 -> (Measurement | None, 사유).
 
     목표가 카메라 뒤이거나 화면 밖이면 재지 않는다. 화면 밖 목표를 가장자리 픽셀로 재면
     열이 없다고 잘못 판정하기 때문이다.
+    depth(H×W, m)와 depth_gate_m>0 이면 목표 깊이 ±depth_gate_m 안의 픽셀만 잰다. 가까이 서면 ROI 가
+    커져 화면 뒤쪽(지평선)의 먼 열원까지 들어오기 때문이다.
     """
     z = float(pt_opt[2])
     if z <= 0.05:
@@ -68,7 +79,10 @@ def measure_target(temps, ambient_c, pt_opt, intr, roi_radius_m):
         where = '' if uv is None else f' (u={uv[0]:.0f}, v={uv[1]:.0f}, image {w}x{h})'
         return None, verify_error('OUT_OF_FOV', f'Suspect point is outside camera FOV{where}')
     r_px = max(8.0, roi_radius_m * intr.fx / z)
-    m = measure_roi(temps, ambient_c, uv[0], uv[1], r_px, method='projected')
+    valid = None
+    if depth is not None and depth_gate_m > 0.0 and np.shape(depth) == temps.shape:
+        valid = depth_gate_mask(depth, z, depth_gate_m)
+    m = measure_roi(temps, ambient_c, uv[0], uv[1], r_px, method='projected', valid=valid)
     if m is None:
         return None, verify_error('NO_VALID_PIXELS', 'Projected ROI has no valid thermal pixels')
     return m, ''
@@ -107,7 +121,9 @@ class SpecAdapterCore:
         expose_confirm_temp_c: float = 180.0,
         expose_confirm_dt_k: float = 120.0,
         confirmed_merge_radius_m: float = 0.8,
+        suppressed_max_temp_c: float = 100.0,
     ):
+        self.suppressed_max_temp_c = float(suppressed_max_temp_c)
         self.merge_radius_m = float(merge_radius_m)
         # 백엔드 SUSPECT_PROMOTE_RADIUS_M 과 같은 값: 이 안의 suspect 는 이미 보고한 confirmed 와 같은 열원
         self.confirmed_merge_radius_m = float(confirmed_merge_radius_m)
@@ -329,9 +345,9 @@ class SpecAdapterCore:
         temp_c = round(float(max_temp_c), 2)
         dt_k = float(peak_dt_k)
 
-        if mode_u not in ('BEFORE_EXCAVATE', 'AFTER_EXCAVATE'):
+        if mode_u not in VERIFY_MODES:
             return False, False, verify_error(
-                'BAD_MODE', f"Unsupported mode '{mode}' (expected BEFORE_EXCAVATE or AFTER_EXCAVATE)"), None
+                'BAD_MODE', f"Unsupported mode '{mode}' (expected one of {', '.join(VERIFY_MODES)})"), None
 
         if measurement_method != 'projected':
             return (
@@ -341,6 +357,11 @@ class SpecAdapterCore:
                              f'Target ROI projection required (got method={measurement_method})'),
                 None,
             )
+
+        if mode_u == 'AFTER_SUPPRESS':     # verified = 진압됨. /ember/detected 는 다시 보내지 않는다
+            suppressed = temp_c < self.suppressed_max_temp_c
+            word = 'suppressed' if suppressed else 'still hot'
+            return True, suppressed, f'AFTER_SUPPRESS {word} ({temp_c:.1f}C)', None
 
         if mode_u == 'BEFORE_EXCAVATE':
             self._pending_before = {
@@ -453,7 +474,10 @@ def _create_ros_node_class():
             dp('camera_frame', '')
             dp('camera_frame_convention', 'optical')
             dp('roi_radius_m', 0.3)
+            dp('depth_topic', '/camera/depth')
+            dp('roi_depth_gate_m', 0.5)              # ROI 안에서 목표 깊이 ±이 값 안의 픽셀만 측정 (0 이하면 끔)
             dp('expose_confirm_temp_c', 180.0)
+            dp('suppressed_max_temp_c', 100.0)
             dp('expose_confirm_dt_k', 120.0)
             dp('max_frame_age_s', 2.0)
 
@@ -471,6 +495,7 @@ def _create_ros_node_class():
                 require_patrol=bool(g('require_patrol')),
                 default_stage=str(g('default_stage')),
                 expose_confirm_temp_c=float(g('expose_confirm_temp_c')),
+                suppressed_max_temp_c=float(g('suppressed_max_temp_c')),
                 expose_confirm_dt_k=float(g('expose_confirm_dt_k')),
                 confirmed_merge_radius_m=float(g('confirmed_merge_radius_m')),
             )
@@ -480,6 +505,8 @@ def _create_ros_node_class():
             self._latest_thermal_raw_stamp: float | None = None
             self._latest_thermal_raw_rx_t: float | None = None
             self._intrinsics = None
+            self._latest_depth = None
+            self._latest_depth_rx_t: float | None = None
 
             self.tf_buffer = Buffer()
             self.tf_listener = TransformListener(self.tf_buffer, self)
@@ -502,6 +529,7 @@ def _create_ros_node_class():
             self.create_subscription(Image, g('thermal_color_topic'), self._on_thermal, reliable)
             self.create_subscription(Image, g('thermal_raw_topic'), self._on_thermal_raw, reliable)
             self.create_subscription(CameraInfo, g('camera_info_topic'), self._on_camera_info, qos_profile_sensor_data)
+            self.create_subscription(Image, g('depth_topic'), self._on_depth, qos_profile_sensor_data)
 
             # 탐지기가 latched 로 보내므로 실행 순서와 관계없이 현재 상태를 받는다
             self.create_subscription(String, g('internal_status_topic'), self._on_detector_status,
@@ -537,6 +565,27 @@ def _create_ros_node_class():
             now_mono = time.monotonic()
             self._latest_thermal_raw_stamp = stamp_s if stamp_s > 0.0 else now_mono
             self._latest_thermal_raw_rx_t = now_mono
+
+        def _on_depth(self, msg):
+            self._latest_depth = msg
+            self._latest_depth_rx_t = time.monotonic()
+
+        def _gate_depth(self, temps_shape):
+            """ROI 깊이 게이트에 쓸 최신 깊이(m). 꺼져 있거나 없거나 오래됐으면 None (게이트 없이 측정)."""
+            gate = float(self.get_parameter('roi_depth_gate_m').value)
+            msg, rx_t = self._latest_depth, self._latest_depth_rx_t
+            if gate <= 0.0:
+                return None, 0.0
+            if msg is None or rx_t is None or (
+                    self.max_frame_age_s > 0.0 and time.monotonic() - rx_t > self.max_frame_age_s):
+                self.get_logger().warn('깊이 프레임 없음/오래됨 → ROI 깊이 게이트 없이 측정', throttle_duration_sec=10.0)
+                return None, 0.0
+            depth = imgmsg_to_numpy(msg).astype(np.float32, copy=False)
+            if msg.encoding == '16UC1':
+                depth = depth / 1000.0
+            if depth.shape != temps_shape:
+                depth = cv2.resize(depth, (temps_shape[1], temps_shape[0]), interpolation=cv2.INTER_NEAREST)
+            return depth, gate
 
         @guarded
         def _on_camera_info(self, msg):
@@ -663,7 +712,8 @@ def _create_ros_node_class():
                 pt_frame = apply_rt(r_cam, t_cam, np.asarray(suspect_xyz, dtype=float))
                 pt_opt = self.r_opt_to_frame.T @ pt_frame
                 intr = self._intrinsics.scaled_to(temps.shape[1], temps.shape[0])
-                m, note = measure_target(temps, ambient_c, pt_opt, intr, self.roi_radius_m)
+                depth, gate = self._gate_depth(temps.shape)
+                m, note = measure_target(temps, ambient_c, pt_opt, intr, self.roi_radius_m, depth, gate)
                 return m, frame_stamp, note
             except TransformException as exc:
                 self.get_logger().warn(f'CaptureVerify TF 조회 실패({self.target_frame}->{cam_frame}): {exc}')
@@ -675,7 +725,7 @@ def _create_ros_node_class():
             mission_id = str(req.mission_id).strip() or self.core.mission_id or 'standalone'
             suspect_xyz = (float(req.suspect_point.x), float(req.suspect_point.y), float(req.suspect_point.z))
 
-            if mode_u not in ('BEFORE_EXCAVATE', 'AFTER_EXCAVATE'):
+            if mode_u not in VERIFY_MODES:
                 resp.success = False
                 resp.verified = False
                 resp.max_temp_c = 0.0
@@ -709,7 +759,7 @@ def _create_ros_node_class():
                         self.get_logger().warn(f'/vision/capture_verify 거부: {resp.message}')
                         return resp
 
-            tag = 'before' if mode_u == 'BEFORE_EXCAVATE' else 'after'
+            tag = {'BEFORE_EXCAVATE': 'before', 'AFTER_EXCAVATE': 'after', 'AFTER_SUPPRESS': 'suppressed'}[mode_u]
             saved = self._capture_snapshots(mission_id, tag)
             if saved is None:
                 resp.success = False

@@ -4,10 +4,11 @@
  */
 
 export type MissionStatus = "RUNNING" | "COMPLETED" | "STOPPED" | "FAILED";
-export type MissionState = "IDLE" | "PATROL" | "APPROACH" | "EXCAVATE" | "VERIFY";
+export type MissionState = "IDLE" | "PATROL" | "APPROACH" | "EXCAVATE" | "VERIFY" | "SPRAY";
 export type MissionEndReason = "COMPLETED" | "STOPPED" | "FAILED" | null;
 export type VisionAlgorithm = "opencv" | "yolo";
 export type EmberStage = "suspect" | "confirmed";
+export type SuppressionStatus = "SUPPRESSED" | "MANUAL_REQUIRED";
 
 export interface Waypoint {
   x: number;
@@ -54,6 +55,12 @@ export interface Ember {
   before_rgb_url: string | null;
   before_thermal_url: string | null;
   detected_at: string;
+  suppression_status?: SuppressionStatus | null;
+  suppression_attempts?: number | null;
+  suppressed_rgb_url?: string | null;
+  suppressed_thermal_url?: string | null;
+  suppressed_temp_c?: number | null;
+  suppressed_at?: string | null;
 }
 
 export interface SystemStatus {
@@ -147,6 +154,7 @@ export type ClientWsMessage =
     }
   | { type: "ember_confirmed"; timestamp: string; payload: Ember }
   | { type: "ember_recorded"; timestamp: string; payload: Ember }
+  | { type: "ember_suppression"; timestamp: string; payload: Ember }
   | { type: "suspect_detected"; timestamp: string; payload: SuspectPoint }
   | {
       type: "algorithm_changed";

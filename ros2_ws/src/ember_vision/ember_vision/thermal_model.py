@@ -265,7 +265,7 @@ class ThermalSimulator:
         return out
 
     def render(self, seg_ids, id_to_label, valid_mask=None, points=None, ground_truth=None,
-               elapsed_s=None):
+               elapsed_s=None, extinguished=None, extinguish_radius_m=0.5):
         """seg_ids(H,W 정수) -> 온도(°C, float32).
 
         valid_mask: False 인 픽셀(하늘 등)은 주변 온도 - 10 K 로 둔다.
@@ -276,6 +276,15 @@ class ThermalSimulator:
         seg_ids = np.asarray(seg_ids)
         h, w = seg_ids.shape[:2]
         hs = self.p.heat_spread
+        cooled, sources_near = None, None
+        if extinguished:            # 진압된 지점(map x,y,z): 열 확산의 열원에서 빼고 그 자리 픽셀을 식힌다
+            def sources_near(pos):
+                return any(math.hypot(pos[0] - e[0], pos[1] - e[1]) <= extinguish_radius_m
+                           for e in extinguished)
+            if points is not None:
+                cooled = np.zeros((h, w), bool)
+                for e in extinguished:
+                    cooled |= np.hypot(points[..., 0] - e[0], points[..., 1] - e[1]) <= extinguish_radius_m
         timed = hs.enabled and elapsed_s is not None and hs.time_constant_s > 0
         delta = np.zeros((h, w), np.float32)
         own_heat = np.zeros((h, w), np.float32)      # 열원 라벨이 이미 준 온도차
@@ -305,12 +314,17 @@ class ThermalSimulator:
                 delta = np.maximum(delta, layer * delta_k)
                 own_heat = np.maximum(own_heat, layer * delta_k)
         if hs.enabled and points is not None:
+            sources = self.heat_sources(seg_ids, id_to_label, points, ground_truth)
+            if sources_near is not None:
+                sources = [src for src in sources if not sources_near(src)]
             spread = heat_spread_delta(
-                points, self.heat_sources(seg_ids, id_to_label, points, ground_truth),
+                points, sources,
                 hs.length_m, hs.max_radius_m, absorption_map(seg_ids, id_to_label, hs.absorption),
                 elapsed_s, hs.time_constant_s)
             # 열원 자신은 라벨 온도로 이미 뜨거우므로 같은 열을 두 번 더하지 않는다
             delta = delta + np.maximum(spread - own_heat, 0.0)
+        if cooled is not None:
+            delta = np.where(cooled, 0.0, delta)
         temps = self.p.ambient_c + delta + self._ground_texture((h, w))
         if self.p.noise_k > 0:
             temps += self._rng.normal(0.0, self.p.noise_k, (h, w)).astype(np.float32)

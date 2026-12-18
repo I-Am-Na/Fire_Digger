@@ -160,3 +160,43 @@ def test_smoke_behind_a_ridge_is_not_paired_with_heat_in_front_of_it():
     assert len(smoke) == 1 and smoke[0].source == 'smoke' and not smoke[0].core_mask.any()
     assert math.isfinite(smoke[0].u) and math.isfinite(smoke[0].v)
     assert hot in blobs                                # 짝이 안 된 열원은 따로 보고된다
+
+
+def test_capture_verify_depth_gate_ignores_far_hot_pixels_inside_the_roi():
+    """가까이 서면 ROI 가 커져 뒤쪽 먼 열원이 들어온다. 깊이 게이트가 있으면 목표 깊이의 픽셀만 잰다."""
+    K = make_intrinsics()
+    temps = np.full((K.height, K.width), 20.0, np.float32)
+    depth = np.full((K.height, K.width), 1.0, np.float32)
+    temps[200:210, 300:310] = 285.0      # 목표 뒤 4.5 m 의 먼 열원 (같은 화면 위치)
+    depth[200:210, 300:310] = 4.5
+    p = np.array([0.0, 0.0, 1.0])        # 목표: 카메라 앞 1 m, 식은 자리
+    ungated, _ = measure_target(temps, 20.0, p, K, 0.3)
+    gated, note = measure_target(temps, 20.0, p, K, 0.3, depth, 0.5)
+    assert ungated.peak_c == 285.0       # 이전 동작: 먼 열원이 섞인다
+    assert note == '' and gated.peak_c < 30.0
+
+
+def test_capture_verify_depth_gate_keeps_the_target_heat():
+    K = make_intrinsics()
+    temps = np.full((K.height, K.width), 20.0, np.float32)
+    depth = np.full((K.height, K.width), 1.0, np.float32)
+    temps[238:242, 318:322] = 285.0      # 목표 위치에 아직 남은 열
+    m, note = measure_target(temps, 20.0, np.array([0.0, 0.0, 1.0]), K, 0.3, depth, 0.5)
+    assert note == '' and m.peak_c == 285.0
+
+
+def test_capture_verify_depth_gate_without_depth_or_gate_is_unchanged():
+    K = make_intrinsics()
+    temps = np.full((K.height, K.width), 20.0, np.float32)
+    temps[200, 300] = 285.0
+    p = np.array([0.0, 0.0, 1.0])
+    assert measure_target(temps, 20.0, p, K, 0.3, None, 0.5)[0].peak_c == 285.0
+    assert measure_target(temps, 20.0, p, K, 0.3, np.full(temps.shape, 4.5, np.float32), 0.0)[0].peak_c == 285.0
+
+
+def test_capture_verify_depth_gate_with_no_pixel_at_target_depth_is_no_valid_pixels():
+    K = make_intrinsics()
+    temps = np.full((K.height, K.width), 20.0, np.float32)
+    depth = np.full((K.height, K.width), np.nan, np.float32)
+    m, note = measure_target(temps, 20.0, np.array([0.0, 0.0, 1.0]), K, 0.3, depth, 0.5)
+    assert m is None and note.startswith('NO_VALID_PIXELS: ')

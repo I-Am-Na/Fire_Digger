@@ -50,12 +50,28 @@ CREATE TABLE IF NOT EXISTS embers (
     before_rgb_url      TEXT,
     before_thermal_url  TEXT,
     detected_at         TEXT NOT NULL,
+    suppression_status      TEXT,
+    suppression_attempts    INTEGER,
+    suppressed_rgb_url      TEXT,
+    suppressed_thermal_url  TEXT,
+    suppressed_temp_c       REAL,
+    suppressed_at           TEXT,
     FOREIGN KEY (mission_id) REFERENCES missions(id) ON DELETE CASCADE
 );
 
 CREATE INDEX IF NOT EXISTS idx_embers_mission_id ON embers(mission_id);
 CREATE INDEX IF NOT EXISTS idx_missions_created_at ON missions(created_at DESC);
 """
+
+
+SUPPRESSION_COLUMNS = {
+    "suppression_status": "TEXT",
+    "suppression_attempts": "INTEGER",
+    "suppressed_rgb_url": "TEXT",
+    "suppressed_thermal_url": "TEXT",
+    "suppressed_temp_c": "REAL",
+    "suppressed_at": "TEXT",
+}
 
 
 def get_connection(db_path: Path | None = None) -> sqlite3.Connection:
@@ -84,6 +100,9 @@ def init_db(db_path: Path | None = None) -> None:
             conn.execute(
                 "ALTER TABLE embers ADD COLUMN stage TEXT NOT NULL DEFAULT 'confirmed'"
             )
+        for name, sql_type in SUPPRESSION_COLUMNS.items():
+            if name not in cols:
+                conn.execute(f"ALTER TABLE embers ADD COLUMN {name} {sql_type}")
         conn.commit()
 
 
@@ -117,6 +136,7 @@ def _row_to_ember(row: sqlite3.Row) -> dict[str, Any]:
         "before_rgb_url": row["before_rgb_url"],
         "before_thermal_url": row["before_thermal_url"],
         "detected_at": row["detected_at"],
+        **{name: row[name] if name in keys else None for name in SUPPRESSION_COLUMNS},
     }
 
 
@@ -274,9 +294,7 @@ def list_embers_by_mission(
     with get_connection(db_path) as conn:
         rows = conn.execute(
             """
-            SELECT
-                id, mission_id, stage, x, y, z, max_temp_c, confidence, algorithm,
-                rgb_url, thermal_url, before_rgb_url, before_thermal_url, detected_at
+            SELECT *
             FROM embers
             WHERE mission_id = ?
             ORDER BY id ASC
@@ -298,9 +316,7 @@ def _find_nearby_ember(
     if stage_filter is not None:
         rows = conn.execute(
             """
-            SELECT
-                id, mission_id, stage, x, y, z, max_temp_c, confidence, algorithm,
-                rgb_url, thermal_url, before_rgb_url, before_thermal_url, detected_at
+            SELECT *
             FROM embers
             WHERE mission_id = ? AND stage = ?
             ORDER BY id ASC
@@ -310,9 +326,7 @@ def _find_nearby_ember(
     else:
         rows = conn.execute(
             """
-            SELECT
-                id, mission_id, stage, x, y, z, max_temp_c, confidence, algorithm,
-                rgb_url, thermal_url, before_rgb_url, before_thermal_url, detected_at
+            SELECT *
             FROM embers
             WHERE mission_id = ?
             ORDER BY id ASC
@@ -444,9 +458,7 @@ def create_ember_with_snapshots(
                 conn.commit()
                 updated = conn.execute(
                     """
-                    SELECT
-                        id, mission_id, stage, x, y, z, max_temp_c, confidence, algorithm,
-                        rgb_url, thermal_url, before_rgb_url, before_thermal_url, detected_at
+                    SELECT *
                     FROM embers WHERE id = ?
                     """,
                     (ember_id,),
@@ -547,6 +559,8 @@ def create_ember_with_snapshots(
             "before_thermal_url": before_thermal_url,
             "detected_at": detected_at,
         }
+        saved = conn.execute("SELECT * FROM embers WHERE id = ?", (ember_id,)).fetchone()
+        record.update({name: saved[name] for name in SUPPRESSION_COLUMNS})
         return _finish(record, True)
     except Exception as exc:
         logger.exception(
@@ -565,6 +579,61 @@ def create_ember_with_snapshots(
                 path.write_bytes(orig_bytes)
             except OSError as restore_exc:
                 logger.error("Failed to restore snapshot backup %s: %s", path, restore_exc)
+        raise
+    finally:
+        conn.close()
+
+
+def record_suppression(
+    *,
+    mission_id: str,
+    x: float,
+    y: float,
+    status: str,
+    attempts: int,
+    updated_at: str,
+    max_temp_c: float | None = None,
+    rgb_bytes: bytes | None = None,
+    thermal_bytes: bytes | None = None,
+    db_path: Path | None = None,
+    snapshots_dir: Path | None = None,
+) -> Optional[dict[str, Any]]:
+    """가장 가까운 확정 열원에 진압 결과와 스냅샷을 기록한다. 대상이 없으면 None."""
+    target_snap_dir = snapshots_dir or SNAPSHOTS_DIR
+    target_snap_dir.mkdir(parents=True, exist_ok=True)
+    created_files: list[Path] = []
+    backups: dict[Path, bytes] = {}
+    conn = get_connection(db_path)
+    try:
+        row = _find_nearby_ember(conn, mission_id, x, y, SUSPECT_PROMOTE_RADIUS_M, stage_filter="confirmed")
+        if row is None:
+            return None
+        ember_id = int(row["id"])
+        urls = {}
+        for kind, data in (("rgb", rgb_bytes), ("thermal", thermal_bytes)):
+            if data is None:
+                urls[kind] = None
+                continue
+            name = f"{mission_id}_{ember_id}_suppressed_{kind}.jpg"
+            _write_snapshot_safe(target_snap_dir / name, data, created_files, backups)
+            urls[kind] = f"/static/snapshots/{name}?v={int(time.time() * 1000)}"
+        conn.execute(
+            """
+            UPDATE embers
+            SET suppression_status = ?, suppression_attempts = ?, suppressed_rgb_url = ?,
+                suppressed_thermal_url = ?, suppressed_temp_c = ?, suppressed_at = ?
+            WHERE id = ?
+            """,
+            (status, attempts, urls["rgb"], urls["thermal"], max_temp_c, updated_at, ember_id),
+        )
+        conn.commit()
+        return _row_to_ember(conn.execute("SELECT * FROM embers WHERE id = ?", (ember_id,)).fetchone())
+    except Exception:
+        conn.rollback()
+        for path in created_files:
+            path.unlink(missing_ok=True)
+        for path, original in backups.items():
+            path.write_bytes(original)
         raise
     finally:
         conn.close()

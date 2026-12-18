@@ -5,7 +5,8 @@
 set -euo pipefail
 base="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export ISAAC_ROOT="${ISAAC_ROOT:-$HOME/isaacsim}"
-export ROS_DOMAIN_ID=116 ROS_DISTRO=jazzy RMW_IMPLEMENTATION=rmw_fastrtps_cpp
+# 혼자 시험할 때만 FIRE_DIGGER_DOMAIN_ID 로 바꾼다. 팀 연동 기본값은 116.
+export ROS_DOMAIN_ID="${FIRE_DIGGER_DOMAIN_ID:-116}" ROS_DISTRO=jazzy RMW_IMPLEMENTATION=rmw_fastrtps_cpp
 export PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1
 entry="$base/isaac_sim/run_standalone.py"
 for arg in "$@"; do

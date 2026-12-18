@@ -28,6 +28,7 @@ const FSM_STYLE: Record<MissionState, string> = {
   APPROACH: "bg-amber-500/15 text-amber-300 border-amber-500/40",
   EXCAVATE: "bg-orange-500/15 text-orange-300 border-orange-500/40",
   VERIFY: "bg-sky-500/15 text-sky-300 border-sky-500/40",
+  SPRAY: "bg-blue-500/20 text-blue-200 border-blue-400/60 animate-pulse",
 };
 
 export function TopBar({
@@ -125,7 +126,7 @@ export function TopBar({
           className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 font-semibold ${FSM_STYLE[fsmState]}`}
         >
           <Activity className="h-3.5 w-3.5" />
-          <span>FSM: {fsmState}</span>
+          <span>FSM: {fsmState === "SPRAY" ? "SPRAY (분사 중)" : fsmState}</span>
           {activeMissionId && totalWaypoints > 0 && (
             <span className="ml-1 rounded bg-black/30 px-1.5 py-0.5 font-mono text-[11px]">
               WP {Math.min(currentWaypointIndex, totalWaypoints)}/{totalWaypoints}

@@ -62,11 +62,12 @@ def preflight(args):
     for path in required:
         if path.suffix == ".py":
             compile(path.read_bytes(), str(path), "exec")
-    if os.getenv("ROS_DOMAIN_ID") != "116" or os.getenv("RMW_IMPLEMENTATION") != "rmw_fastrtps_cpp":
+    domain = os.getenv("FIRE_DIGGER_DOMAIN_ID") or "116"
+    if os.getenv("ROS_DOMAIN_ID") != domain or os.getenv("RMW_IMPLEMENTATION") != "rmw_fastrtps_cpp":
         raise SystemExit("저장소 루트에서 ./run_standalone.sh 로 실행하세요.")
     if args.debug:
         print(*required, sep="\n")
-    print(f"[PC A] 파일 {len(required)}개 확인 · ROS_DOMAIN_ID=116 · {SCENE}")
+    print(f"[PC A] 파일 {len(required)}개 확인 · ROS_DOMAIN_ID={domain} · {SCENE}")
 
 
 def load_module(path, **options):

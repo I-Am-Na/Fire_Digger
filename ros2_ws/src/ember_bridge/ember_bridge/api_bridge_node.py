@@ -1,8 +1,8 @@
 """PC B ROS 2 ↔ 개인 PC FastAPI 백엔드 실시간 브리지 노드 (api_bridge_node).
 
-구독: /odom(BEST_EFFORT), /mission/state(TRANSIENT_LOCAL), /ember/detected(RELIABLE), /vision/algorithm_status
+구독: /odom(BEST_EFFORT), /mission/state(TRANSIENT_LOCAL), /ember/detected(RELIABLE), /ember/suppression(RELIABLE), /vision/algorithm_status
 발행: /mission/command(RELIABLE), /vision/set_algorithm(RELIABLE)
-외부 연동: ws://<WEB_IP>:8000/ws/ros 양방향 중계(2초 heartbeat, 자동 재연결) 및 POST /api/embers 멀티파트 업로드.
+외부 연동: ws://<WEB_IP>:8000/ws/ros 양방향 중계(2초 heartbeat, 자동 재연결) 및 POST /api/embers·/api/embers/suppression 멀티파트 업로드.
 
 설계 의도:
 - 주행(15Hz 실시간)·비전(연산 집약)·미션 FSM과 네트워크 I/O(WS/JPEG 업로드)를 노드로 분리해
@@ -20,6 +20,7 @@ from typing import Any
 
 from .bridge_core import (
     OutboundWsBuffer,
+    build_suppression_upload_spec,
     build_suspect_upload_spec,
     build_ws_envelope,
     classify_ember_detected,
@@ -29,6 +30,7 @@ from .bridge_core import (
     parse_mission_state_for_ws,
     translate_ws_to_ros,
     upload_confirmed_ember,
+    upload_suppression,
 )
 
 
@@ -59,6 +61,7 @@ def _create_node_class():
             dp('mission_command_topic', '/mission/command')
             dp('ember_detected_topic', '/ember/detected')
             dp('set_algorithm_topic', '/vision/set_algorithm')
+            dp('ember_suppression_topic', '/ember/suppression')
             dp('algorithm_status_topic', '/vision/algorithm_status')
 
             g = lambda n: self.get_parameter(n).value  # noqa: E731
@@ -93,6 +96,7 @@ def _create_node_class():
             self.create_subscription(String, g('mission_state_topic'), self._on_mission_state, latched)
             self.create_subscription(String, g('ember_detected_topic'), self._on_ember_detected, reliable)
             self.create_subscription(String, g('algorithm_status_topic'), self._on_algo_status, latched)
+            self.create_subscription(String, g('ember_suppression_topic'), self._on_suppression, reliable)
 
             self._bg_thread = threading.Thread(target=self._run_async_loop, name='api_bridge_io', daemon=True)
             self._bg_thread.start()
@@ -140,6 +144,13 @@ def _create_node_class():
                 self.get_logger().warn(f'잘못된 /mission/state JSON 무시: {msg.data[:120]}')
                 return
             self._enqueue_ws('mission_state', payload)
+
+        def _on_suppression(self, msg: String) -> None:
+            spec = build_suppression_upload_spec(msg.data)
+            if spec is None:
+                self.get_logger().warn(f'잘못된 /ember/suppression JSON 무시: {msg.data[:120]}')
+                return
+            self._enqueue_upload(spec)
 
         def _on_algo_status(self, msg: String) -> None:
             payload = parse_algorithm_status_for_ws(msg.data)
@@ -300,6 +311,15 @@ def _create_node_class():
                     self.get_logger().info(f'/vision/set_algorithm 발행: {payload_str}')
 
         async def _upload_ember_task(self, spec: dict[str, Any]) -> None:
+            if spec.get('kind') == 'suppression':
+                ok, result = await upload_suppression(
+                    self.backend_http_url, spec,
+                    timeout_sec=self.upload_timeout_sec, retries=self.upload_retries)
+                if ok:
+                    self.get_logger().info(f"진압 결과 업로드 성공: {spec['status']}")
+                else:
+                    self.get_logger().error(f'진압 결과 업로드 실패: {result}')
+                return
             ok, result = await upload_confirmed_ember(
                 self.backend_http_url,
                 spec,

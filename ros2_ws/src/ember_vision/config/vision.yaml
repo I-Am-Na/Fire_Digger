@@ -26,7 +26,7 @@ thermal_sim_node:
     camera_frame_convention: optical
     heat_spread:                # 열원 거리에 따른 열 확산. 열원 위치는 launch 인자 ground_truth_file,
       enabled: true            # 없으면 화면에 보이는 hot 라벨의 3D 중심
-      length_m: 1.0             # dT(r) = peak_dT * exp(-r / length_m)
+      length_m: 1.0             # dT(r) = peak_dT * exp(-r / length_m)+
       max_radius_m: 5.0         # 이보다 먼 곳은 영향 없음
       time_constant_s: 0.0      # 0: 이미 다 퍼진 상태. 60 이면 켠 뒤 약 1분에 걸쳐 서서히 퍼진다
       absorption: ["grass:1.0", "tree:0.8", "rock:0.5", "sky:0.0"]   # "라벨:흡수 계수", 없는 라벨은 1.0
@@ -81,7 +81,10 @@ vision_spec_adapter_node:
     camera_frame: ""
     camera_frame_convention: optical
     roi_radius_m: 0.3
+    depth_topic: /camera/depth
+    roi_depth_gate_m: 0.5             # ROI 안에서 목표 깊이 ±이 값(m) 안의 픽셀만 측정. 뒤쪽 먼 열원 혼입 방지 (0 이하면 끔)
     expose_confirm_temp_c: 180.0      # 노출 잔불 최종 확정 절대 온도 기준 (°C)
+    suppressed_max_temp_c: 100.0      # 분사 후 이 온도 미만이면 진압 확인 (°C)
     expose_confirm_dt_k: 120.0        # 노출 잔불 최종 확정 주변 대비 온도차 기준 (K)
     max_frame_age_s: 2.0              # 열화상 프레임 최대 허용 경과 시간 (s)
     confirmed_merge_radius_m: 1.2     # 보고한 confirmed 의 이 수평 거리 안 suspect 는 보내지 않음 (중복 의심 탐지 차단)

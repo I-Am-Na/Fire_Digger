@@ -30,7 +30,8 @@ def generate_launch_description():
         DeclareLaunchArgument('ground_truth_file', default_value=os.path.normpath(GROUND_TRUTH),
                               description='가상 열화상 열원 위치 파일 (PC A 씬과 같은 배치)'),
 
-        SetEnvironmentVariable('ROS_DOMAIN_ID', '116'),
+        # 혼자 시험할 때만 FIRE_DIGGER_DOMAIN_ID 로 바꾼다. 팀 연동 기본값은 116.
+        SetEnvironmentVariable('ROS_DOMAIN_ID', os.environ.get('FIRE_DIGGER_DOMAIN_ID') or '116'),
         SetEnvironmentVariable('RMW_IMPLEMENTATION', 'rmw_fastrtps_cpp'),
         SetEnvironmentVariable('ROS_AUTOMATIC_DISCOVERY_RANGE', 'SUBNET'),
 
