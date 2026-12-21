@@ -1,5 +1,11 @@
 # 🔥 [두산로보틱스 ROKEY 10기 / 협동-3 / A-3조(Team A3E · 팀 에이스)] <br/> 🤖 Fire_Digger
 
+<div align="center">
+  <img src="docs/images/hero_banner.png" alt="Fire_Digger Hero Banner" width="100%"/>
+</div>
+
+<br/>
+
 ### 산불 지중 잔불 탐지 · 굴착 · 소화 4족 보행 로봇 관제 시스템
 
 **NVIDIA Isaac Sim + ROS 2 Jazzy + FastAPI + React (Vite)** 기반의 3-PC 유선 LAN 분산 자율 순찰 및 잔불 진압 관제 시스템입니다.  
@@ -33,11 +39,19 @@
 
 ## 🎬 시연 영상 (Demo Video)
 
-> **60초 통합 시연:** 산악 험지 RL 자율 순찰 → 지중 잔불 의심 탐지 → 7-DOF 팔·갈퀴 굴착 → 물 분사 소화 진압 → 열화상 온도 재검증 및 웹 관제 실시간 연동
+> **3차 통합 풀사이클 시연:** 산악 험지 RL 자율 순찰 → 지중 잔불 의심 탐지 → 7-DOF 팔·갈퀴 굴착 → 물 분사 소화 진압 → 열화상 온도 재검증
+
+<div align="center">
+  <img src="docs/images/3차통합최종성공.gif" alt="Fire Digger 굴착부터 소화까지 시퀀스 시연" width="100%"/>
+  <br/>
+  <sub>Isaac Sim 3인칭·상공 듀얼 뷰포트 + 실시간 RGB/Semantic/열화상 + 굴착·소화 브리지 로그</sub>
+</div>
+
+<br/>
 
 [![Fire Digger 60초 시연 영상 보기](https://img.shields.io/badge/▶_최종_시연_영상_보기_(60s_MP4)-E53935?style=for-the-badge&logo=youtube&logoColor=white)](docs/videos/Fire_Digger_Rescue_RL_60s.mp4)
 
-- 파일 경로: [docs/videos/Fire_Digger_Rescue_RL_60s.mp4](docs/videos/Fire_Digger_Rescue_RL_60s.mp4) *(클릭하면 GitHub에서 바로 재생·다운로드할 수 있습니다)*
+- 풀버전 영상: [docs/videos/Fire_Digger_Rescue_RL_60s.mp4](docs/videos/Fire_Digger_Rescue_RL_60s.mp4) *(클릭하면 GitHub에서 바로 재생·다운로드할 수 있습니다)*
 
 ---
 
@@ -58,6 +72,22 @@
 | ⛏️ **7-DOF Spot Arm 갈퀴 굴착** | 팔 끝단 볼트 체결형 갈퀴(Bolt-on Rake)로 `/excavate_ember` Action 수행. 힘 기반 접지 고정 + **본체 저속 후진 2단계 긁기(표층 낙엽 0.05 m / 부엽토 0.15 m)** 및 `/spot/back/depth` 후방 장애물 안전 중단 지원. |
 | 🧯 **자동 조준 물 분사 & 진압 재검증** | 굴착·확정(`VERIFY`)된 잔불을 `/spray/command`로 자동 조준·물 분사(`SPRAY`, 6초) 후 `AFTER_SUPPRESS` 열화상 온도를 재측정(`100°C` 미만이면 `SUPPRESSED`, 미진압 시 1회 재분사 후 미달이면 `MANUAL_REQUIRED` 보고). |
 | 🚨 **3-PC 실시간 관제 웹 대시보드** | 2D 탑뷰 맵 클릭 경로 지정 + **TSP 최단 경로 / ㄹ자 커버리지 경로 자동 추천**, 실시간 로봇 위치·6단계 FSM 상태, RGB/열화상 듀얼 MJPEG 스트리밍, **굴착 전·후 및 진압 후 스냅샷 비교 뷰어** 제공. |
+
+### 🖥️ 실시간 웹 관제 대시보드 & 굴착 전·후 스냅샷 비교
+
+<div align="center">
+  <img src="docs/images/web_dashboard.jpg" alt="Fire Digger 웹 관제 대시보드" width="100%"/>
+  <br/>
+  <sub>2D 탑뷰 관제 맵 · 경로 최적화 · 의심/확정 마커 · 전방 RGB & 가상 열화상(INFERNO) 듀얼 MJPEG 스트리밍</sub>
+</div>
+
+<br/>
+
+<div align="center">
+  <img src="docs/images/ember_before_after.jpg" alt="굴착 전후 RGB 및 열화상 스냅샷 비교 모달" width="72%"/>
+  <br/>
+  <sub>확정 열원 상세 모달 — BEFORE(굴착 전 1차 의심 구역) vs AFTER(굴착 후 잔불 노출 확정) RGB · 열화상 비교</sub>
+</div>
 
 <details>
 <summary>📋 단계별 개발 로드맵 (1차 MVP → 2차 고도화 → 3차 소화 진압 완료)</summary>
@@ -153,6 +183,12 @@
 | **Front Camera** | RGB · Depth · Semantic Camera (`camera_optical_frame`) | `/camera/rgb` (`rgb8`), `/camera/depth` (`32FC1`, m), `/camera/semantic` (`32SC1`), `/camera/camera_info` (`640×480 @ 10~15 Hz`) |
 | **4-Way Depth** | 전 · 후 · 좌 · 우 장애물 회피 Depth 센서 | `/spot/{front,back,left,right}/depth`, `/spot/{front,back,left,right}/camera_info` |
 | **Odom & TF** | Ground-Truth Odometry · Transform · Sim Clock | `/odom`, `/tf`, `/tf_static`, `/clock` (`use_sim_time:=true`) |
+
+<div align="center">
+  <img src="isaac_sim/rl/.assets/suppression/preview.png" alt="Spot 7-DOF 팔 갈퀴 및 소화 키트 구성 프리뷰" width="85%"/>
+  <br/>
+  <sub>Spot 본체 탑재 7-DOF 팔·4발 갈퀴 및 물 분사 소화 키트(물탱크·호스·분사 노즐) 자세별 구성</sub>
+</div>
 
 ---
 
