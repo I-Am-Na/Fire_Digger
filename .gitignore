@@ -123,4 +123,5 @@ yarn-error.log*
 pnpm-debug.log*
 
 *.mp4
+!docs/videos/*.mp4
 *.zip
