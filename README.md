@@ -23,7 +23,7 @@
 ![Python](https://img.shields.io/badge/Python-3.12-3776AB?style=flat-square&logo=python&logoColor=white)
 ![PyTorch](https://img.shields.io/badge/PyTorch-PPO_RL-EE4C2C?style=flat-square&logo=pytorch&logoColor=white)
 ![OpenCV](https://img.shields.io/badge/OpenCV-Thermal_Vision-5C3EE8?style=flat-square&logo=opencv&logoColor=white)
-![YOLOv8/11](https://img.shields.io/badge/YOLO-Ultralytics-111F68?style=flat-square&logo=yolo&logoColor=white)
+![YOLO26](https://img.shields.io/badge/YOLO26-Ultralytics-111F68?style=flat-square&logo=yolo&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-0.115+-009688?style=flat-square&logo=fastapi&logoColor=white)
 ![SQLite](https://img.shields.io/badge/SQLite-Local_DB-003B57?style=flat-square&logo=sqlite&logoColor=white)
 ![React](https://img.shields.io/badge/React-TypeScript-61DAFB?style=flat-square&logo=react&logoColor=black)
