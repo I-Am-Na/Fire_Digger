@@ -1,0 +1,67 @@
+{
+  "total_images": 480,
+  "train": {
+    "total": 405,
+    "positive": 350,
+    "negative": 55,
+    "clips": {
+      "clip01_near_thin": {
+        "total": 50,
+        "positive": 50,
+        "negative": 0
+      },
+      "clip02_near_med": {
+        "total": 50,
+        "positive": 50,
+        "negative": 0
+      },
+      "clip03_mid_orbit": {
+        "total": 50,
+        "positive": 50,
+        "negative": 0
+      },
+      "clip04_mid_wind": {
+        "total": 50,
+        "positive": 50,
+        "negative": 0
+      },
+      "clip05_mid_shade": {
+        "total": 50,
+        "positive": 50,
+        "negative": 0
+      },
+      "clip06_far_view": {
+        "total": 50,
+        "positive": 50,
+        "negative": 0
+      },
+      "clip07_backlight": {
+        "total": 50,
+        "positive": 50,
+        "negative": 0
+      },
+      "clip09_bg_train": {
+        "total": 55,
+        "positive": 0,
+        "negative": 55
+      }
+    }
+  },
+  "val": {
+    "total": 75,
+    "positive": 50,
+    "negative": 25,
+    "clips": {
+      "clip08_val_mixed": {
+        "total": 50,
+        "positive": 50,
+        "negative": 0
+      },
+      "clip10_bg_val": {
+        "total": 25,
+        "positive": 0,
+        "negative": 25
+      }
+    }
+  }
+}
