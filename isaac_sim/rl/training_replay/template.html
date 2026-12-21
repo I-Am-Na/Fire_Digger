@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Spot 강화학습 트러블슈팅</title>
+<style>/*CSS*/
+  /* 발표용 설명 영역 (원본 대시보드에는 없던 부분) */
+  .story { background:var(--card); border-bottom:1px solid var(--line); }
+  .in { max-width:1400px; margin:0 auto; padding:18px 22px; }
+  .top { display:flex; flex-wrap:wrap; gap:8px 16px; align-items:center; justify-content:space-between; }
+  .top b { font-size:15px; }
+  .story button { font:inherit; color:var(--ink); background:none; border:1px solid var(--line); border-radius:8px; padding:9px 12px; min-height:44px; cursor:pointer; text-align:left; }
+  .story button:focus-visible { outline:3px solid var(--acc); outline-offset:2px; }
+  .tabs { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:8px; margin:12px 0 18px; }
+  .tabs button span { display:block; color:var(--mute); font-size:13px; }
+  .tabs button[aria-pressed=true] { border-color:var(--ink); background:var(--ink); color:var(--card); font-weight:650; }
+  .tabs button[aria-pressed=true] span { color:inherit; font-weight:400; }
+  .story h2.big { font-size:clamp(24px,3vw,34px); line-height:1.2; margin:0 0 16px; font-weight:750; word-break:keep-all; }
+  .body { display:grid; grid-template-columns:minmax(0,1.7fr) minmax(0,1fr); gap:20px 36px; }
+  .body dl { margin:0; display:grid; grid-template-columns:auto minmax(0,1fr); gap:10px 16px; font-size:16px; word-break:keep-all; }
+  .body dt { font-weight:700; } .body dd { margin:0; }
+  .nums { display:grid; gap:14px; align-content:start; }
+  .nums div { font-size:14px; color:var(--mute); }
+  .nums strong { display:block; font-size:32px; line-height:1.15; color:var(--ink); font-variant-numeric:tabular-nums; }
+  .note { font-size:13px; color:var(--mute); margin:14px 0 0; word-break:keep-all; }
+  .mark { outline:3px solid var(--warn); outline-offset:1px; }
+  .plain .hide { display:none; } .plain .in { padding-block:6px; } .plain .mark { outline:0; }
+  .plain .top b { visibility:hidden; }
+  main > *, .card { min-width:0; } header { flex-wrap:wrap; }
+  @media (max-width:760px){ .tabs,.body { grid-template-columns:minmax(0,1fr); } .tabs button span { display:inline; margin-right:8px; } }
+</style></head><body>
+<section class="story"><div class="in">
+  <div class="top"><b>Spot 강화학습 트러블슈팅, 2026년 12월 15일</b><button id="plain" aria-pressed="false">대시보드만 보기 (H)</button></div>
+  <div class="hide"><div class="tabs" id="tabs"></div><div id="tell" aria-live="polite"></div></div>
+</div></section>
+<!--DASH-->
+<script src="data.js"></script>
+<script>/*RENDER*/
+const STORY = [
+ { t:"11:51", n:"지형 레벨 붕괴", h:"생존율은 99.7%인데 로봇이 쉬운 경사로만 내려갔다",
+   d:[["증상","평균 지형 레벨이 2.46에서 0.75로 떨어졌다. 생존율과 보상만 보면 정상 학습처럼 보였다."],
+      ["원인","기본 커리큘럼은 출발점에서의 직선거리로 승급을 정한다. 회전 명령을 받은 로봇은 잘 걸어도 원을 그려 강등됐다."],
+      ["확인","모든 레벨에 고르게 배치해 평가하자 20° 이상 구간 생존율이 0.425로 기준 0.85에 못 미쳤다."]],
+   k:[["2.46 → 0.75","평균 지형 레벨"],["0.425","20° 이상 생존율 (평가, FAIL)"]], m:["평균 지형 레벨","지형 레벨 분포"] },
+ { t:"12:15", n:"승급 기준 수정", h:"실제로 걸은 경로로 승급을 정하자 급경사까지 올라갔다",
+   d:[["조치","명령 경로의 70% 이상을 걸으면 승급, 넘어지거나 40% 미만이면 강등하도록 바꿨다."],
+      ["결과","평균 레벨이 최고 7점대까지 올랐고, 20° 이상 생존율이 0.980으로 게이트를 통과했다."]],
+   k:[["0.425 → 0.980","20° 이상 생존율 (평가)"],["0.838 → 0.990","전체 생존율 (평가)"]], m:["평균 지형 레벨","지형 레벨 분포"],
+   f:"2차 시도는 1차의 마지막 가중치에서 이어서 470 iter를 더 학습했다." },
+ { t:"13:41", n:"접촉 누락 발견", h:"산지 맵에서 학습 생존율이 1% 아래로 무너졌다",
+   d:[["증상","1,000 iter 동안 회복하지 못했고, 종료 원인의 98.5%가 몸통 접촉이었다."],
+      ["원인","삼각형 128만 개 맵에 로봇 4,096대를 올리자 PhysX 충돌 버퍼(64 MB)가 넘쳐 접촉이 누락됐다. 로그의 넘침 오류는 96,000건으로, 물리 스텝 수(1,000 × 24 × 4)와 같다."],
+      ["판단","통과로 기록된 Phase 4도 평가 로그에 넘침이 1,263건 있어 두 단계 결과를 모두 무효로 했다."]],
+   k:[["0.7%","마지막 iter 학습 생존율"],["96,000건","충돌 버퍼 넘침 오류"]], m:["생존율","종료 원인 비율"] },
+ { t:"14:04", n:"버퍼 확대 후 재학습", h:"물리 설정을 고치자 같은 맵에서 생존율이 98.5%가 됐다",
+   d:[["조치","충돌 버퍼를 64 MB에서 512 MB로 늘렸다. 로봇과 맵의 마찰 합성도 맵 의도대로 평균 방식으로 바로잡았다."],
+      ["결과","넘침 오류 0건. Phase 3 가중치부터 다시 학습해 200 iter 만에 조기 종료했고, 평가 생존율은 0.990이었다."]],
+   k:[["1.2% → 98.5%","Phase 4 마지막 iter 학습 생존율"],["57,600 → 0건","Phase 4 학습 중 넘침 오류"]], m:["생존율","종료 원인 비율"],
+   f:"버퍼와 마찰 설정을 함께 바꿨으므로 각각의 기여도는 따로 측정하지 않았다." },
+ { t:"14:32", n:"전 단계 통과", h:"장애물이 있는 산지 맵까지 생존율 95.7%로 마쳤다",
+   d:[["증상","버퍼를 고친 뒤에도 전체 장애물 24개로 학습하면 50 iter 동안 생존율이 0.783에서 0.699로 떨어졌다."],
+      ["조치","Spot이 넘을 수 없는 30 cm 초과 장애물 10개는 학습에서 빼고 Nav2 회피에 맡겼다."],
+      ["결과","학습 생존율이 0.776에서 0.903으로 올랐고, 평가 0.957로 기준 0.85를 넘었다."]],
+   k:[["95.7%","Phase 5 평가 생존율 (기준 85%)"],["3시간 29분","첫 시작부터 전 단계 통과까지"]], m:["생존율"],
+   f:"13:43의 Phase 5 평가(0.641)는 버퍼가 넘친 상태에서 전체 장애물로 측정한 값이라 0.957과 직접 비교할 수 없다." }
+];
+let cur = 0;
+const NOTE = "아래 화면은 당시 대시보드 코드에 남아 있는 학습 로그를 넣어 재현했다. 주황색 테두리는 발표용 표시다.";
+$("#tabs").innerHTML = STORY.map((s,i)=>`<button data-i="${i}"><span>${s.t}</span>${s.n}</button>`).join("");
+function go(i) {
+  cur = Math.max(0, Math.min(STORY.length-1, i));
+  const s = STORY[cur];
+  document.querySelectorAll("#tabs button").forEach((b,j)=>b.setAttribute("aria-pressed", j===cur));
+  $("#tell").innerHTML = `<h2 class="big">${s.h}</h2><div class="body"><dl>${s.d.map(([a,b])=>`<dt>${a}</dt><dd>${b}</dd>`).join("")}</dl>
+    <div class="nums">${s.k.map(([v,l])=>`<div><strong>${v}</strong>${l}</div>`).join("")}</div></div><p class="note">${s.f?s.f+" ":""}${NOTE}</p>`;
+  render(SCENES[cur]);
+  document.querySelectorAll("main .card").forEach(c => c.classList.toggle("mark",
+    !c.closest("#results") && [...c.querySelectorAll("h2")].some(h => s.m.includes(h.firstChild.textContent.trim()))));
+  try { history.replaceState(null, "", "#step-" + (cur+1)); } catch (e) {}
+}
+function plain() { const on = document.body.classList.toggle("plain"); $("#plain").setAttribute("aria-pressed", on); $("#plain").textContent = on ? "설명 보기 (H)" : "대시보드만 보기 (H)"; }
+$("#tabs").addEventListener("click", e => { const b = e.target.closest("button"); if (b) go(+b.dataset.i); });
+$("#plain").addEventListener("click", plain);
+addEventListener("keydown", e => {
+  if (e.ctrlKey||e.metaKey||e.altKey||/VIDEO|SELECT/.test(e.target.tagName)) return;
+  if (e.key==="ArrowRight"||e.key==="PageDown") { e.preventDefault(); go(cur+1); }
+  else if (e.key==="ArrowLeft"||e.key==="PageUp") { e.preventDefault(); go(cur-1); }
+  else if (e.key.toLowerCase()==="h") plain();
+});
+const fromHash = () => (+(location.hash.match(/^#step-([1-5])$/)||[])[1] || 1) - 1;
+addEventListener("hashchange", () => go(fromHash()));
+go(fromHash());
+</script></body></html>
