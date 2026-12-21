@@ -1,7 +1,0 @@
-# PC B 회피 노드에 국소 지면 필터 변경안을 반영한 뒤 사용하는 추가 설정이다.
-# depth_avoid_nav.launch.py의 extra_params_file로 지정한다.
-# /odom의 실제 높이를 유지하고 장애물 높이·회피 속도는 기존 설정을 따른다.
-depth_avoid_nav_node:
-  ros__parameters:
-    height_reference: odom
-    use_local_ground: true

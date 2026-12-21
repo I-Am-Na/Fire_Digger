@@ -1,6 +1,0 @@
-# Phase 5 시뮬레이션에서 PC B의 회피 주행 속도를 비교할 때 쓰는 선택 설정이다.
-# depth_avoid_nav.launch.py의 extra_params_file로 지정한다.
-# 기본 순항 속도만 0.5에서 0.6 m/s로 올리고 /cmd_vel 축별 제한과 가속도는 유지한다.
-depth_avoid_nav_node:
-  ros__parameters:
-    v_max: 0.6

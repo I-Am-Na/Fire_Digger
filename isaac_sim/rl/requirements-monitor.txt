@@ -1,6 +1,0 @@
-# Isaac Sim 없이 Spot 학습 로그와 두 시뮬레이터의 평가 CSV를 읽는다.
-# spot_monitor.py와 MuJoCo training_log.py가 같은 TensorBoard 형식을 사용한다.
-# Python 3.10 이상에서 전용 가상환경 또는 학습 환경에 설치한다.
-tensorboard>=2.15,<3
-PyYAML>=6,<7
-numpy>=1.23
