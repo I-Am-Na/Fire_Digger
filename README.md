@@ -80,7 +80,7 @@
 ### 🏗️ 최종 시스템 아키텍처
 
 <div align="center">
-  <img src="docs/images/최종_시스템_아키텍처.jpg" alt="최종 시스템 아키텍처" width="100%"/>
+  <img src="docs/images/3차_시스템_아키텍처.png" alt="3차 최종 시스템 아키텍처" width="100%"/>
 </div>
 
 | 장비 | OS / 환경 | 아키텍처 계층 및 주요 역할 |
@@ -103,7 +103,7 @@
 ### 🔄 최종 기능 플로우 (10단계 · 소화 진압 및 분기 포함)
 
 <div align="center">
-  <img src="docs/images/최종_기능플로우.jpg" alt="최종 기능 플로우" width="100%"/>
+  <img src="docs/images/3차_기능플로우.png" alt="3차 최종 기능 플로우" width="100%"/>
 </div>
 
 1. 산악 험지·지중 잔불·연기 스폰 + Phase 5 RL 보행 & 탑뷰 맵 자동 업로드
@@ -118,10 +118,10 @@
 10. 잔여 경로 순찰 재개 및 미션 완료(`IDLE`)
 
 <details>
-<summary>🖼️ 1·2·3차 단계별 아키텍처 및 플로우 참고 이미지</summary>
+<summary>🖼️ 단계별 이전 아키텍처 및 플로우 참고 이미지</summary>
 
-- **아키텍처:** [1차 MVP](docs/images/1차_시스템_아키텍처.png) · [2차 고도화](docs/images/2차_시스템_아키텍처.png) · [3차 고도화](docs/images/3차_시스템_아키텍처.png)
-- **기능 플로우:** [1차 MVP](docs/images/1차_기능플로우.png) · [2차 고도화](docs/images/2차_기능플로우.png) · [3차 고도화](docs/images/3차_기능플로우.png) · [웹 FSM 플로우](docs/images/web_fsm_flow.png)
+- **아키텍처:** [1차 MVP](docs/images/1차_시스템_아키텍처.png) · [2차 고도화](docs/images/2차_시스템_아키텍처.png) · [이전 통합본](docs/images/최종_시스템_아키텍처.jpg)
+- **기능 플로우:** [1차 MVP](docs/images/1차_기능플로우.png) · [2차 고도화](docs/images/2차_기능플로우.png) · [이전 통합본](docs/images/최종_기능플로우.jpg) · [웹 FSM 플로우](docs/images/web_fsm_flow.png)
 
 </details>
 
